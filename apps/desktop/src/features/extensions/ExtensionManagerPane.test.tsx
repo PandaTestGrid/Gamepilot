@@ -1,12 +1,12 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { ExtensionManagerPane } from './ExtensionManagerPane';
-import { listExtensions, installExtension, enableExtension, removeExtension } from '@/lib/rpc/extensions';
+import { listExtensions, installExtension, enableExtension, removeExtension, getExtensionRegistry, installRegistryExtension } from '@/lib/rpc/extensions';
 import { onEngineNotification, type EngineNotification } from '@/lib/rpc/transport';
 import { pickFileResult } from '@/lib/window/native-dialog';
 import { useExtensionWorkbench } from './extension-workbench.store';
 import { useNativeFileDrop } from '@/lib/use-native-file-drop';
-vi.mock('@/lib/rpc/extensions', () => ({ listExtensions: vi.fn(), installExtension: vi.fn(), enableExtension: vi.fn(), removeExtension: vi.fn() }));
+vi.mock('@/lib/rpc/extensions', () => ({ listExtensions: vi.fn(), installExtension: vi.fn(), enableExtension: vi.fn(), removeExtension: vi.fn(), getExtensionRegistry: vi.fn(), installRegistryExtension: vi.fn() }));
 vi.mock('@/lib/rpc/transport', () => ({ onEngineNotification: vi.fn() }));
 vi.mock('@/lib/window/native-dialog', () => ({ pickFileResult: vi.fn() }));
 vi.mock('@/lib/use-native-file-drop', () => ({ useNativeFileDrop: vi.fn() }));
@@ -20,6 +20,17 @@ beforeEach(() => {
   vi.mocked(enableExtension).mockResolvedValue({}); vi.mocked(removeExtension).mockResolvedValue({ removed: true });
   vi.mocked(onEngineNotification).mockImplementation(handler => { notify = handler; return Promise.resolve(vi.fn()); });
   vi.mocked(pickFileResult).mockResolvedValue({ kind: 'picked', path: '/tool.zip' });
+});
+it('offers a registry update for an older installed version', async () => {
+  vi.mocked(getExtensionRegistry).mockResolvedValue({ schemaVersion: 1, extensions: [{
+    id: 'test.model', name: 'Test', version: '1.3', apiVersion: 1, platforms: ['macos-arm64'],
+    permissions: ['model.infer'], download: 'https://github.com/PandaTestGrid/gamepilot-extensions/releases/download/v1.3/test.zip',
+    sha256: 'a'.repeat(64), size: 1,
+  }] });
+  render(<ExtensionManagerPane />); await screen.findByText('Test');
+  expect(await screen.findByText('可更新 1.3')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '更新' }));
+  await waitFor(() => expect(installRegistryExtension).toHaveBeenCalledWith('test.model'));
 });
 it('explains a stale engine when the install rejects new permissions', async () => {
   render(<ExtensionManagerPane />); await screen.findByText('Test');

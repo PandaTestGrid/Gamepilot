@@ -5,6 +5,7 @@ import { useExtensionWorkbench } from './extension-workbench.store';
 import { useExtensionManagement } from './use-extension-manager';
 import { ExtensionDropZone } from './ExtensionDropZone';
 import { Input } from '@/ui/controls';
+import { isNewerExtensionVersion } from './extension-version';
 
 const buttonClass = 'h-6 rounded-sm px-1.5 text-badge text-dim enabled:hover:bg-raised disabled:opacity-40';
 export function ExtensionManagerPane(): ReactNode {
@@ -14,6 +15,7 @@ export function ExtensionManagerPane(): ReactNode {
   const filtered = manager.extensions.filter(item => `${item.name} ${item.id}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   const installed = new Set(manager.extensions.map(item => item.id));
   const available = manager.registry.filter(item => !installed.has(item.id) && `${item.name} ${item.id}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const registryById = new Map(manager.registry.map(item => [item.id, item]));
   return <ExtensionDropZone onZip={(path) => { setDropError(''); manager.setPending(path); }} onReject={setDropError}>
     <PanelShell title="扩展" actions={<>
       <GhostButton disabled={manager.busy || (manager.manual && !manager.source.trim())} onClick={() => { setDropError(''); void manager.choose(); }}><Plus size={12} />安装 ZIP…</GhostButton>
@@ -44,7 +46,8 @@ export function ExtensionManagerPane(): ReactNode {
           {filtered.length ? <ul aria-label="已安装扩展" className="divide-y divide-line">{filtered.map(item => <li key={item.id} className="p-2">
             <div className="flex items-start gap-2">
               <Package size={24} strokeWidth={1.25} className="mt-0.5 shrink-0 text-faint" />
-              <div className="min-w-0 flex-1"><div className="flex items-baseline gap-1"><span className="truncate font-medium text-fg">{item.name}</span><span className="shrink-0 text-faint">{item.version}</span></div><div className="truncate text-faint" title={item.id}>{item.id}</div><span className="text-dim">{item.enabled ? '已启用' : '已禁用'}</span></div>
+              <div className="min-w-0 flex-1"><div className="flex items-baseline gap-1"><span className="truncate font-medium text-fg">{item.name}</span><span className="shrink-0 text-faint">{item.version}</span>{isNewerExtensionVersion(registryById.get(item.id)?.version ?? '', item.version) ? <span className="text-brand">可更新 {registryById.get(item.id)!.version}</span> : null}</div><div className="truncate text-faint" title={item.id}>{item.id}</div><span className="text-dim">{item.enabled ? '已启用' : '已禁用'}</span></div>
+              {isNewerExtensionVersion(registryById.get(item.id)?.version ?? '', item.version) ? <button type="button" disabled={manager.busy} onClick={() => void manager.installFromRegistry(item.id)} className={buttonClass}>更新</button> : null}
               <details className="relative shrink-0"><summary aria-label={`管理 ${item.name}`} className="flex size-[22px] cursor-pointer list-none items-center justify-center rounded-sm text-dim hover:bg-raised"><Settings size={12} /></summary><div className="absolute right-0 top-full z-20 min-w-20 border border-line bg-panel p-1"><button type="button" disabled={manager.busy} onClick={() => void manager.mutate(item, false)} className={`${buttonClass} block w-full text-left`}>{item.enabled ? '禁用' : '启用'}</button><button type="button" disabled={manager.busy} onClick={() => manager.setRemoveId(item.id)} className={`${buttonClass} block w-full text-left`}>卸载</button></div></details>
             </div>
             {item.panels.length ? <div className="mt-1 flex flex-wrap gap-1 pl-8">{item.panels.map(panel => <button type="button" key={panel.id} disabled={manager.busy || !item.enabled} onClick={() => useExtensionWorkbench.getState().open(item.id, panel)} className={buttonClass}>打开 {panel.title}</button>)}</div> : null}
