@@ -8,6 +8,11 @@ vi.mock('./NativeExtensionPanel', () => ({
     <div data-testid="host-view">{payload.extension.version}</div>
   ),
 }));
+vi.mock('./WebExtensionPanel', () => ({
+  WebExtensionPanel: ({ payload }: { payload: ExtensionPanelPayload }) => (
+    <div data-testid="web-view">{payload.extension.version}</div>
+  ),
+}));
 const payload: ExtensionPanelPayload = {
   renderer: 'host',
   html: '',
@@ -43,14 +48,24 @@ it('mounts only the registered native host renderer', async () => {
   expect(await screen.findByTestId('host-view')).toBeInTheDocument();
   expect(loadExtensionPanel).toHaveBeenCalledWith('test', 'main');
 });
-it('rejects legacy webpage payload rather than creating a compatibility renderer', async () => {
+it('mounts the sandboxed web renderer for a web panel', async () => {
   vi.mocked(loadExtensionPanel).mockResolvedValue({
     ...payload,
-    renderer: 'webview',
+    renderer: 'web',
+    html: '<html><body>plugin</body></html>',
+  });
+  render(<ExtensionPanelHost extensionId="test" panelId="main" />);
+  expect(await screen.findByTestId('web-view')).toHaveTextContent('1');
+  expect(screen.queryByTestId('host-view')).toBeNull();
+});
+it('rejects an unsupported panel renderer', async () => {
+  vi.mocked(loadExtensionPanel).mockResolvedValue({
+    ...payload,
+    renderer: 'webview' as unknown as ExtensionPanelPayload['renderer'],
     html: '<script>bad()</script>',
   });
   const view = render(<ExtensionPanelHost extensionId="test" panelId="main" />);
-  expect(await screen.findByRole('alert')).toHaveTextContent('此扩展使用旧网页面板，请更新为宿主面板');
+  expect(await screen.findByRole('alert')).toHaveTextContent('不支持的面板渲染方式');
   expect(view.container.querySelector('iframe,script')).toBeNull();
   expect(screen.queryByTestId('host-view')).toBeNull();
 });

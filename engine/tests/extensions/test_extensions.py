@@ -111,6 +111,70 @@ def test_install_panel_config_enable_persistence(manager, tmp_path):
     assert manager.list()["extensions"] == []
 
 
+def test_schema_v2_web_panel_is_served_as_html(manager, tmp_path):
+    source = package(
+        tmp_path,
+        {
+            "schemaVersion": 2,
+            "apiVersion": 1,
+            "engines": {"gamepilot": ">=0.1.0"},
+            "platforms": ["macos-arm64"],
+            "panels": [
+                {
+                    "id": "main",
+                    "title": "Web tool",
+                    "renderer": "web",
+                    "entry": "ui/index.html",
+                    "location": "center",
+                }
+            ],
+        },
+        extra={"ui/index.html": b"<!doctype html><title>Web tool</title>"},
+    )
+    manager.install(source)
+    panel = manager.read_panel("test-tool", "main")
+    assert panel["renderer"] == "web"
+    assert panel["html"].startswith("<!doctype html>")
+    assert panel["extension"] == {"id": "test-tool", "name": "Test tool", "version": "1.0", "apiVersion": 1}
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"schemaVersion": 2},
+        {"schemaVersion": 2, "apiVersion": 2},
+        {"schemaVersion": 2, "apiVersion": 1, "platforms": ["ios-arm64"]},
+        {"schemaVersion": 2, "apiVersion": 1, "platforms": ["macos-arm64", "macos-arm64"]},
+        {"schemaVersion": 2, "apiVersion": 1, "engines": {"other": "1"}},
+        {"schemaVersion": 2, "apiVersion": 1, "unknown": True},
+    ],
+)
+def test_schema_v2_manifest_limits(manager, tmp_path, changes):
+    with pytest.raises(ValueError):
+        manager.install(package(tmp_path, changes))
+
+
+def test_schema_v2_web_panel_requires_hashed_html(manager, tmp_path):
+    source = package(
+        tmp_path,
+        {
+            "schemaVersion": 2,
+            "apiVersion": 1,
+            "panels": [
+                {
+                    "id": "main",
+                    "title": "Web tool",
+                    "renderer": "web",
+                    "entry": "ui/missing.html",
+                    "location": "center",
+                }
+            ],
+        },
+    )
+    with pytest.raises(ValueError):
+        manager.install(source)
+
+
 @pytest.mark.parametrize("path", ["../escape", "/escape", "C:/escape", "foo\\bar", "NUL.txt", "ui/a:ads"])
 def test_paths(manager, tmp_path, path):
     with pytest.raises(ValueError):
@@ -203,7 +267,7 @@ def test_permission_config_and_panel_tamper(manager, tmp_path):
     legacy = json.loads(manifest_path.read_text())
     legacy["panels"] = [{"id": "main", "title": "Legacy", "entry": "absent.html", "location": "right"}]
     manifest_path.write_text(json.dumps(legacy))
-    with pytest.raises(ValueError, match="Legacy webview panels are unsupported"):
+    with pytest.raises(ValueError, match="Invalid panel descriptor"):
         manager.read_panel("test-tool", "main")
     with pytest.raises(ValueError, match="no HTTP"):
         manager.install("https://example.test/tool.zip")

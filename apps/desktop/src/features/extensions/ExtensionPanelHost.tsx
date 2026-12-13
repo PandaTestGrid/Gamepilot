@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { listExtensions, loadExtensionPanel, type ExtensionPanelPayload } from '@/lib/rpc/extensions';
 import { NativeExtensionPanel } from './NativeExtensionPanel';
+import { WebExtensionPanel } from './WebExtensionPanel';
 import { messageOf } from '@/lib/errors';
 
-/** Loads only registered host-rendered panels. Legacy webpage panels are intentionally unsupported. */
+/** Loads host-rendered panels and sandboxed web panels declared by the extension. */
 export function ExtensionPanelHost({
   extensionId,
   panelId,
@@ -24,8 +25,12 @@ export function ExtensionPanelHost({
     void loadExtensionPanel(extensionId, panelId)
       .then((payload) => {
         if (!current()) return;
-        if (payload.renderer !== 'host') {
-          setFailure({ key, message: '此扩展使用旧网页面板，请更新为宿主面板' });
+        if (payload.renderer !== 'host' && payload.renderer !== 'web') {
+          setFailure({ key, message: '此扩展使用了不支持的面板渲染方式' });
+          return;
+        }
+        if (payload.renderer === 'web' && !payload.html) {
+          setFailure({ key, message: '此扩展的 Web 面板缺少入口 HTML' });
           return;
         }
         setLoaded({ key, payload });
@@ -74,6 +79,9 @@ export function ExtensionPanelHost({
       </div>
     );
   if (loaded?.key !== key) return null;
+  if (loaded.payload.renderer === 'web') {
+    return <WebExtensionPanel key={key} extensionId={extensionId} payload={loaded.payload} />;
+  }
   return (
     <NativeExtensionPanel key={key} extensionId={extensionId} panelId={panelId} payload={loaded.payload} />
   );

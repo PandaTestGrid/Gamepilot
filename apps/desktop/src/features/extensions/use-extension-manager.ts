@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { listExtensions, installExtension, removeExtension, enableExtension, type ExtensionInfo } from '@/lib/rpc/extensions';
+import { listExtensions, installExtension, removeExtension, enableExtension, getExtensionRegistry, installRegistryExtension, type ExtensionInfo, type RegistryExtension } from '@/lib/rpc/extensions';
 import { onEngineNotification } from '@/lib/rpc/transport';
 import { pickFileResult } from '@/lib/window/native-dialog';
 import { messageOf } from '@/lib/errors';
@@ -29,9 +29,23 @@ export function useExtensionManagement() {
   const [manual, setManual] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const [removeId, setRemoveId] = useState<string | null>(null);
+  const [registry, setRegistry] = useState<RegistryExtension[]>([]);
+  const [registryLoading, setRegistryLoading] = useState(false);
+  const [registryError, setRegistryError] = useState('');
   const subscription = useRef<Promise<() => void> | null>(null);
   const alive = useRef(false);
   const requestEpoch = useRef(0);
+  const refreshRegistry = async (): Promise<void> => {
+    setRegistryLoading(true);
+    try {
+      const result = await getExtensionRegistry();
+      if (alive.current) { setRegistry(Array.isArray(result?.extensions) ? result.extensions : []); setRegistryError(''); }
+    } catch (cause) {
+      if (alive.current) setRegistryError(messageOf(cause));
+    } finally {
+      if (alive.current) setRegistryLoading(false);
+    }
+  };
   const refresh = async (): Promise<void> => {
     const epoch = ++requestEpoch.current;
     try { const result = await listExtensions(); if (alive.current && requestEpoch.current === epoch) setExtensions(Array.isArray(result?.extensions) ? result.extensions : []); }
@@ -42,6 +56,7 @@ export function useExtensionManagement() {
     alive.current = true;
     const read = (): void => { void refresh(); };
     read();
+    const registryTimer = window.setTimeout(() => { void refreshRegistry(); }, 0);
     window.addEventListener('gamepilot:extensions-changed', read);
     const storage = (event: StorageEvent): void => { if (event.key === 'gamepilot:extensions-revision' || event.key === null) read(); };
     window.addEventListener('storage', storage);
@@ -53,12 +68,12 @@ export function useExtensionManagement() {
       else {
         setBusy(false);
         if (next.state === 'error') setError(describeInstallError(next.error ?? '安装失败'));
-        else changed();
+        else { changed(); void refreshRegistry(); }
       }
     });
     subscription.current = pendingSubscription;
     void pendingSubscription.catch((cause: unknown) => { if (active) setError(messageOf(cause)); });
-    return () => { active = false; alive.current = false; requestEpoch.current++; window.removeEventListener('gamepilot:extensions-changed', read); window.removeEventListener('storage', storage); void pendingSubscription.then(stop => stop()).catch(() => undefined); };
+    return () => { active = false; alive.current = false; requestEpoch.current++; window.clearTimeout(registryTimer); window.removeEventListener('gamepilot:extensions-changed', read); window.removeEventListener('storage', storage); void pendingSubscription.then(stop => stop()).catch(() => undefined); };
   }, []);
   const choose = async (): Promise<void> => {
     setError(null);
@@ -68,6 +83,16 @@ export function useExtensionManagement() {
       if (picked.kind === 'picked') setPending(picked.path);
       else if (picked.kind === 'unavailable') { setManual(true); setError(picked.reason); }
     } catch (cause) { setError(messageOf(cause)); }
+  };
+  const installFromRegistry = async (id: string): Promise<void> => {
+    setBusy(true); setError(null); setStatus('准备下载…');
+    try {
+      await subscription.current;
+      const result = await installRegistryExtension(id);
+      if (!result.accepted) throw new Error('安装未接受');
+    } catch (cause) {
+      setBusy(false); setError(describeInstallError(messageOf(cause)));
+    }
   };
   const install = async (): Promise<void> => {
     if (!pending) return;
@@ -83,5 +108,5 @@ export function useExtensionManagement() {
       setRemoveId(null); changed();
     } catch (cause) { setError(messageOf(cause)); } finally { setBusy(false); }
   };
-  return { extensions, busy, error, status, source, setSource, manual, pending, setPending, removeId, setRemoveId, refresh, choose, install, mutate };
+  return { extensions, busy, error, status, source, setSource, manual, pending, setPending, removeId, setRemoveId, registry, registryLoading, registryError, refresh, refreshRegistry, choose, install, installFromRegistry, mutate };
 }

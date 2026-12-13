@@ -17,7 +17,7 @@ from ..model_components import MODEL_COMPONENTS
 from ..model_components.archive import component_id
 from ..model_components.archive import parse_manifest as parse_component
 from ..model_components.manager import ModelComponents
-from .archive import extract, parse_manifest
+from .archive import MAX_PANEL_HTML_BYTES, extract, parse_manifest
 from .perf import PERF_CONTROL, PERF_METHODS
 from .views import HOST_PANEL_VIEWS
 from .vision_methods import VISION_EXPENSIVE, VISION_METHODS
@@ -371,19 +371,43 @@ class Extensions:
 
     def read_panel(self, ident, panel_id):
         with self._lock:
-            _, manifest = self._allowed(ident)
+            package, manifest = self._allowed(ident)
             panel = next((p for p in manifest["panels"] if p["id"] == panel_id), None)
             if panel is None:
                 raise ValueError("Unknown extension panel")
-            if "entry" in panel or panel.get("view") not in HOST_PANEL_VIEWS:
-                raise ValueError("Legacy webview panels are unsupported; update extension to host view")
+            renderer = panel.get("renderer", "host")
+            if renderer == "host":
+                if "entry" in panel or panel.get("view") not in HOST_PANEL_VIEWS:
+                    raise ValueError("Unsupported host panel")
+                html = ""
+            elif renderer == "web":
+                html = self._read_panel_html(package, panel["entry"])
+            else:
+                raise ValueError("Unsupported extension renderer")
+            extension = {k: manifest[k] for k in ("id", "name", "version")}
+            if "apiVersion" in manifest:
+                extension["apiVersion"] = manifest["apiVersion"]
             return {
-                "renderer": "host",
-                "html": "",
+                "renderer": renderer,
+                "html": html,
                 "panel": panel,
-                "extension": {k: manifest[k] for k in ("id", "name", "version")},
+                "extension": extension,
                 "permissions": manifest["permissions"],
             }
+
+    @staticmethod
+    def _read_panel_html(package, entry):
+        root = package.resolve()
+        path = (package / entry).resolve()
+        try:
+            path.relative_to(root)
+        except ValueError as exc:
+            raise ValueError("Extension panel path escapes package") from exc
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Extension panel entry is missing")
+        if path.stat().st_size > MAX_PANEL_HTML_BYTES:
+            raise ValueError("Extension panel HTML too large")
+        return path.read_text(encoding="utf-8")
 
     def infer(self, ident, input, timeout_ms=30000, cancel_event=None):
         local = threading.Event()

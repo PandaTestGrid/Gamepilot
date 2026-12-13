@@ -58,6 +58,9 @@ def rpc(monkeypatch):
         def set_config(self, ident, value):
             self.value = value
 
+        def configure_perf(self, _service):
+            pass
+
     manager = Manager()
     monkeypatch.setattr(extensions, "EXTENSIONS", manager)
     server = Server()

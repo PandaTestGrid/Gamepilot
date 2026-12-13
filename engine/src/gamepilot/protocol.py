@@ -64,6 +64,8 @@ METHOD_EXTENSION_REMOVE = "extension.remove"
 METHOD_EXTENSION_ENABLE = "extension.enable"
 METHOD_EXTENSION_PANEL = "extension.panel"
 METHOD_EXTENSION_CALL = "extension.call"
+METHOD_EXTENSION_REGISTRY = "extension.registry"
+METHOD_EXTENSION_REGISTRY_INSTALL = "extension.registry.install"
 
 # 设备（多设备：所有设备相关方法与通知都带 deviceId，见 docs/rpc.md）
 METHOD_DEVICE_LIST = "device.list"
