@@ -1,0 +1,43 @@
+.workspace-dock-layout { position:relative; display:flex; flex:1; width:100%; height:100%; min-width:0; min-height:0; overflow:hidden; }
+.workspace-dock-view {
+  flex:1; min-width:0; min-height:0;
+  --dv-tabs-and-actions-container-height:28px;
+  --dv-tabs-and-actions-container-font-size:12px;
+  --dv-group-view-background-color:var(--bg-panel);
+  --dv-tabs-and-actions-container-background-color:var(--bg-panel);
+  --dv-activegroup-visiblepanel-tab-background-color:var(--bg-panel);
+  --dv-inactivegroup-visiblepanel-tab-background-color:var(--bg-panel);
+  --dv-activegroup-hiddenpanel-tab-background-color:var(--bg-panel);
+  --dv-inactivegroup-hiddenpanel-tab-background-color:var(--bg-panel);
+  --dv-activegroup-visiblepanel-tab-color:var(--fg);
+  --dv-inactivegroup-visiblepanel-tab-color:var(--fg);
+  --dv-activegroup-hiddenpanel-tab-color:var(--fg);
+  --dv-inactivegroup-hiddenpanel-tab-color:var(--fg);
+  --dv-tab-divider-color:var(--border);
+  --dv-separator-border:var(--border);
+  --dv-tabs-container-scrollbar-color:var(--fg-faint);
+  --dv-icon-hover-background-color:var(--bg-raised);
+  --dv-sash-color:transparent;
+  --dv-active-sash-color:color-mix(in srgb, var(--brand) 20%, transparent);
+  --dv-active-sash-transition-delay:0s;
+}
+/* Keep a visible 1px boundary inside Dockview's wider resize hit area. */
+.workspace-dock-layout .dv-split-view-container > .dv-sash-container > .dv-sash::after { content:''; position:absolute; pointer-events:none; background:var(--border); }
+.workspace-dock-layout .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash::after { top:0; bottom:0; left:50%; width:1px; }
+.workspace-dock-layout .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash::after { left:0; right:0; top:50%; height:1px; }
+.workspace-dock-layout .dv-sash.dv-enabled:hover::after,
+.workspace-dock-layout .dv-sash.dv-enabled:active::after { background:var(--brand); }
+/* Original application headers are the native drag surface, not an added tab row. */
+.workspace-dock-layout .dv-tab { padding:0; border:0; cursor:default; max-width:none; }
+.workspace-dock-layout .dv-tabs-and-actions-container { height:auto; min-height:28px; }
+.workspace-dock-layout .dv-tab > .dv-react-part { height:auto !important; }
+.workspace-dock-layout .dv-single-tab .dv-scrollable,
+.workspace-dock-layout .dv-single-tab .dv-tabs-container,
+.workspace-dock-layout .dv-single-tab .dv-tab { flex:1; width:100%; min-width:0; }
+.workspace-dock-layout .dv-single-tab .dv-void-container { display:none; }
+.workspace-dock-tab,.workspace-dock-header-outlet,.workspace-dock-header-host { min-width:0; width:100%; }
+.workspace-dock-header-host > * { width:100%; }
+.workspace-dock-header-outlet:has(.workspace-dock-header-host:not(:empty)) + .workspace-dock-fallback { display:none; }
+.workspace-dock-layout .dv-tab:focus-visible { outline:1px solid var(--brand); outline-offset:-1px; }
+.workspace-dock-slot,.workspace-dock-host { display:flex; flex:1; flex-direction:column; min-width:0; min-height:0; width:100%; height:100%; overflow:hidden; }
+.workspace-dock-host[hidden],.workspace-dock-header-host[hidden] { display:none !important; }

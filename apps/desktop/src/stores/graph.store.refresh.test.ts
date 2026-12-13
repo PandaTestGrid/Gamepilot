@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { graphGet, graphSave } from '@/lib/rpc';
-import { toGraphData } from '@/lib/graph-adapter';
+import { toGraphData } from '@/lib/flow/graph-adapter';
 import { DEFAULT_WORKFLOW_FLOW, SCRIPT_SCOPE, graphForDevice, useGraphStore } from '@/stores/graph.store';
 import type { FlowStep, GraphData } from '@/types';
 
@@ -133,6 +133,25 @@ describe('工作流图的作用域（项目 vs 设备）', () => {
 
     expect(graphSave).toHaveBeenCalled();
     expect(useGraphStore.getState().graphs[SCRIPT_SCOPE]?.flow?.steps[0]?.type).toBe('manual');
+  });
+
+  it('行为树 / Jev 类型：没有 flow 也不替它落盘默认触发（不生成 graph.json）', async () => {
+    for (const type of ['policy', 'jev'] as const) {
+      vi.mocked(graphGet).mockResolvedValue({
+        version: 1,
+        type,
+        defaults: {},
+        nodes: [],
+        edges: [],
+        recognizers: {},
+      });
+      vi.mocked(graphSave).mockClear();
+
+      await useGraphStore.getState().refresh('');
+
+      expect(graphSave).not.toHaveBeenCalled();
+      expect(useGraphStore.getState().graphs[SCRIPT_SCOPE]?.flow?.steps ?? []).toEqual([]);
+    }
   });
 
   it('步骤链保存走项目级 graphSave（不带 deviceId）', async () => {

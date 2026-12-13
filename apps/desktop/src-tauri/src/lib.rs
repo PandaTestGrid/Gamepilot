@@ -8,6 +8,9 @@
 //! 业务逻辑（识别、状态机、设备控制）**一律不在这里**。
 
 mod engine;
+mod export;
+#[cfg(target_os = "macos")]
+mod menu;
 mod window;
 
 use engine::Bridge;
@@ -30,7 +33,10 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .manage(Bridge::new())
         .setup(|app| {
-            window::create_windows(app.handle()).map_err(|error| std::io::Error::other(error))?;
+            // macOS 的菜单在屏幕顶部（原生菜单栏），Windows 的在自绘标题栏里。
+            #[cfg(target_os = "macos")]
+            menu::install(app.handle()).map_err(std::io::Error::other)?;
+            window::create_windows(app.handle()).map_err(std::io::Error::other)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -43,7 +49,9 @@ pub fn run() {
             dev_log,
             window::finish_startup,
             window::open_pane_window,
-            window::close_pane_window
+            window::close_pane_window,
+            window::annotation_project_dir,
+            export::reveal_path
         ])
         .plugin(
             tauri_plugin_log::Builder::default()
@@ -65,4 +73,3 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
-

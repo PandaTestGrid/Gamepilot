@@ -37,7 +37,6 @@ from typing import Any
 
 import numpy as np
 
-from ..core.bezier_trajectory import play_swipe_path, play_tap, resolve_swipe_points
 from .base import SUPPORTED_KEYS, Controller, Size
 from .ios import (
     DIGITIZER_MAX,
@@ -633,26 +632,6 @@ class IosWorkerController(Controller):
         if phase not in ("down", "move", "up"):
             raise ValueError(f"phase 必须是 down/move/up，收到: {phase}")
         self._command("hid.touch", {"phase": phase, "x": float(x), "y": float(y)})
-
-    def click(
-        self,
-        x: float,
-        y: float,
-        duration: float = 0.05,
-        path: list[tuple[float, float]] | None = None,
-    ) -> None:
-        play_tap(self.touch, (x, y), duration, path)
-
-    def swipe(
-        self,
-        x1: float,
-        y1: float,
-        x2: float,
-        y2: float,
-        duration: float = 0.3,
-        path: list[tuple[float, float]] | None = None,
-    ) -> None:
-        play_swipe_path(self.touch, resolve_swipe_points((x1, y1), (x2, y2), duration, path), duration)
 
     def press(self, name: str) -> None:
         if name not in SUPPORTED_KEYS and name not in NAMED_BUTTONS:

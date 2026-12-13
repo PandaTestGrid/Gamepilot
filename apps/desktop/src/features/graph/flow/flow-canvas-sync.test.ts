@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { mergeDerivedFlowNodes } from '@/features/graph/flow/flow-canvas-sync';
-import type { FlowStepNodeType } from '@/features/graph/flow/flow-layout';
+import type { FlowStepNodeType } from '@/lib/flow/flow-layout';
 
 function node(id: string, x: number, dragging?: boolean): FlowStepNodeType {
   return {

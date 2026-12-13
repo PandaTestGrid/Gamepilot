@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { parseBlocks } from '@/features/graph/flow/flow-structure-core';
-import { toGraphData } from '@/lib/graph-adapter';
+import { parseBlocks } from '@/lib/flow/flow-structure-core';
+import { toGraphData } from '@/lib/flow/graph-adapter';
 import { graphGet, graphSave, type GraphPayload } from '@/lib/rpc';
 import { SCRIPT_SCOPE, useGraphStore } from '@/stores/graph.store';
 import type { FlowStep } from '@/types';

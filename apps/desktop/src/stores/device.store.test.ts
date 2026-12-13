@@ -41,6 +41,15 @@ function reset(): void {
   useDeviceStore.setState({ devices: TEST_DEVICES, activeId: 'android:3387980', gridView: false });
 }
 
+it.each(['connected', 'discovered', 'failed', 'connecting'] as const)('关闭 %s 虚拟屏移除标签并回到主屏', (status) => {
+  const main = TEST_DEVICES[0]!;
+  const virtual = { ...main, id: 'android:3387980:virtual:test', uri: 'Android:///?serial=3387980&virtual=test', status };
+  useDeviceStore.setState({ devices: [main, virtual], activeId: virtual.id });
+  useDeviceStore.getState().disconnect(virtual.id);
+  expect(useDeviceStore.getState().devices).toEqual([main]);
+  expect(useDeviceStore.getState().activeId).toBe(main.id);
+});
+
 describe('多设备 store', () => {
   beforeEach(() => {
     reset();
@@ -95,6 +104,25 @@ describe('多设备 store', () => {
     useDeviceStore.getState().disconnect('android:7b69da0c');
 
     expect(useDeviceStore.getState().gridView).toBe(false);
+  });
+
+  it('iPhone 连接失败不显示模拟器修复建议', () => {
+    useDeviceStore.setState({
+      devices: [{ ...TEST_DEVICES[0]!, id: 'ios:phone', kind: 'ios' }],
+    });
+    useDeviceStore.getState().failConnect(
+      'ios:phone',
+      'No such service: com.apple.coredevice.hid.universalhidservice',
+    );
+    const device = useDeviceStore.getState().devices[0];
+    expect(device?.suggestedFix).toContain('开发者模式');
+    expect(device?.suggestedFix).not.toContain('模拟器');
+  });
+
+  it('安卓真机连接失败不显示模拟器修复建议', () => {
+    useDeviceStore.getState().failConnect('android:3387980', '连接失败');
+    const device = useDeviceStore.getState().devices[0];
+    expect(device?.suggestedFix).toBe('检查设备连接后重试');
   });
 
   it('失败态会带上错误原因与修复建议', () => {

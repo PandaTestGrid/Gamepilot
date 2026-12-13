@@ -11,7 +11,15 @@
  * 引擎侧正在并行从 v3（项目层）改名到 v4（工作流层）：下面 `beforeAll` 会先探测方法表，
  * 没有 `workflow.*` 就**跳过并吵一声**（console.warn）—— 不许静默跳过，也不许假称验证过。
  */
-import { existsSync, mkdtempSync, readdirSync, realpathSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -40,6 +48,8 @@ interface Workflow {
   recognizers: number;
   templates: number;
   modified: number;
+  /** 工作流类型（清单 workflow.json 的 type；老引擎没有 → 不出现） */
+  type?: string;
 }
 
 interface WorkspaceTree {
@@ -74,6 +84,11 @@ let engineV4 = false;
  */
 function tempDir(prefix: string): string {
   return realpathSync(mkdtempSync(path.join(tmpdir(), prefix)));
+}
+
+/** 读磁盘上的工作流清单（workflow.json）。 */
+function readManifest(root: string): Record<string, unknown> {
+  return JSON.parse(readFileSync(path.join(root, 'workflow.json'), 'utf-8')) as Record<string, unknown>;
 }
 
 function start(options: EngineOptions): EngineProcess {
@@ -193,18 +208,29 @@ describe('工作区 v4 端到端（真实引擎 + 临时目录）', () => {
     const engine = start({ configDir });
     await engine.call('workspace.add', { dir: workspaceDir, name: '我的工作区' });
 
-    // workflow.create 名字必填，建完切过去
+    // workflow.create 名字必填，建完切过去；流程 = workflow.json 清单 + graph.json 内容
     const first = await engine.call<WorkflowLibrary>('workflow.create', { name: '斗技' });
     const firstRoot = path.join(workspaceDir, '斗技');
     expect(first.created).toBe(firstRoot);
     expect(first.current).toBe(firstRoot);
+    expect(existsSync(path.join(firstRoot, 'workflow.json'))).toBe(true);
     expect(existsSync(path.join(firstRoot, 'graph.json'))).toBe(true);
     expect(existsSync(path.join(firstRoot, 'templates'))).toBe(true);
+    // 清单：version 2 + 类型（流程默认 flow）；graphPath 指向清单文件
+    const firstManifest = readManifest(firstRoot);
+    expect(firstManifest.version).toBe(2);
+    expect(firstManifest.type).toBe('flow');
+    expect((await engine.call<ProjectInfo>('project.get')).graphPath).toBe(
+      path.join(firstRoot, 'workflow.json'),
+    );
+    expect(first.items.find((item) => item.name === '斗技')?.type).toBe('flow');
 
     const second = await engine.call<WorkflowLibrary>('workflow.create', { name: '御魂' });
     expect(second.current).toBe(path.join(workspaceDir, '御魂'));
     expect(second.items.map((item) => item.name)).toHaveLength(2);
-    expect(existsSync(path.join(workspaceDir, 'graph.json'))).toBe(false); // 工作流只在子目录里
+    // 工作流只在子目录里：工作区根下没有清单文件
+    expect(existsSync(path.join(workspaceDir, 'workflow.json'))).toBe(false);
+    expect(existsSync(path.join(workspaceDir, 'graph.json'))).toBe(false);
 
     // 切换（project.set 语义不变）
     await engine.call('project.set', { dir: firstRoot });
@@ -221,7 +247,7 @@ describe('工作区 v4 端到端（真实引擎 + 临时目录）', () => {
     expect(existsSync(renamedRoot)).toBe(true);
     expect(existsSync(firstRoot)).toBe(false);
 
-    // 复制：新目录 + 切过去
+    // 复制：新目录（清单 + 内容 + 模板一起）并切过去
     const copy = await engine.call<WorkflowLibrary>('workflow.duplicate', {
       dir: renamedRoot,
       name: '斗技2-副本',
@@ -229,6 +255,7 @@ describe('工作区 v4 端到端（真实引擎 + 临时目录）', () => {
     const copyRoot = path.join(workspaceDir, '斗技2-副本');
     expect(copy.created).toBe(copyRoot);
     expect(copy.current).toBe(copyRoot);
+    expect(existsSync(path.join(copyRoot, 'workflow.json'))).toBe(true);
     expect(existsSync(path.join(copyRoot, 'graph.json'))).toBe(true);
 
     // 树：工作流摘要带 modified（面板的相对时间靠它）
@@ -253,6 +280,121 @@ describe('工作区 v4 端到端（真实引擎 + 临时目录）', () => {
     const empty = await engine.call<ProjectInfo>('project.get');
     expect(empty.root).toBe('');
     expect((await engine.call<WorkspaceTree>('workspace.tree')).workflows).toEqual([]);
+  });
+
+  it('按类型新建：流程有 graph.json，行为树 / Jev 只有 workflow.json', async ({ skip }) => {
+    if (!engineV4) {
+      skip();
+      return;
+    }
+    const workspaceDir = tempDir('gp-ws-types-');
+    const engine = start({ configDir: tempDir('gp-cfg-types-') });
+    await engine.call('workspace.add', { dir: workspaceDir, name: '类型' });
+
+    // 流程（默认 flow）：清单 + 流程内容都在
+    const flowRoot = path.join(workspaceDir, '流程甲');
+    await engine.call<WorkflowLibrary>('workflow.create', { name: '流程甲' });
+    expect(readManifest(flowRoot).type).toBe('flow');
+    expect(existsSync(path.join(flowRoot, 'graph.json'))).toBe(true);
+
+    const policy = await engine.call<WorkflowLibrary>('workflow.create', {
+      name: '行为树甲',
+      type: 'policy',
+    });
+    const policyRoot = path.join(workspaceDir, '行为树甲');
+    expect(policy.current).toBe(policyRoot);
+    expect(readManifest(policyRoot).type).toBe('policy');
+    expect(existsSync(path.join(policyRoot, 'workflow.json'))).toBe(true);
+    // 行为树 / Jev 工作流目录里**没有** graph.json（内容在各自的 policy.json / jev.json）
+    expect(existsSync(path.join(policyRoot, 'graph.json'))).toBe(false);
+    expect(policy.items.find((item) => item.name === '行为树甲')?.type).toBe('policy');
+
+    const jev = await engine.call<WorkflowLibrary>('workflow.create', { name: 'Jev甲', type: 'jev' });
+    const jevRoot = path.join(workspaceDir, 'Jev甲');
+    expect(jev.current).toBe(jevRoot);
+    expect(readManifest(jevRoot).type).toBe('jev');
+    expect(existsSync(path.join(jevRoot, 'workflow.json'))).toBe(true);
+    expect(existsSync(path.join(jevRoot, 'graph.json'))).toBe(false);
+    expect(jev.items.find((item) => item.name === 'Jev甲')?.type).toBe('jev');
+
+    // 非法类型：中文报错，且不在建目录前留下半个工作流
+    await expect(engine.call('workflow.create', { name: '坏类型', type: 'nope' })).rejects.toThrow(
+      /未知的工作流类型/,
+    );
+    expect(existsSync(path.join(workspaceDir, '坏类型'))).toBe(false);
+  });
+
+  it('老工作流只有 graph.json：加载时迁移成 workflow.json（有内容才保留 graph.json）', async ({ skip }) => {
+    if (!engineV4) {
+      skip();
+      return;
+    }
+    const workspaceDir = tempDir('gp-ws-legacy-');
+    const engine = start({ configDir: tempDir('gp-cfg-legacy-') });
+    await engine.call('workspace.add', { dir: workspaceDir, name: '旧工作区' });
+
+    // 老流程工作流：清单字段（defaults/recognizers/variables）与流程内容混在 graph.json
+    const legacyFlow = path.join(workspaceDir, '旧流程');
+    mkdirSync(legacyFlow);
+    writeFileSync(
+      path.join(legacyFlow, 'graph.json'),
+      JSON.stringify({
+        version: 1,
+        defaults: { workflow_note: '旧备注', workflow_type: 'flow' },
+        recognizers: { logo: { type: 'template', template: 'templates/logo.png' } },
+        variables: { n: { type: 'number', value: 1 } },
+        nodes: [],
+        edges: [],
+        flow: { steps: [{ id: 'trigger', type: 'manual', params: {} }] },
+      }),
+    );
+    // 兼容期：树仍认只有 graph.json 的旧目录
+    expect((await engine.call<WorkspaceTree>('workspace.tree')).workflows.map((item) => item.name)).toContain(
+      '旧流程',
+    );
+
+    // 加载（project.get 会先迁移）后：清单独立成 workflow.json，graphPath 指向它
+    await engine.call('project.set', { dir: legacyFlow });
+    const info = await engine.call<ProjectInfo>('project.get');
+    expect(info.graphPath).toBe(path.join(legacyFlow, 'workflow.json'));
+    const manifest = readManifest(legacyFlow);
+    expect(manifest.version).toBe(2);
+    expect(manifest.type).toBe('flow');
+    // 清单字段搬进 workflow.json；上一版临时放在 defaults 里的类型被移走
+    expect(manifest.defaults).toMatchObject({ workflow_note: '旧备注' });
+    expect((manifest.defaults as Record<string, unknown>).workflow_type).toBeUndefined();
+    expect(manifest.recognizers).toHaveProperty('logo');
+    expect(manifest.variables).toHaveProperty('n');
+    // 有真实流程内容 → graph.json 原地保留，flow 仍在里面
+    expect(existsSync(path.join(legacyFlow, 'graph.json'))).toBe(true);
+    const content = JSON.parse(readFileSync(path.join(legacyFlow, 'graph.json'), 'utf-8')) as {
+      flow?: unknown;
+    };
+    expect(content.flow).toBeDefined();
+
+    // 老行为树：graph.json 里只有清单字段、内容在 policy.json → 迁移后 graph.json 被删掉
+    const legacyPolicy = path.join(workspaceDir, '旧行为树');
+    mkdirSync(legacyPolicy);
+    writeFileSync(
+      path.join(legacyPolicy, 'graph.json'),
+      JSON.stringify({
+        version: 1,
+        defaults: { workflow_type: 'policy', workflow_note: '旧' },
+        recognizers: {},
+      }),
+    );
+    writeFileSync(
+      path.join(legacyPolicy, 'policy.json'),
+      JSON.stringify({
+        version: 1,
+        root: { id: 'root', type: 'skill', params: { action: { type: 'delay', ms: 1 } } },
+      }),
+    );
+    await engine.call('project.set', { dir: legacyPolicy });
+    await engine.call('project.get');
+    expect(readManifest(legacyPolicy).type).toBe('policy');
+    expect(existsSync(path.join(legacyPolicy, 'workflow.json'))).toBe(true);
+    expect(existsSync(path.join(legacyPolicy, 'graph.json'))).toBe(false);
   });
 
   it('workspace.remove deleteFiles:true → 目录**真删除**；false → 磁盘一个字节不动', async ({ skip }) => {

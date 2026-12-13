@@ -7,8 +7,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { GraphPayload } from '@/lib/rpc';
-import { setPositionScope } from '@/lib/node-positions';
-import { toGraphData } from '@/lib/graph-adapter';
+import { setPositionScope } from '@/lib/flow/node-positions';
+import { toGraphData } from '@/lib/flow/graph-adapter';
 import { useGraphStore } from '@/stores/graph.store';
 
 vi.mock('@/lib/rpc', () => ({

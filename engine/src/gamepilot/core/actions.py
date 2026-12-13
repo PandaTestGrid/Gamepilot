@@ -22,11 +22,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..devices.base import ACTION_KEYS
+from .app_action import APP_OPERATION_LABELS, validate_app_action
 from .bezier_trajectory import normalize_path
+from .ports import ACTION_KEYS
 from .selection import SELECTION_LABELS, normalize_index, normalize_strategy
 
-ACTION_TYPES = ("click", "double_click", "long_press", "swipe", "wait", "key", "text")
+ACTION_TYPES = ("click", "double_click", "long_press", "swipe", "wait", "key", "text", "app")
 
 
 # 界面上给每个动作类型的中文名（前端也用这份口径）
@@ -52,6 +53,7 @@ ACTION_LABELS = {
     "wait": "等待",
     "key": "按键",
     "text": "输入文本",
+    "app": "应用",
 }
 
 
@@ -75,6 +77,8 @@ class Action:
     duration_ms: int = 300
     seconds: float = 0.5
     value: str = ""
+    operation: str = ""
+    identifier: str = ""
     random_in_rect: bool = False
     # 同一识别器命中多个目标时点哪一个（见 core/selection.py；默认 auto = 多个就报错）
     strategy: str = "auto"
@@ -95,6 +99,10 @@ class Action:
             kind = "click"
         if kind not in ACTION_TYPES:
             raise ValueError(f"未支持的动作类型: {kind}（可用: {', '.join(ACTION_TYPES)}）")
+
+        if kind == "app":
+            operation, identifier = validate_app_action(spec.get("operation"), spec.get("identifier"))
+            return cls(type=kind, operation=operation, identifier=identifier)
 
         def number(key: str, default: float | None = None) -> float | None:
             value = spec.get(key, default)
@@ -144,6 +152,9 @@ class Action:
         return action
 
     def validate(self) -> None:
+        if self.type == "app":
+            validate_app_action(self.operation, self.identifier)
+            return
         if self.type in ("click", "double_click", "long_press"):
             if not self._has_point():
                 raise ValueError(f"{self.type} 需要 target / rect / x+y 之一作为点击位置")
@@ -180,6 +191,8 @@ class Action:
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"type": self.type}
+        if self.type == "app":
+            return {**out, "operation": self.operation, "identifier": self.identifier}
         if self.target:
             out["target"] = self.target
         if self.rect is not None:
@@ -212,6 +225,8 @@ class Action:
         return out
 
     def describe(self) -> str:
+        if self.type == "app":
+            return f"{APP_OPERATION_LABELS[self.operation]}应用 {self.identifier}"
         if self.type == "wait":
             return f"等待 {self.seconds:g}s"
         if self.type == "key":

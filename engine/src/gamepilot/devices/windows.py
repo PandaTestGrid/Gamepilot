@@ -2,17 +2,17 @@
 
 链路（与 `macos.py` 同构，上层不用认识平台）：
 
-- 枚举：`EnumWindows` + 进程名/标题/类名（`window.list` 的窗口选择器用）
+- 枚举：`EnumWindows` + 进程名/标题/类名（`window.list` 的窗口选择器用）—— 见 `win32_api.py`
 - 抓图：`PrintWindow(PW_RENDERFULLCONTENT | PW_CLIENTONLY)` 优先 —— 只抓这个窗口的
   **客户区**，被别的窗口挡住也能抓；返回全黑时按序回退 `PrintWindow` 整窗裁剪、
-  `BitBlt` 屏幕 DC、`BitBlt` 窗口 DC（要求窗口可见、未被遮挡）
+  `BitBlt` 屏幕 DC、`BitBlt` 窗口 DC（要求窗口可见、未被遮挡）—— 见 `win32_capture.py`
 - 输入：两种通道（URI 参数 `post=`）
   - `post=global`（默认）：`SendInput` 系统级输入。点按前把目标窗口激活，坐标用
     `ClientToScreen` 换算成屏幕像素；手势结束把鼠标放回原处（`restoreCursor`）。
     这是**最可靠**的方式，但会抢鼠标/焦点。
   - `post=message`：`PostMessage` 直投窗口消息，**不抢鼠标、不抢焦点**，适合后台挂机；
     部分游戏用 DirectInput / 原始输入，会忽略窗口消息。
-- 坐标：对外一律归一化 `[0,1]`（相对**客户区**），像素换算只在本文件里发生。
+- 坐标：对外一律归一化 `[0,1]`（相对**客户区**），像素换算只在本平台内发生。
 - URI：`Windows:///?hwnd=<十进制>`；也支持 `?pid=` / `?title=` / `?exe=` / `?class=` 兜底。
 
 已知限制（写进 docs/rpc.md，不静默失败）：
@@ -21,27 +21,23 @@
 - 以管理员运行的游戏要求 GamePilot 也以管理员运行（UIPI 会拦下普通权限的输入）；
 - 窗口最小化时屏幕 BitBlt 不可用，`PrintWindow` 也可能全黑，连接/截图会报错并提示还原窗口。
 
-纯逻辑（`parse_handle` / `filter_windows` / `client_point` / `black_frame`）抽成独立函数，
-测试不需要真实桌面；Win32 调用全部惰性进行，非 Windows 上 import 本模块是安全的。
+本模块保留 `WindowsWindowController`（连接/输入通道/前台后台策略/`touch/click/swipe/text/press/close`）
+以及平台入口 `discover` / `window_list_payload`；Win32 底层、抓图后端、输入通道原语已拆到
+`win32_api.py` / `win32_capture.py` / `win32_input.py`，原 `windows.py` 的公开名继续在本模块
+re-export（历史 import 路径与测试 monkeypatch 点不变）。
 """
 
 from __future__ import annotations
 
-import contextlib
 import ctypes
-import importlib.util
 import logging
-import os
 import sys
-import threading
 import time
-from ctypes import wintypes
-from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 
-from ..core.bezier_trajectory import play_swipe_path, play_tap, resolve_swipe_points
+from . import win32_input
 from .base import (
     KIND_WINDOWS,
     STATUS_DISCOVERED,
@@ -50,83 +46,53 @@ from .base import (
     Size,
     register,
 )
+from .win32_api import (
+    _INPUT,
+    _KEYBDINPUT,
+    _POINT,
+    INPUT_KEYBOARD,
+    KEYEVENTF_KEYUP,
+    KEYEVENTF_UNICODE,
+    MIN_WINDOW_SIZE,
+    MK_LBUTTON,
+    MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_MOVE,
+    PW_CLIENTONLY,
+    PW_RENDERFULLCONTENT,
+    WM_CHAR,
+    WM_LBUTTONDOWN,
+    WM_LBUTTONUP,
+    WM_MOUSEMOVE,
+    WinWindow,
+    _Api,
+    _api,
+    _window_info,
+    client_point,
+    filter_windows,
+    list_windows,
+    parse_handle,
+    pick_window,
+    window_uri,
+)
+from .win32_capture import (
+    BLACK_FRAME_THRESHOLD,
+    _capture_printwindow,
+    _capture_screen_region,
+    _capture_window_dc,
+    _crop_client,
+    black_frame,
+    wgc_available,
+)
+from .win32_capture import (
+    _WgcGrabber as _WgcGrabber,
+)
+from .win32_input import _utf16_units as _utf16_units
 
 logger = logging.getLogger("gamepilot.devices.windows")
 
-# 太小的窗口（菜单、提示条、悬浮球）不作为设备
-MIN_WINDOW_SIZE = (160, 120)
-# 整帧平均亮度低于它就算"黑屏"（用于抓图回退；真实游戏画面不会这么低）
-BLACK_FRAME_THRESHOLD = 2.0
+# 兼容名：`windows.PICKER_DEVICE_ID` 是设备发现入口用的固定 id。
 PICKER_DEVICE_ID = "windows:picker"
-
-# ---------- Win32 常量 ----------
-
-GWL_EXSTYLE = -20
-WS_EX_TOOLWINDOW = 0x00000080
-DWMWA_EXTENDED_FRAME_BOUNDS = 9
-DWMWA_CLOAKED = 14
-
-PW_CLIENTONLY = 0x00000001
-PW_RENDERFULLCONTENT = 0x00000002
-SRCCOPY = 0x00CC0020
-DIB_RGB_COLORS = 0
-PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-
-WM_MOUSEMOVE = 0x0200
-WM_LBUTTONDOWN = 0x0201
-WM_LBUTTONUP = 0x0202
-WM_KEYDOWN = 0x0100
-WM_KEYUP = 0x0101
-WM_CHAR = 0x0102
-MK_LBUTTON = 0x0001
-
-# 子窗口命中测试：后台消息必须投递给真正处理输入的那个子窗口（Chromium/Electron 的
-# 渲染窗、Tk 的 Canvas 都是子窗口，投给顶层会被丢掉）
-CWP_SKIPINVISIBLE = 0x0001
-CWP_SKIPDISABLED = 0x0002
-CWP_SKIPTRANSPARENT = 0x0004
-
-# 同步消息：SendMessageTimeout 直接把消息送到窗口过程，不经过对方消息队列。
-# 很多游戏（UE / Unity）只处理"送进来"的消息，PostMessage 会被丢掉；
-# SMTO_ABORTIFHUNG 防止目标卡死时把引擎拖住。
-SMTO_ABORTIFHUNG = 0x0002
-SEND_MESSAGE_TIMEOUT_MS = 200
-
-SW_RESTORE = 9
-SW_SHOW = 5
-SWP_NOSIZE = 0x0001
-SWP_NOMOVE = 0x0002
-SWP_SHOWWINDOW = 0x0040
-VK_MENU = 0x12
-SM_XVIRTUALSCREEN = 76
-SM_YVIRTUALSCREEN = 77
-SM_CXVIRTUALSCREEN = 78
-SM_CYVIRTUALSCREEN = 79
-
-INPUT_MOUSE = 0
-INPUT_KEYBOARD = 1
-MOUSEEVENTF_MOVE = 0x0001
-MOUSEEVENTF_LEFTDOWN = 0x0002
-MOUSEEVENTF_LEFTUP = 0x0004
-MOUSEEVENTF_ABSOLUTE = 0x8000
-MOUSEEVENTF_VIRTUALDESK = 0x4000
-KEYEVENTF_KEYUP = 0x0002
-KEYEVENTF_UNICODE = 0x0004
-
-# Windows 桌面壳/系统窗口：它们没有"可自动化内容"，列出来只会干扰选择
-EXCLUDED_CLASSES = frozenset(
-    {
-        "progman",
-        "workerw",
-        "shell_traywnd",
-        "shell_secondarytraywnd",
-        "windows.ui.core.corewindow",
-        "applicationmanager_deshellwindow",
-        "foregroundstaging",
-        "tasklist_thumbbar",
-        "dv2controlhost",
-    }
-)
 
 # 键盘虚拟键码（与 Android / iOS / macOS 的按键名尽量统一）
 WINDOW_KEYS: dict[str, int] = {
@@ -179,636 +145,9 @@ WINDOW_KEYS: dict[str, int] = {
 WINDOW_KEYS.update({f"f{index}": 0x6F + index for index in range(1, 13)})
 
 
-# ---------- 纯逻辑（单测不需要真实桌面） ----------
-
-
-@dataclass
-class WinWindow:
-    """一个可以当设备用的顶层窗口（枚举结果，不代表已连接）。"""
-
-    hwnd: int
-    pid: int
-    process: str
-    title: str
-    class_name: str
-    left: int
-    top: int
-    width: int
-    height: int
-    client_left: int
-    client_top: int
-    client_width: int
-    client_height: int
-    minimized: bool = False
-    protected: bool = False
-
-    @property
-    def label(self) -> str:
-        if self.process and self.title:
-            return f"{self.process} — {self.title}"
-        return self.title or self.process or f"窗口 #{self.hwnd}"
-
-    @property
-    def client_size(self) -> Size:
-        return (max(1, self.client_width), max(1, self.client_height))
-
-    @property
-    def uri(self) -> str:
-        return window_uri(self.hwnd)
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "handle": self.hwnd,
-            "hwnd": self.hwnd,
-            "pid": self.pid,
-            "process": self.process,
-            "app": self.process,  # 与 macOS 的 app 字段对齐：界面只有一套窗口列表
-            "title": self.title,
-            "class": self.class_name,
-            "className": self.class_name,
-            "label": self.label,
-            "x": self.left,
-            "y": self.top,
-            "width": self.width,
-            "height": self.height,
-            "clientX": self.client_left,
-            "clientY": self.client_top,
-            "clientWidth": self.client_width,
-            "clientHeight": self.client_height,
-            "minimized": self.minimized,
-            "protected": self.protected,
-            "uri": self.uri,
-            "deviceId": f"windows:{self.hwnd}",
-        }
-
-
-def parse_handle(value: int | str | None) -> int:
-    """窗口句柄 → int。接受十进制、`0x1A2B` 十六进制；空白返回 0。"""
-    if value is None or isinstance(value, bool):
-        return 0
-    if isinstance(value, int):
-        return max(0, value)
-    text = str(value).strip()
-    if not text:
-        return 0
-    try:
-        handle = int(text, 0)
-    except ValueError:
-        # `0x` 前缀被 urlencode 成小写也认；再兜底按十进制
-        try:
-            handle = int(text, 16)
-        except ValueError as exc:
-            raise ValueError(f"窗口句柄不合法: {value!r}（十进制或 0x 十六进制）") from exc
-    return max(0, handle)
-
-
-def client_point(window: WinWindow, x: float, y: float) -> tuple[int, int]:
-    """窗口内归一化坐标 → **客户区像素**坐标（钳到客户区范围内）。"""
-    width, height = window.client_size
-    px = round(max(0.0, min(1.0, x)) * (width - 1))
-    py = round(max(0.0, min(1.0, y)) * (height - 1))
-    return max(0, min(width - 1, px)), max(0, min(height - 1, py))
-
-
-def window_uri(hwnd: int) -> str:
-    return f"Windows:///?hwnd={int(hwnd)}"
-
-
-def black_frame(image: np.ndarray, threshold: float = BLACK_FRAME_THRESHOLD) -> bool:
-    """整帧是否全黑（PrintWindow 抓 DX/独占窗口失败时的典型表现）。"""
-    if image.size == 0:
-        return True
-    return float(image.mean()) < threshold
-
-
-def filter_windows(raw: list[dict[str, Any]]) -> list[WinWindow]:
-    """从 EnumWindows 的原始记录里挑出"可以当设备用"的窗口（纯函数，可单测）。
-
-    规则：可见、非工具窗口、非 DWM cloaked、有标题、尺寸够大、不是桌面壳；
-    按 hwnd 去重（同一窗口不重复列）。
-    """
-    seen: set[int] = set()
-    out: list[WinWindow] = []
-    for item in raw:
-        if not bool(item.get("visible", False)):
-            continue
-        if bool(item.get("tool_window", False)) or bool(item.get("cloaked", False)):
-            continue
-        hwnd = int(item.get("hwnd", 0) or 0)
-        if hwnd <= 0 or hwnd in seen:
-            continue
-        title = str(item.get("title", "") or "").strip()
-        class_name = str(item.get("class_name", "") or "").strip()
-        if not title:
-            continue
-        if class_name.lower() in EXCLUDED_CLASSES:
-            continue
-        width = int(item.get("width", 0) or 0)
-        height = int(item.get("height", 0) or 0)
-        if width < MIN_WINDOW_SIZE[0] or height < MIN_WINDOW_SIZE[1]:
-            continue
-        seen.add(hwnd)
-        out.append(
-            WinWindow(
-                hwnd=hwnd,
-                pid=int(item.get("pid", 0) or 0),
-                process=str(item.get("process", "") or ""),
-                title=title,
-                class_name=class_name,
-                left=int(item.get("left", 0) or 0),
-                top=int(item.get("top", 0) or 0),
-                width=width,
-                height=height,
-                client_left=int(item.get("client_left", item.get("left", 0)) or 0),
-                client_top=int(item.get("client_top", item.get("top", 0)) or 0),
-                client_width=max(1, int(item.get("client_width", width) or width)),
-                client_height=max(1, int(item.get("client_height", height) or height)),
-                minimized=bool(item.get("minimized", False)),
-                protected=bool(item.get("protected", False)),
-            )
-        )
-    return out
-
-
-# ---------- Win32（ctypes）----------
-
-
-class _RECT(ctypes.Structure):
-    _fields_ = [
-        ("left", wintypes.LONG),
-        ("top", wintypes.LONG),
-        ("right", wintypes.LONG),
-        ("bottom", wintypes.LONG),
-    ]
-
-
-class _POINT(ctypes.Structure):
-    _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
-
-
-class _BITMAPINFOHEADER(ctypes.Structure):
-    _fields_ = [
-        ("biSize", wintypes.DWORD),
-        ("biWidth", wintypes.LONG),
-        ("biHeight", wintypes.LONG),
-        ("biPlanes", wintypes.WORD),
-        ("biBitCount", wintypes.WORD),
-        ("biCompression", wintypes.DWORD),
-        ("biSizeImage", wintypes.DWORD),
-        ("biXPelsPerMeter", wintypes.LONG),
-        ("biYPelsPerMeter", wintypes.LONG),
-        ("biClrUsed", wintypes.DWORD),
-        ("biClrImportant", wintypes.DWORD),
-    ]
-
-
-class _BITMAPINFO(ctypes.Structure):
-    _fields_ = [("bmiHeader", _BITMAPINFOHEADER), ("bmiColors", wintypes.DWORD * 3)]
-
-
-_LONG_PTR = ctypes.c_ssize_t
-_ULONG_PTR = ctypes.c_size_t
-
-
-class _MOUSEINPUT(ctypes.Structure):
-    _fields_ = [
-        ("dx", wintypes.LONG),
-        ("dy", wintypes.LONG),
-        ("mouseData", wintypes.DWORD),
-        ("dwFlags", wintypes.DWORD),
-        ("time", wintypes.DWORD),
-        ("dwExtraInfo", _ULONG_PTR),
-    ]
-
-
-class _KEYBDINPUT(ctypes.Structure):
-    _fields_ = [
-        ("wVk", wintypes.WORD),
-        ("wScan", wintypes.WORD),
-        ("dwFlags", wintypes.DWORD),
-        ("time", wintypes.DWORD),
-        ("dwExtraInfo", _ULONG_PTR),
-    ]
-
-
-class _HARDWAREINPUT(ctypes.Structure):
-    _fields_ = [
-        ("uMsg", wintypes.DWORD),
-        ("wParamL", wintypes.WORD),
-        ("wParamH", wintypes.WORD),
-    ]
-
-
-class _INPUTUNION(ctypes.Union):
-    _fields_ = [("mi", _MOUSEINPUT), ("ki", _KEYBDINPUT), ("hi", _HARDWAREINPUT)]
-
-
-class _INPUT(ctypes.Structure):
-    _fields_ = [("type", wintypes.DWORD), ("union", _INPUTUNION)]
-
-
-# `WINFUNCTYPE` 只在 Windows 上存在：非 Windows 用 CFUNCTYPE 占位，保证 import 安全
-# （非 Windows 上永远不会真的去 EnumWindows）。
-_WNDENUMPROC: Any = (
-    ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    if hasattr(ctypes, "WINFUNCTYPE")
-    else ctypes.CFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-)
-
-
-class _Api:
-    """Win32 函数入口 + 一次性的 DPI 声明（只在 Windows 上构造）。"""
-
-    def __init__(self) -> None:
-        self.user32: Any = ctypes.WinDLL("user32", use_last_error=True)
-        self.gdi32: Any = ctypes.WinDLL("gdi32", use_last_error=True)
-        self.dwmapi: Any = ctypes.WinDLL("dwmapi", use_last_error=True)
-        self.kernel32: Any = ctypes.WinDLL("kernel32", use_last_error=True)
-        self._configure()
-        self._dpi_ready = False
-
-    def _configure(self) -> None:
-        user32, gdi32, dwmapi, kernel32 = self.user32, self.gdi32, self.dwmapi, self.kernel32
-        user32.EnumWindows.argtypes = [_WNDENUMPROC, wintypes.LPARAM]
-        user32.EnumWindows.restype = wintypes.BOOL
-        user32.IsWindow.argtypes = [wintypes.HWND]
-        user32.IsWindow.restype = wintypes.BOOL
-        user32.IsWindowVisible.argtypes = [wintypes.HWND]
-        user32.IsWindowVisible.restype = wintypes.BOOL
-        user32.IsIconic.argtypes = [wintypes.HWND]
-        user32.IsIconic.restype = wintypes.BOOL
-        user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
-        user32.GetWindowTextLengthW.restype = ctypes.c_int
-        user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-        user32.GetWindowTextW.restype = ctypes.c_int
-        user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-        user32.GetClassNameW.restype = ctypes.c_int
-        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
-        user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
-        user32.GetWindowLongPtrW.restype = _LONG_PTR
-        user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(_RECT)]
-        user32.GetWindowRect.restype = wintypes.BOOL
-        user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(_RECT)]
-        user32.GetClientRect.restype = wintypes.BOOL
-        user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(_POINT)]
-        user32.ClientToScreen.restype = wintypes.BOOL
-        user32.GetCursorPos.argtypes = [ctypes.POINTER(_POINT)]
-        user32.GetCursorPos.restype = wintypes.BOOL
-        user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
-        user32.SetCursorPos.restype = wintypes.BOOL
-        user32.GetForegroundWindow.restype = wintypes.HWND
-        user32.SetForegroundWindow.argtypes = [wintypes.HWND]
-        user32.SetForegroundWindow.restype = wintypes.BOOL
-        user32.BringWindowToTop.argtypes = [wintypes.HWND]
-        user32.BringWindowToTop.restype = wintypes.BOOL
-        user32.SwitchToThisWindow.argtypes = [wintypes.HWND, wintypes.BOOL]
-        user32.SwitchToThisWindow.restype = None
-        user32.SetWindowPos.argtypes = [
-            wintypes.HWND,
-            wintypes.HWND,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            wintypes.UINT,
-        ]
-        user32.SetWindowPos.restype = wintypes.BOOL
-        user32.SetFocus.argtypes = [wintypes.HWND]
-        user32.SetFocus.restype = wintypes.HWND
-        user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
-        user32.ShowWindow.restype = wintypes.BOOL
-        user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
-        user32.AttachThreadInput.restype = wintypes.BOOL
-        user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-        user32.PostMessageW.restype = wintypes.BOOL
-        user32.SendMessageTimeoutW.argtypes = [
-            wintypes.HWND,
-            wintypes.UINT,
-            wintypes.WPARAM,
-            wintypes.LPARAM,
-            wintypes.UINT,
-            wintypes.UINT,
-            ctypes.POINTER(ctypes.c_size_t),
-        ]
-        user32.SendMessageTimeoutW.restype = ctypes.c_size_t
-        user32.RealChildWindowFromPoint.argtypes = [wintypes.HWND, _POINT]
-        user32.RealChildWindowFromPoint.restype = wintypes.HWND
-        user32.ChildWindowFromPointEx.argtypes = [wintypes.HWND, _POINT, wintypes.UINT]
-        user32.ChildWindowFromPointEx.restype = wintypes.HWND
-        user32.ScreenToClient.argtypes = [wintypes.HWND, ctypes.POINTER(_POINT)]
-        user32.ScreenToClient.restype = wintypes.BOOL
-        user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(_INPUT), ctypes.c_int]
-        user32.SendInput.restype = wintypes.UINT
-        user32.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
-        user32.MapVirtualKeyW.restype = wintypes.UINT
-        user32.GetSystemMetrics.argtypes = [ctypes.c_int]
-        user32.GetSystemMetrics.restype = ctypes.c_int
-        user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
-        user32.PrintWindow.restype = wintypes.BOOL
-        user32.GetDC.argtypes = [wintypes.HWND]
-        user32.GetDC.restype = wintypes.HDC
-        user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
-        user32.ReleaseDC.restype = ctypes.c_int
-
-        gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
-        gdi32.CreateCompatibleDC.restype = wintypes.HDC
-        gdi32.CreateDIBSection.argtypes = [
-            wintypes.HDC,
-            ctypes.POINTER(_BITMAPINFO),
-            wintypes.UINT,
-            ctypes.POINTER(ctypes.c_void_p),
-            wintypes.HANDLE,
-            wintypes.DWORD,
-        ]
-        gdi32.CreateDIBSection.restype = wintypes.HBITMAP
-        gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
-        gdi32.SelectObject.restype = wintypes.HGDIOBJ
-        gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
-        gdi32.DeleteObject.restype = wintypes.BOOL
-        gdi32.DeleteDC.argtypes = [wintypes.HDC]
-        gdi32.DeleteDC.restype = wintypes.BOOL
-        gdi32.BitBlt.argtypes = [
-            wintypes.HDC,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            wintypes.HDC,
-            ctypes.c_int,
-            ctypes.c_int,
-            wintypes.DWORD,
-        ]
-        gdi32.BitBlt.restype = wintypes.BOOL
-
-        dwmapi.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
-        dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
-
-        kernel32.GetCurrentThreadId.restype = wintypes.DWORD
-        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        kernel32.OpenProcess.restype = wintypes.HANDLE
-        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-        kernel32.CloseHandle.restype = wintypes.BOOL
-        kernel32.QueryFullProcessImageNameW.argtypes = [
-            wintypes.HANDLE,
-            wintypes.DWORD,
-            wintypes.LPWSTR,
-            ctypes.POINTER(wintypes.DWORD),
-        ]
-        kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
-
-    def enable_dpi_awareness(self) -> None:
-        """声明进程 DPI 感知：否则缩放 125%/150% 时窗口矩形与像素坐标会被系统虚拟化。"""
-        if self._dpi_ready:
-            return
-        self._dpi_ready = True
-        try:
-            setter = getattr(self.user32, "SetProcessDpiAwarenessContext", None)
-            if setter is not None and setter(ctypes.c_void_p(-4)):
-                return
-        except Exception as exc:  # pragma: no cover - 老系统没有这个 API
-            logger.debug("SetProcessDpiAwarenessContext 不可用: %s", exc)
-        try:
-            ctypes.WinDLL("shcore").SetProcessDpiAwareness(2)
-            return
-        except Exception as exc:  # pragma: no cover
-            logger.debug("SetProcessDpiAwareness 不可用: %s", exc)
-        try:
-            self.user32.SetProcessDPIAware()
-        except Exception as exc:  # pragma: no cover
-            logger.debug("SetProcessDPIAware 不可用: %s", exc)
-
-
-_API: _Api | None = None
-
-
-def _api() -> _Api | None:
-    """惰性构造 Win32 入口；非 Windows 返回 None（import 时不碰 windll）。"""
-    global _API
-    if sys.platform != "win32":
-        return None
-    if _API is None:
-        _API = _Api()
-    _API.enable_dpi_awareness()
-    return _API
-
-
 def available() -> bool:
     """本平台能不能做 Windows 窗口自动化。"""
     return sys.platform == "win32"
-
-
-# ---------- 窗口查询 ----------
-
-
-def _window_text(api: _Api, hwnd: int) -> str:
-    length = int(api.user32.GetWindowTextLengthW(hwnd))
-    if length <= 0:
-        return ""
-    buffer = ctypes.create_unicode_buffer(length + 1)
-    api.user32.GetWindowTextW(hwnd, buffer, length + 1)
-    return buffer.value
-
-
-def _class_name(api: _Api, hwnd: int) -> str:
-    buffer = ctypes.create_unicode_buffer(256)
-    api.user32.GetClassNameW(hwnd, buffer, 256)
-    return buffer.value
-
-
-def _window_rect(api: _Api, hwnd: int) -> tuple[int, int, int, int]:
-    """窗口外框（优先 DWM 扩展边框，退回 GetWindowRect）。"""
-    rect = _RECT()
-    result = api.dwmapi.DwmGetWindowAttribute(
-        hwnd,
-        DWMWA_EXTENDED_FRAME_BOUNDS,
-        ctypes.byref(rect),
-        ctypes.sizeof(_RECT),
-    )
-    if (result != 0 or rect.right <= rect.left or rect.bottom <= rect.top) and not api.user32.GetWindowRect(
-        hwnd, ctypes.byref(rect)
-    ):
-        return (0, 0, 0, 0)
-    return (
-        int(rect.left),
-        int(rect.top),
-        max(0, int(rect.right - rect.left)),
-        max(0, int(rect.bottom - rect.top)),
-    )
-
-
-def _client_rect(api: _Api, hwnd: int) -> tuple[int, int, int, int]:
-    """客户区的 (屏幕 x, 屏幕 y, 宽, 高)。"""
-    rect = _RECT()
-    if not api.user32.GetClientRect(hwnd, ctypes.byref(rect)):
-        return (0, 0, 0, 0)
-    origin = _POINT(0, 0)
-    if not api.user32.ClientToScreen(hwnd, ctypes.byref(origin)):
-        return (0, 0, 0, 0)
-    return (
-        int(origin.x),
-        int(origin.y),
-        max(0, int(rect.right - rect.left)),
-        max(0, int(rect.bottom - rect.top)),
-    )
-
-
-def _deepest_child(api: _Api, hwnd: int, screen_x: int, screen_y: int) -> tuple[int, int, int]:
-    """找到屏幕点下**真正接收鼠标输入的子窗口**，返回 (hwnd, 该窗口客户区 x, y)。
-
-    后台消息模式的坑：Chromium/Electron 的输入在 `Chrome_RenderWidgetHostHWND` 子窗口，
-    Tk 的输入在 Canvas 子窗口 —— 把 `WM_LBUTTONDOWN` 投给顶层窗口会被直接丢掉
-    （用户看到的就是"后台模式点了没反应"）。这里沿子窗口树一路下钻到最深的那个。
-    """
-    current = hwnd
-    for _ in range(8):
-        point = _POINT(screen_x, screen_y)
-        if not api.user32.ScreenToClient(current, ctypes.byref(point)):
-            break
-        child = int(api.user32.RealChildWindowFromPoint(current, point) or 0)
-        if child == 0 or child == current:
-            child = int(
-                api.user32.ChildWindowFromPointEx(
-                    current,
-                    point,
-                    CWP_SKIPINVISIBLE | CWP_SKIPDISABLED | CWP_SKIPTRANSPARENT,
-                )
-                or 0
-            )
-        if child == 0 or child == current:
-            return current, int(point.x), int(point.y)
-        current = child
-    point = _POINT(screen_x, screen_y)
-    api.user32.ScreenToClient(current, ctypes.byref(point))
-    return current, int(point.x), int(point.y)
-
-
-def _is_cloaked(api: _Api, hwnd: int) -> bool:
-    """DWM cloak：窗口"存在但不可见"（虚拟桌面切走 / UWP 后台）。"""
-    value = ctypes.c_int(0)
-    result = api.dwmapi.DwmGetWindowAttribute(
-        hwnd,
-        DWMWA_CLOAKED,
-        ctypes.byref(value),
-        ctypes.sizeof(value),
-    )
-    return result == 0 and value.value != 0
-
-
-def _process_name(api: _Api, pid: int) -> tuple[str, bool]:
-    """进程可执行文件名 + 是否受保护（拿不到句柄通常意味着对方以管理员/更高权限运行）。"""
-    if pid <= 0:
-        return ("", False)
-    handle = api.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-    if not handle:
-        return ("", True)
-    try:
-        buffer = ctypes.create_unicode_buffer(1024)
-        size = wintypes.DWORD(1024)
-        if not api.kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
-            return ("", True)
-        return (os.path.basename(buffer.value), False)
-    finally:
-        api.kernel32.CloseHandle(handle)
-
-
-def _window_info(hwnd: int, api: _Api | None = None) -> WinWindow | None:
-    """按句柄取一个窗口的完整信息（不过滤：最小化/无标题的句柄也能解析）。"""
-    api = api or _api()
-    if api is None or hwnd <= 0:
-        return None
-    if not api.user32.IsWindow(hwnd):
-        return None
-    pid_value = wintypes.DWORD(0)
-    api.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_value))
-    pid = int(pid_value.value)
-    process, protected = _process_name(api, pid)
-    left, top, width, height = _window_rect(api, hwnd)
-    client_left, client_top, client_width, client_height = _client_rect(api, hwnd)
-    return WinWindow(
-        hwnd=int(hwnd),
-        pid=pid,
-        process=process,
-        title=_window_text(api, hwnd),
-        class_name=_class_name(api, hwnd),
-        left=left,
-        top=top,
-        width=width,
-        height=height,
-        client_left=client_left,
-        client_top=client_top,
-        client_width=client_width,
-        client_height=client_height,
-        minimized=bool(api.user32.IsIconic(hwnd)),
-        protected=protected,
-    )
-
-
-def _raw_window(api: _Api, hwnd: int) -> dict[str, Any]:
-    info = _window_info(hwnd, api)
-    if info is None:
-        return {}
-    closed = bool(info.width <= 0 or info.height <= 0)
-    return {
-        "hwnd": info.hwnd,
-        "pid": info.pid,
-        "process": info.process,
-        "title": info.title,
-        "class_name": info.class_name,
-        "left": info.left,
-        "top": info.top,
-        "width": info.width,
-        "height": info.height,
-        "client_left": info.client_left,
-        "client_top": info.client_top,
-        "client_width": info.client_width,
-        "client_height": info.client_height,
-        "minimized": info.minimized,
-        "protected": info.protected,
-        "visible": bool(api.user32.IsWindowVisible(hwnd)) and not closed,
-        "tool_window": bool(api.user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW),
-        "cloaked": _is_cloaked(api, hwnd),
-    }
-
-
-def _exclude_process(process: str) -> bool:
-    """GamePilot 自己的窗口不列（它也会出现在 EnumWindows 里）。"""
-    name = os.path.basename(process).lower()
-    return name.startswith("gamepilot")
-
-
-def _enumerate_raw(api: _Api, include_own: bool) -> list[dict[str, Any]]:
-    own_pid = os.getpid()
-    raw: list[dict[str, Any]] = []
-
-    def _callback(hwnd: int, _lparam: int) -> bool:
-        try:
-            pid_value = wintypes.DWORD(0)
-            api.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_value))
-            pid = int(pid_value.value)
-            if not include_own and pid == own_pid:
-                return True
-            item = _raw_window(api, hwnd)
-            if not item:
-                return True
-            if not include_own and _exclude_process(str(item.get("process", ""))):
-                return True
-            raw.append(item)
-        except Exception as exc:  # 单个坏窗口不能拖垮整次枚举
-            logger.debug("枚举窗口失败 hwnd=%s: %s", hwnd, exc)
-        return True
-
-    callback = _WNDENUMPROC(_callback)
-    api.user32.EnumWindows(callback, 0)
-    return raw
-
-
-def list_windows(include_own: bool = False) -> list[WinWindow]:
-    """当前可以当设备用的窗口（按 EnumWindows 的 z 序返回，最前面的在前）。"""
-    api = _api()
-    if api is None:
-        return []
-    return filter_windows(_enumerate_raw(api, include_own=include_own))
 
 
 def discover() -> list[DeviceInfo]:
@@ -847,226 +186,6 @@ def window_list_payload(include_own: bool = False) -> dict[str, Any]:
         "note": note,
         "windows": [window.to_dict() for window in windows],
     }
-
-
-# ---------- 抓图 ----------
-
-
-def _create_dib(
-    api: _Api, width: int, height: int
-) -> tuple[wintypes.HDC, wintypes.HBITMAP, ctypes.c_void_p, wintypes.HDC]:
-    """建一块 32bpp、自上而下的 DIB（返回 memdc / hbitmap / bits / screen_dc）。"""
-    screen_dc = api.user32.GetDC(None)
-    mem_dc = api.gdi32.CreateCompatibleDC(screen_dc)
-    bmi = _BITMAPINFO()
-    bmi.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
-    bmi.bmiHeader.biWidth = int(width)
-    bmi.bmiHeader.biHeight = -int(height)  # 负数 = 自上而下，省一次翻转
-    bmi.bmiHeader.biPlanes = 1
-    bmi.bmiHeader.biBitCount = 32
-    bmi.bmiHeader.biCompression = 0  # BI_RGB
-    bits = ctypes.c_void_p()
-    hbitmap = api.gdi32.CreateDIBSection(screen_dc, ctypes.byref(bmi), DIB_RGB_COLORS, ctypes.byref(bits), None, 0)
-    return mem_dc, hbitmap, bits, screen_dc
-
-
-def _read_dib(bits: ctypes.c_void_p, width: int, height: int) -> np.ndarray | None:
-    if not bits.value or width <= 0 or height <= 0:
-        return None
-    buffer = ctypes.string_at(bits.value, width * height * 4)
-    pixels = np.frombuffer(buffer, dtype=np.uint8)
-    if pixels.size < width * height * 4:
-        return None
-    bgra = pixels[: width * height * 4].reshape(height, width, 4)
-    # Windows DIB 是 BGRA（第 4 字节未用）；引擎内部统一 BGR
-    return np.ascontiguousarray(bgra[:, :, :3])
-
-
-def _with_dib(api: _Api, width: int, height: int, draw: Any) -> np.ndarray | None:
-    """建 DIB → 交给 draw(memdc) 画 → 读回 ndarray → 清理。"""
-    mem_dc = wintypes.HDC()
-    hbitmap = wintypes.HBITMAP()
-    bits = ctypes.c_void_p()
-    screen_dc = wintypes.HDC()
-    try:
-        mem_dc, hbitmap, bits, screen_dc = _create_dib(api, width, height)
-        if not mem_dc or not hbitmap or not bits.value:
-            return None
-        old = api.gdi32.SelectObject(mem_dc, hbitmap)
-        try:
-            if not draw(mem_dc):
-                return None
-            return _read_dib(bits, width, height)
-        finally:
-            if old:
-                api.gdi32.SelectObject(mem_dc, old)
-    finally:
-        if hbitmap:
-            api.gdi32.DeleteObject(hbitmap)
-        if mem_dc:
-            api.gdi32.DeleteDC(mem_dc)
-        if screen_dc:
-            api.user32.ReleaseDC(None, screen_dc)
-
-
-def _capture_printwindow(api: _Api, hwnd: int, width: int, height: int, flags: int) -> np.ndarray | None:
-    def draw(mem_dc: wintypes.HDC) -> bool:
-        return bool(api.user32.PrintWindow(hwnd, mem_dc, flags))
-
-    return _with_dib(api, width, height, draw)
-
-
-def _capture_screen_region(api: _Api, left: int, top: int, width: int, height: int) -> np.ndarray | None:
-    def draw(mem_dc: wintypes.HDC) -> bool:
-        screen_dc = api.user32.GetDC(None)
-        try:
-            return bool(api.gdi32.BitBlt(mem_dc, 0, 0, width, height, screen_dc, left, top, SRCCOPY))
-        finally:
-            api.user32.ReleaseDC(None, screen_dc)
-
-    return _with_dib(api, width, height, draw)
-
-
-def _capture_window_dc(api: _Api, hwnd: int, width: int, height: int) -> np.ndarray | None:
-    def draw(mem_dc: wintypes.HDC) -> bool:
-        window_dc = api.user32.GetDC(hwnd)
-        try:
-            return bool(api.gdi32.BitBlt(mem_dc, 0, 0, width, height, window_dc, 0, 0, SRCCOPY))
-        finally:
-            api.user32.ReleaseDC(hwnd, window_dc)
-
-    return _with_dib(api, width, height, draw)
-
-
-def _crop_client(window: WinWindow, image: np.ndarray) -> np.ndarray | None:
-    """整窗抓图 → 按客户区偏移裁剪（PrintWindow 不支持 CLIENTONLY 时的兜底）。"""
-    offset_x = max(0, window.client_left - window.left)
-    offset_y = max(0, window.client_top - window.top)
-    width = min(window.client_width, image.shape[1] - offset_x)
-    height = min(window.client_height, image.shape[0] - offset_y)
-    if width <= 0 or height <= 0:
-        return None
-    return np.ascontiguousarray(image[offset_y : offset_y + height, offset_x : offset_x + width])
-
-
-# ---------- Windows Graphics Capture（官方 WGC，可选依赖 windows-capture） ----------
-
-
-def wgc_available() -> bool:
-    """本机能不能走 WGC 抓图（需要可选的 `windows-capture` 包）。"""
-    if sys.platform != "win32":
-        return False
-    try:
-        return importlib.util.find_spec("windows_capture") is not None
-    except Exception:
-        return False
-
-
-class _WgcGrabber:
-    """后台 WGC 抓图线程：回调里裁好客户区，永远只保留最新一帧 BGR。
-
-    WGC 是微软官方 API（Win10 1903+）：按窗口抓、支持 D3D/GPU 渲染、被别的窗口
-    遮挡也能拿到内容，延迟和 CPU 占用都明显低于 `PrintWindow`。
-    """
-
-    def __init__(self, window: WinWindow) -> None:
-        self.hwnd = window.hwnd
-        self._window = window
-        self._lock = threading.Lock()
-        self._latest: np.ndarray | None = None
-        self._error: str | None = None
-        self._control: Any = None
-        self._capture: Any = None
-
-    def update_window(self, window: WinWindow) -> None:
-        with self._lock:
-            self._window = window
-
-    def _crop(self, frame: Any) -> np.ndarray | None:
-        with self._lock:
-            window = self._window
-        buffer = frame.frame_buffer
-        height, width = buffer.shape[:2]
-        offset_x = max(0, window.client_left - window.left)
-        offset_y = max(0, window.client_top - window.top)
-        crop_w = min(window.client_width, width - offset_x)
-        crop_h = min(window.client_height, height - offset_y)
-        if crop_w <= 0 or crop_h <= 0:
-            return None
-        # WGC 帧是 BGRA（整窗，含标题栏）；裁到客户区后取前 3 通道 → BGR
-        return np.ascontiguousarray(buffer[offset_y : offset_y + crop_h, offset_x : offset_x + crop_w, :3])
-
-    def start(self) -> bool:
-        try:
-            from windows_capture import WindowsCapture
-        except Exception as exc:
-            logger.debug("windows-capture 不可用: %s", exc)
-            return False
-        try:
-            capture = WindowsCapture(
-                cursor_capture=False,
-                draw_border=False,
-                window_hwnd=self.hwnd,
-                minimum_update_interval=40,  # ≈25fps，够状态机用，省 memcpy
-            )
-        except Exception as exc:
-            with self._lock:
-                self._error = f"WGC 初始化失败: {exc}"
-            return False
-
-        def on_frame_arrived(frame: Any, _control: Any) -> None:
-            try:
-                image = self._crop(frame)
-            except Exception as exc:
-                with self._lock:
-                    self._error = f"WGC 帧处理失败: {exc}"
-                return
-            if image is not None:
-                with self._lock:
-                    self._latest = image
-                    self._error = None
-
-        def on_closed() -> None:
-            with self._lock:
-                self._error = "WGC 会话结束（目标窗口可能已关闭）"
-
-        capture.event(on_frame_arrived)
-        capture.event(on_closed)
-        try:
-            control = capture.start_free_threaded()
-        except Exception as exc:
-            with self._lock:
-                self._error = f"WGC 启动失败: {exc}"
-            return False
-        with self._lock:
-            self._capture = capture
-            self._control = control
-        return True
-
-    def latest(self, timeout: float = 0.6) -> tuple[np.ndarray | None, str | None]:
-        """取最新一帧；还没有帧就最多等 timeout 秒。返回 (帧, 错误)。"""
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            with self._lock:
-                if self._latest is not None:
-                    return self._latest, None
-                if self._error is not None:
-                    return None, self._error
-            time.sleep(0.01)
-        with self._lock:
-            return self._latest, self._error
-
-    def close(self) -> None:
-        with self._lock:
-            control = self._control
-            self._control = None
-            self._capture = None
-            self._latest = None
-        if control is not None:
-            with contextlib.suppress(Exception):
-                control.stop()
-            with contextlib.suppress(Exception):
-                control.wait()
 
 
 # ---------- 控制器 ----------
@@ -1363,160 +482,34 @@ class WindowsWindowController(Controller):
     # ---------- 输入 ----------
 
     def _is_foreground(self, api: _Api, hwnd: int) -> bool:
-        return int(api.user32.GetForegroundWindow() or 0) == hwnd
+        return win32_input.is_foreground(api, hwnd)
 
     def _ensure_foreground(self, api: _Api) -> None:
-        """SendInput 会发给前台窗口：先把目标切到前台，切不过去就报错（不能点错地方）。
-
-        Windows 的 `SetForegroundWindow` 对后台进程有限制（"前台锁"）。这里按可靠性
-        依次尝试：`SwitchToThisWindow` → AttachThreadInput + SetForegroundWindow →
-        模拟一次 Alt 键（把自己的输入算成"用户最近输入"，解锁前台切换）→
-        SetWindowPos 置顶。全失败才报错，错误里给出可执行的替代方案。
-        """
-        if not self.activate or self._target is None:
-            return
-        hwnd = self._target.hwnd
-        if self._is_foreground(api, hwnd):
-            return
-        if api.user32.IsIconic(hwnd):
-            api.user32.ShowWindow(hwnd, SW_RESTORE)
-        title = self._target.title or self._target.process
-
-        # 1) 未文档化但广泛可用：直接切到目标窗口（很多情况下比 SetForegroundWindow 宽松）
-        try:
-            api.user32.SwitchToThisWindow(hwnd, True)
-        except Exception as exc:  # pragma: no cover - 老系统
-            logger.debug("SwitchToThisWindow 失败: %s", exc)
-        time.sleep(0.03)
-        if self._is_foreground(api, hwnd):
-            return
-
-        # 2) 附加输入线程 + SetForegroundWindow（经典组合）
-        current_tid = int(api.kernel32.GetCurrentThreadId())
-        target_tid = int(api.user32.GetWindowThreadProcessId(hwnd, None))
-        attached = False
-        try:
-            if current_tid and target_tid:
-                attached = bool(api.user32.AttachThreadInput(current_tid, target_tid, True))
-            api.user32.BringWindowToTop(hwnd)
-            api.user32.SetForegroundWindow(hwnd)
-            api.user32.SetFocus(hwnd)
-        finally:
-            if attached:
-                api.user32.AttachThreadInput(current_tid, target_tid, False)
-        time.sleep(0.03)
-        if self._is_foreground(api, hwnd):
-            return
-
-        # 3) 模拟一次 Alt：系统把我们的进程算成"最近有输入"，随后允许前台切换
-        try:
-            self._send_key_global(api, VK_MENU, up=False)
-            self._send_key_global(api, VK_MENU, up=True)
-            api.user32.SetForegroundWindow(hwnd)
-            time.sleep(0.05)
-        except Exception as exc:  # pragma: no cover - SendInput 被安全软件拦
-            logger.debug("Alt 键解锁前台失败: %s", exc)
-        if self._is_foreground(api, hwnd):
-            return
-
-        # 4) 置顶（不移动/不缩放）后再切前台
-        api.user32.ShowWindow(hwnd, SW_SHOW)
-        api.user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
-        api.user32.SetForegroundWindow(hwnd)
-        time.sleep(0.03)
-        if self._is_foreground(api, hwnd):
-            return
-
-        raise RuntimeError(
-            f"没能把窗口「{title}」切到前台，为避免点到别的窗口已中止。"
-            "手动点一下目标窗口再试；或改用 `post=message`（后台消息，不抢焦点；"
-            "部分游戏不响应）；若目标以管理员运行，请用管理员身份运行 GamePilot"
-        )
+        if self._target is not None:
+            win32_input.ensure_foreground(api, self._target, activate=self.activate)
 
     def _screen_abs(self, api: _Api, screen_x: int, screen_y: int) -> tuple[int, int]:
-        vx = int(api.user32.GetSystemMetrics(SM_XVIRTUALSCREEN))
-        vy = int(api.user32.GetSystemMetrics(SM_YVIRTUALSCREEN))
-        vw = max(1, int(api.user32.GetSystemMetrics(SM_CXVIRTUALSCREEN)))
-        vh = max(1, int(api.user32.GetSystemMetrics(SM_CYVIRTUALSCREEN)))
-        nx = round((screen_x - vx) * 65535 / max(1, vw - 1))
-        ny = round((screen_y - vy) * 65535 / max(1, vh - 1))
-        return max(0, min(65535, nx)), max(0, min(65535, ny))
+        return win32_input.screen_abs(api, screen_x, screen_y)
 
     def _send_global(self, api: _Api, flags: int, screen: tuple[int, int] | None = None) -> None:
-        entry = _INPUT()
-        entry.type = INPUT_MOUSE
-        entry.union.mi = _MOUSEINPUT(
-            dx=0,
-            dy=0,
-            mouseData=0,
-            dwFlags=flags,
-            time=0,
-            dwExtraInfo=0,
-        )
-        if screen is not None:
-            abs_x, abs_y = self._screen_abs(api, screen[0], screen[1])
-            entry.union.mi.dx = abs_x
-            entry.union.mi.dy = abs_y
-            entry.union.mi.dwFlags = flags | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK
-        sent = int(api.user32.SendInput(1, ctypes.byref(entry), ctypes.sizeof(_INPUT)))
-        if sent != 1:
-            raise RuntimeError(f"SendInput 失败（错误码 {ctypes.get_last_error()}）")
+        win32_input.send_global(api, flags, screen)
 
     def _send_key_global(self, api: _Api, vk: int, up: bool) -> None:
-        entry = _INPUT()
-        entry.type = INPUT_KEYBOARD
-        entry.union.ki = _KEYBDINPUT(
-            wVk=vk,
-            wScan=int(api.user32.MapVirtualKeyW(vk, 0)),
-            dwFlags=KEYEVENTF_KEYUP if up else 0,
-            time=0,
-            dwExtraInfo=0,
-        )
-        sent = int(api.user32.SendInput(1, ctypes.byref(entry), ctypes.sizeof(_INPUT)))
-        if sent != 1:
-            raise RuntimeError(f"SendInput 键盘事件失败（错误码 {ctypes.get_last_error()}）")
+        win32_input.send_key_global(api, vk, up)
 
     def _deliver_message(self, api: _Api, hwnd: int, message: int, wparam: int, lparam: int) -> None:
-        """按当前通道投递一条窗口消息：sync = SendMessageTimeout，message = PostMessage。"""
-        if self.post == "sync":
-            result = ctypes.c_size_t(0)
-            delivered = api.user32.SendMessageTimeoutW(
-                hwnd,
-                message,
-                wparam,
-                lparam,
-                SMTO_ABORTIFHUNG,
-                SEND_MESSAGE_TIMEOUT_MS,
-                ctypes.byref(result),
-            )
-            if not delivered:
-                raise RuntimeError(
-                    f"SendMessageTimeout 失败（hwnd=0x{hwnd:X}，错误码 {ctypes.get_last_error()}）；"
-                    f"目标 {SEND_MESSAGE_TIMEOUT_MS}ms 内没有响应（卡死/权限更高）；"
-                    "可以换「后台·纯消息」或「前台」模式"
-                )
-            return
-        if not api.user32.PostMessageW(hwnd, message, wparam, lparam):
-            raise RuntimeError(
-                f"PostMessage 失败（hwnd=0x{hwnd:X}，错误码 {ctypes.get_last_error()}）；"
-                "目标可能以更高权限运行，试试用管理员运行 GamePilot"
-            )
+        win32_input.deliver_message(api, hwnd, message, wparam, lparam, post=self.post)
 
     def _send_mouse_message(self, api: _Api, message: int, screen_x: int, screen_y: int, wparam: int = 0) -> None:
         """把鼠标消息投给屏幕点下**真正接收输入的子窗口**（坐标换算成该窗口客户区）。"""
         if self._target is None:
             raise RuntimeError("窗口控制器未连接")
-        hwnd, x, y = _deepest_child(api, self._target.hwnd, screen_x, screen_y)
-        lparam = ((y & 0xFFFF) << 16) | (x & 0xFFFF)
-        self._deliver_message(api, hwnd, message, wparam, lparam)
+        win32_input.send_mouse_message(api, self._target.hwnd, message, screen_x, screen_y, wparam, post=self.post)
 
     def _post_key_message(self, api: _Api, vk: int, up: bool) -> None:
         if self._target is None:
             raise RuntimeError("窗口控制器未连接")
-        scan = int(api.user32.MapVirtualKeyW(vk, 0))
-        lparam = 0xC0000000 | (scan << 16) | 1 if up else (scan << 16) | 1
-        message = WM_KEYUP if up else WM_KEYDOWN
-        self._deliver_message(api, self._target.hwnd, message, vk, lparam)
+        win32_input.post_key_message(api, self._target.hwnd, vk, up, post=self.post)
 
     def touch(self, phase: str, x: float, y: float) -> None:
         """实时触控：down/move/up。全局模式在 down 激活窗口、在 up 把指针放回原处。"""
@@ -1601,40 +594,12 @@ class WindowsWindowController(Controller):
         """兼容模式收尾：把前台还给动作前的窗口（失败只记 debug，不打断自动化）。"""
         previous = self._previous_foreground
         self._previous_foreground = 0
-        if not previous or self._target is None or previous == self._target.hwnd:
-            return
-        if not api.user32.IsWindow(previous):
-            return
-        try:
-            api.user32.SetForegroundWindow(previous)
-        except Exception as exc:  # pragma: no cover - 系统偶尔拒绝还原焦点
-            logger.debug("还原前台窗口失败（继续）: %s", exc)
+        target_hwnd = self._target.hwnd if self._target is not None else 0
+        win32_input.restore_previous_focus(api, previous, target_hwnd)
 
     def _restore_cursor(self, api: _Api) -> None:
-        if self._cursor_origin is None:
-            return
-        api.user32.SetCursorPos(self._cursor_origin[0], self._cursor_origin[1])
+        win32_input.restore_cursor(api, self._cursor_origin)
         self._cursor_origin = None
-
-    def click(
-        self,
-        x: float,
-        y: float,
-        duration: float = 0.05,
-        path: list[tuple[float, float]] | None = None,
-    ) -> None:
-        play_tap(self.touch, (x, y), duration, path)
-
-    def swipe(
-        self,
-        x1: float,
-        y1: float,
-        x2: float,
-        y2: float,
-        duration: float = 0.3,
-        path: list[tuple[float, float]] | None = None,
-    ) -> None:
-        play_swipe_path(self.touch, resolve_swipe_points((x1, y1), (x2, y2), duration, path), duration)
 
     def press(self, name: str) -> None:
         """按键：名字 → Windows 虚拟键码（和安卓/iOS/macOS 的按键名保持同一套）。"""
@@ -1725,12 +690,6 @@ class WindowsWindowController(Controller):
         super().close()
 
 
-def _utf16_units(value: str) -> list[int]:
-    """字符串 → UTF-16 码元（代理对拆成两个，SendInput/WM_CHAR 都按码元发）。"""
-    data = value.encode("utf-16-le")
-    return [int.from_bytes(data[index : index + 2], "little") for index in range(0, len(data), 2)]
-
-
 __all__ = [
     "BLACK_FRAME_THRESHOLD",
     "MIN_WINDOW_SIZE",
@@ -1745,7 +704,9 @@ __all__ = [
     "filter_windows",
     "list_windows",
     "parse_handle",
+    "pick_window",
     "wgc_available",
     "window_list_payload",
     "window_uri",
 ]
+

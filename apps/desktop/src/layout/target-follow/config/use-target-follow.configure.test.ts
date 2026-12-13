@@ -1,0 +1,23 @@
+import { act, renderHook } from '@testing-library/react';
+import { expect, it, vi } from 'vitest';
+import { useTargetFollow } from './use-target-follow';
+import type { TargetSnapshot } from '@/lib/rpc/nav-target';
+const api = vi.hoisted(() => ({ start: vi.fn(), status: vi.fn(), stop: vi.fn(), configure: vi.fn() }));
+vi.mock('@/lib/rpc/nav-target', () => ({ startTargetFollow: api.start, statusTargetFollow: api.status, stopTargetFollow: api.stop, configureTargetFollow: api.configure }));
+const snapshot: TargetSnapshot = { runId: 'r', active: true, state: 'ambiguous', error: null };
+it('updates thresholds without restarting and ignores queued updates after stop', async () => {
+  api.start.mockResolvedValue(snapshot); api.stop.mockResolvedValue({ ...snapshot, active: false });
+  let resolve!: () => void;
+  api.configure.mockImplementationOnce(() => new Promise<void>(done => { resolve = done; })).mockResolvedValue(snapshot);
+  const hook = renderHook(() => useTargetFollow('d'));
+  await act(async () => { await hook.result.current.start({ deviceId: 'd', targetRoi: [.2,.2,.1,.1], centerOnly: true, continuousCenter: true, maxSeconds: 3600 }); });
+  let first!: Promise<void>; let second!: Promise<void>;
+  act(() => { first = hook.result.current.configure({ minScore: .8, ambiguityMargin: .04 }); second = hook.result.current.configure({ minScore: .82, ambiguityMargin: .02 }); });
+  await act(async () => { await Promise.resolve(); });
+  expect(api.configure).toHaveBeenCalledOnce();
+  await act(async () => { await hook.result.current.stop(); resolve(); await first; await second; });
+  expect(api.configure).toHaveBeenCalledOnce();
+  expect(api.start).toHaveBeenCalledOnce();
+  expect(hook.result.current.snapshot?.active).toBe(false);
+  hook.unmount();
+});

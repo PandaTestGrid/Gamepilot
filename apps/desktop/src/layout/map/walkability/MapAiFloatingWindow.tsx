@@ -1,0 +1,21 @@
+import {useRef,useState,type ReactNode} from 'react';
+import {GripHorizontal,Minus,Plus,X} from 'lucide-react';
+import {MapEditorIconButton} from './MapEditorIconButton';
+/** Non-modal canvas overlay; alpha affects the surface, never message text. */
+export function MapAiFloatingWindow({children,onClose}:{children:ReactNode;onClose:()=>void}){
+  const element=useRef<HTMLDivElement>(null);
+  const [position,setPosition]=useState({x:16,y:56});
+  const [size,setSize]=useState({width:380,height:580});
+  const [collapsed,setCollapsed]=useState(false);
+  const [opacity,setOpacity]=useState(88);
+  const drag=useRef<{id:number;x:number;y:number;left:number;top:number}|null>(null);
+  const resize=useRef<{id:number;x:number;y:number;width:number;height:number}|null>(null);
+  return <div ref={element} role="region" aria-label="AI 浮动窗口" className="absolute z-20 flex min-w-0 flex-col overflow-hidden rounded-sm border border-line" style={{left:position.x,top:position.y,width:size.width,height:collapsed?38:size.height,minWidth:260,minHeight:collapsed?38:280,maxWidth:'calc(100% - 24px)',maxHeight:'calc(100% - 64px)',resize:'none',background:`color-mix(in srgb, var(--color-panel, #171b22) ${opacity}%, transparent)`}}>
+    <header className="flex h-9 shrink-0 items-center gap-1 border-b border-line px-2">
+      <div role="button" tabIndex={0} aria-label="移动 AI 窗口" title="拖动移动；方向键移动窗口" className="flex min-w-0 flex-1 cursor-move select-none items-center gap-2 text-badge text-dim" style={{touchAction:'none'}} onKeyDown={event=>{const movement:Record<string,{x:number;y:number}>={ArrowLeft:{x:-16,y:0},ArrowRight:{x:16,y:0},ArrowUp:{x:0,y:-16},ArrowDown:{x:0,y:16}};const delta=movement[event.key];if(delta){event.preventDefault();const parent=element.current?.parentElement;setPosition(current=>({x:Math.max(0,Math.min((parent?.clientWidth??1000)-260,current.x+delta.x)),y:Math.max(0,Math.min((parent?.clientHeight??800)-38,current.y+delta.y))}));}}} onPointerDown={event=>{if(event.button!==0)return;event.preventDefault();event.currentTarget.setPointerCapture(event.pointerId);drag.current={id:event.pointerId,x:event.clientX,y:event.clientY,left:position.x,top:position.y};}} onPointerMove={event=>{const current=drag.current;if(!current||current.id!==event.pointerId)return;const parent=element.current?.parentElement;const bounds=element.current?.getBoundingClientRect();setPosition({x:Math.max(0,Math.min(Math.max(0,(parent?.clientWidth??1000)-(bounds?.width??380)),current.left+event.clientX-current.x)),y:Math.max(0,Math.min(Math.max(0,(parent?.clientHeight??800)-38),current.top+event.clientY-current.y))});}} onPointerUp={()=>{drag.current=null;}} onPointerCancel={()=>{drag.current=null;}}><GripHorizontal className="size-4" aria-hidden="true" /><span>AI 蒙版编辑</span></div>
+      <input aria-label="AI 窗口不透明度" title={`不透明度 ${opacity}%`} type="range" min={65} max={100} value={opacity} onChange={event=>setOpacity(Number(event.target.value))} className="w-14 accent-brand" />
+      <MapEditorIconButton icon={collapsed?Plus:Minus} label={collapsed?'展开 AI 窗口':'收起 AI 窗口'} onClick={()=>setCollapsed(value=>!value)}/><MapEditorIconButton icon={X} label="关闭 AI 窗口" onClick={onClose}/>
+    </header>
+    <div hidden={collapsed} className="relative flex min-h-0 flex-1 flex-col">{children}<div role="separator" aria-label="调整 AI 窗口大小" title="拖动调整大小" className="absolute bottom-0 right-0 z-10 size-5 cursor-se-resize touch-none bg-transparent" onPointerDown={event=>{event.preventDefault();event.currentTarget.setPointerCapture(event.pointerId);resize.current={id:event.pointerId,x:event.clientX,y:event.clientY,width:size.width,height:size.height};}} onPointerMove={event=>{const current=resize.current;if(!current||current.id!==event.pointerId)return;const parent=element.current?.parentElement;const maxWidth=Math.max(260,(parent?.clientWidth??1000)-position.x-12);const maxHeight=Math.max(280,(parent?.clientHeight??800)-position.y-12);setSize({width:Math.max(260,Math.min(maxWidth,current.width+event.clientX-current.x)),height:Math.max(280,Math.min(maxHeight,current.height+event.clientY-current.y))});}} onPointerUp={()=>{resize.current=null;}} onPointerCancel={()=>{resize.current=null;}}><span className="pointer-events-none absolute bottom-1 right-1 size-2 border-b border-r border-dim" /></div></div>
+  </div>;
+}

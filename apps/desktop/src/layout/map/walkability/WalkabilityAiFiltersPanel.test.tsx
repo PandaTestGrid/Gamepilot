@@ -1,0 +1,20 @@
+import {fireEvent,render,screen,waitFor} from '@testing-library/react';
+import {expect,it,vi} from 'vitest';
+import {WalkabilityAiFiltersPanel} from './WalkabilityAiFiltersPanel';
+import {runWalkabilityChat} from './walkability-chat-runtime';
+import {filterComparison} from './walkability-ai-filters';
+vi.mock('./walkability-ai-filters',()=>({filterComparison:vi.fn()}));
+vi.mock('./walkability-chat-runtime',()=>({runWalkabilityChat:vi.fn()}));
+vi.mock('@/stores/aiModels.store',()=>{const state={activeId:'m',models:[{id:'m',label:'视觉模型'}]};return {useAiModelsStore:(select:(state:unknown)=>unknown)=>select(state)};});
+it('requires consent then automatically processes validated result with visible transcript',async()=>{
+  const config={medianRadius:1,openRadius:0,closeRadius:0,minWalkableArea:20,minBlockedArea:0,fillHoleArea:0,erodeRadius:0};
+  vi.mocked(filterComparison).mockResolvedValue({image:'pair',width:800,height:400});
+  vi.mocked(runWalkabilityChat).mockImplementation(async params=>{params.onMessage({id:1,role:'assistant',text:'清理孤立噪声',reasoning:'',streaming:false,error:null});await params.execute(config);});
+  const preview=vi.fn();
+  render(<WalkabilityAiFiltersPanel source="original" mask="binary" width={4550} height={3713} disabled={false} onPreview={preview}/>);
+  expect(screen.getByRole<HTMLButtonElement>('button',{name:'发送并处理'}).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('checkbox'));
+  fireEvent.click(screen.getByRole('button',{name:'发送并处理'}));
+  await waitFor(()=>expect(screen.getByText('清理孤立噪声')).toBeTruthy());
+  expect(preview).toHaveBeenCalledWith(config,expect.any(AbortSignal));
+});

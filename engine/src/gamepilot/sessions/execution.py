@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import copy
 import logging
 import time
 import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from .. import library, workspace
 from ..core.evidence import RunEvidence
-from ..core.flow_engine import FlowEngine
-from ..core.flow_model import validate_flow
-from ..core.flow_trigger import auto_trigger, next_fire_at
+from ..core.flow.flow_engine import FlowEngine
+from ..core.flow.flow_model import validate_flow
+from ..core.flow.flow_trigger import auto_trigger, next_fire_at
 from ..core.frame import Frame
 from ..core.graph import Graph
 from ..core.state_machine import Engine
@@ -29,6 +31,11 @@ logger = logging.getLogger("gamepilot.session")
 class ExecutionService:
     def __init__(self, session: DeviceSession) -> None:
         self.session = session
+        # 每份工作流 register 过的自动触发器配置：root → {type, params}。
+        # 和 `session._auto_schedules` 配套 —— 配置没变就不重排（不把倒计时往后推），
+        # 但切换画布时**只动当前这份**，别的定时继续走。
+        self._auto_registrations: dict[str, dict[str, Any]] = {}
+        self._auto_registration: tuple[str, dict[str, Any]] | None = None
 
     def _execution_loop(self) -> None:
         """单设备唯一执行 owner；慢识别/动作只覆盖待处理帧，不阻塞采集。"""
@@ -123,8 +130,17 @@ class ExecutionService:
                         if expected is None or self.session.runners.get(root) is not expected:
                             continue
                         finished.extend(self.session._complete_run(root, result, expected=expected))
-                        if self.session._same_root(root, self.session.project.root):
-                            self.session._arm_auto_trigger()
+                        self.session._arm_auto_trigger(root)
+        if not self.session._stop.is_set() and self.session.policy.active:
+            # 策略树与工作流 run 互斥；这里只做「每帧一拍」，设备动作由策略 worker 负责。
+            latest = self.session._latest_frame
+            policy_frame = latest if latest is not None and latest.index > frame.index else frame
+            self.session.policy.tick(policy_frame)
+        if not self.session._stop.is_set() and self.session.jev.active:
+            # Jev 与工作流/策略互斥；这里只做「每帧一拍」，HTTP 与设备动作都在各自 worker 里。
+            latest = self.session._latest_frame
+            jev_frame = latest if latest is not None and latest.index > frame.index else frame
+            self.session.jev.tick(jev_frame)
         if not self.session._stop.is_set() and self.session.engine is viewed:
             if not viewed_ticked:
                 viewed.perceive(frame)
@@ -133,11 +149,16 @@ class ExecutionService:
                         frame.index, viewed.current, [d.to_dict() for d in viewed.detections.values()]
                     )
             if self.session.engine is viewed:
+                # 显示层消抖：本拍没命中时沿用上一拍的非空判定，避免投屏框/读数闪。
+                # 决策仍读 viewed.detections，不受影响。
+                display = self.session._detection_display.update(
+                    viewed, [d.to_dict() for d in viewed.detections.values()]
+                )
                 self.session._view_snapshot = (
                     viewed,
                     viewed_frame.index,
                     viewed_frame.ts,
-                    [d.to_dict() for d in viewed.detections.values()],
+                    display,
                 )
                 pending = viewed.pending
                 self.session._view_state = (
@@ -252,31 +273,101 @@ class ExecutionService:
             payload["workflowRoot"] = workflow_root
         self.session.emit("engine.event", payload)
 
-    def _arm_auto_trigger(self) -> None:
-        """给「每隔一段 / 定时开始」算出下一次该跑的时刻（手动触发器不排期）。"""
-        trigger = auto_trigger(flow_steps(self.session.graph))
+    def _auto_trigger_registration(self, root: str | None = None) -> tuple[str, dict[str, Any]] | None:
+        key = self.session._root_key(root or self.session.project.root)
+        config = self._auto_trigger_config(key)
+        return (key, config) if config is not None else None
+
+    def _graph_of(self, root: str) -> Graph | None:
+        """这份工作流的图：看的是它就用手里的，否则用运行器/磁盘上的版本。"""
+        if self.session._same_root(root, self.session.project.root):
+            return self.session.graph
+        runner = self.session.runners.get(root)
+        if runner is not None:
+            return runner.graph
+        try:
+            return _load_graph(Project(root=root))
+        except Exception as error:  # 读不回来的工作流不排期，也不拖垮其它定时
+            logger.warning("定时任务读取失败（不排期）: %s (%s)", root, error)
+            return None
+
+    def _auto_trigger_config(self, root: str) -> dict[str, Any] | None:
+        graph = self._graph_of(root)
+        if graph is None:
+            return None
+        trigger = auto_trigger(flow_steps(graph))
         if trigger is None:
-            self.session._auto_at = None
+            return None
+        return {"type": trigger.get("type"), "params": copy.deepcopy(trigger.get("params") or {})}
+
+    def _refresh_auto_trigger(self) -> None:
+        # Reloads also happen for unrelated graph edits. Do not postpone an existing
+        # deadline (especially an already-due daily trigger) or revive a manual stop.
+        root = self.session._root_key(self.session.project.root)
+        if not root:
             return
-        when = next_fire_at(str(trigger.get("type")), dict(trigger.get("params") or {}), datetime.now())
-        self.session._auto_at = when.timestamp() if when is not None else None
-        if when is not None:
-            logger.info("自动触发已就绪: %s → %s", trigger.get("type"), when.strftime("%m-%d %H:%M"))
+        config = self._auto_trigger_config(root)
+        if config != self._auto_registrations.get(root):
+            self.session._arm_auto_trigger(root)
+
+    def _arm_auto_trigger(self, root: str | None = None) -> None:
+        """给一份工作流的「每隔一段 / 定时开始」算出下一次该跑的时刻（手动触发器不排期）。
+
+        只排这一份：别的已经排好的定时原样保留 —— 用户切页面/切工作流不该取消它们。
+        """
+        key = self.session._root_key(root or self.session.project.root)
+        if not key:
+            return
+        config = self._auto_trigger_config(key)
+        if config is None:
+            self._auto_registrations.pop(key, None)
+            self.session._auto_schedules.pop(key, None)
+            return
+        self._auto_registrations[key] = config
+        when = next_fire_at(str(config["type"]), dict(config["params"] or {}), datetime.now())
+        if when is None:
+            self.session._auto_schedules.pop(key, None)
+            return
+        self.session._auto_schedules[key] = when.timestamp()
+        if self.session._same_root(key, self.session.project.root):
+            logger.info("自动触发已就绪: %s → %s", config["type"], when.strftime("%m-%d %H:%M"))
+
+    def _arm_workspace_auto_triggers(self) -> None:
+        """连上设备时把当前工作区里**所有**已启用定时的工作流排上，而不只是画布上那份。"""
+        try:
+            base = workspace.active_root()
+            items = library.list_workflows(base) if base else []
+        except Exception as error:  # 工作区读不出来不影响连接
+            logger.warning("工作区定时任务初始化失败: %s", error)
+            return
+        for item in items:
+            if item.get("autoTrigger"):
+                self.session._arm_auto_trigger(str(item["root"]))
 
     def _maybe_auto_run(self) -> None:
         """到点了就自动开跑（只有 interval / schedule 会排期）。"""
         with self.session._lifecycle_lock:
-            due = self.session._auto_at
-            if due is None or self.session._root_busy(self.session.project.root) or self.session._stop.is_set():
+            if self.session.policy.active or self.session.jev.active:
+                # 策略/Jev 占用设备时自动触发器不排期，避免与它们抢控制权。
                 return
-            if time.time() < due:
+            if self.session._stop.is_set():
                 return
-            self.session._auto_at = None
-            try:
-                self.session.start_run()
-            except Exception as exc:
-                logger.warning("自动触发开跑失败: %s", exc)
-            self.session._arm_auto_trigger()  # 排下一次
+            now = time.time()
+            due = [root for root, at in list(self.session._auto_schedules.items()) if at <= now]
+            for root in due:
+                if root not in self._auto_registrations:
+                    self.session._auto_schedules.pop(root, None)
+                    continue
+                if self.session._root_busy(root):
+                    # 已经在跑：直接排下一次，不在运行中再触发一遍
+                    self.session._arm_auto_trigger(root)
+                    continue
+                self.session._auto_schedules.pop(root, None)
+                try:
+                    self.session.start_run(workflow_root=root)
+                except Exception as exc:
+                    logger.warning("自动触发开跑失败: %s", exc)
+                self.session._arm_auto_trigger(root)  # 排下一次
 
     def start_run(self, from_step_id: str | None = None, workflow_root: str | None = None) -> None:
         with self.session._lifecycle_lock:
@@ -288,6 +379,10 @@ class ExecutionService:
             raise RuntimeError("还没有选择工作流")
         if self.session._stop.is_set():
             raise RuntimeError("会话已关闭，不能开始运行")
+        if self.session.policy.active:
+            raise RuntimeError("策略正在运行，请先停止策略")
+        if self.session.jev.active:
+            raise RuntimeError("Jev 正在运行，请先停止 Jev")
         with self.session.lock:
             if self.session._root_busy(root):
                 raise RuntimeError("这份工作流已在运行，请先停止")
@@ -324,26 +419,41 @@ class ExecutionService:
             "run.started", {"deviceId": self.session.device_id, "workflowRoot": root, "runRevision": run_revision}
         )
 
+    def _settle_schedule_after_stop(self, root: str, was_running: bool) -> None:
+        """用户点「停止」后这份工作流的排期怎么办（别的工作流的定时不受影响）。
+
+        - 定时（每天 / 每周 / 每月 / 单次）且**确实有一次运行被停掉**：只停这一次，下一次到点仍然要跑。
+          否则手动跑一下再停，之后每天的定时就悄悄丢了（重连前再也不会触发）。
+          重排用的是「严格晚于现在」的下一个时刻，不会立刻把刚停的这份又拉起来。
+        - 其余（间隔循环的关闸 / 没在跑时点停止）：取消它的下一次自动触发。
+        """
+        config = self._auto_registrations.get(root)
+        if was_running and config is not None and config.get("type") == "schedule":
+            self.session._arm_auto_trigger(root)
+            return
+        self.session._auto_schedules.pop(root, None)
+
     def stop_run(self, workflow_root: str | None = None) -> None:
         # Cancellation must precede lifecycle serialization: starting/finalizing a
         # run can hold that lock while doing evidence I/O or emitting a notification.
         # Waiting for it before signalling lets an active loop keep injecting input.
         root = self.session._root_key(workflow_root or self.session.project.root)
-        if self.session._same_root(root, self.session.project.root):
-            self.session._auto_at = None
+        was_running = bool(root) and self.session._root_busy(root)
+        if root:
+            self._settle_schedule_after_stop(root, was_running)
         for key in [root, *self.session._subflow_descendants(root)]:
             runner = self.session.runners.get(key)
             if runner is not None and isinstance(runner.engine, FlowEngine):
                 runner.engine.request_stop()
         with self.session._lifecycle_lock:
-            self.session._stop_run(workflow_root)
+            self.session._stop_run(workflow_root, was_running=was_running)
 
-    def _stop_run(self, workflow_root: str | None) -> None:
+    def _stop_run(self, workflow_root: str | None, *, was_running: bool = False) -> None:
         root = self.session._root_key(workflow_root or self.session.project.root)
         # Reapply under the lifecycle lock: completion may have rearmed while the
         # cancellation signal above was waiting for the previous lifecycle operation.
-        if self.session._same_root(root, self.session.project.root):
-            self.session._auto_at = None
+        if root:
+            self._settle_schedule_after_stop(root, was_running)
         if self.session.runners.get(root) is None:
             return
         # 先发协作停止信号，再等待会话锁/证据收尾，不能让快速循环继续发送点击。
@@ -421,6 +531,9 @@ class ExecutionService:
         return True
 
     def _any_running(self) -> bool:
+        # 策略/Jev 运行/收尾也算"设备被自动 run 占用"，否则 _finish_run 会把 running 误置 False。
+        if self.session.policy.active or self.session.jev.active:
+            return True
         return any(self.session._runner_busy(runner) for runner in self.session.runners.values())
 
     def _root_busy(self, root: str | None) -> bool:
@@ -458,6 +571,7 @@ class ExecutionService:
             self.session.graph = existing.graph
             self.session.engine = existing.engine
             self.session.graph_error = None
+            self._refresh_auto_trigger()
             logger.info("切回运行中的工作流（设备 %s）", self.session.device_id)
             return
         if existing is not None:
@@ -483,7 +597,7 @@ class ExecutionService:
         self.session.graph = graph
         self.session.engine = self.session._make_engine(self.session.graph, start_node=current, workflow_root=viewed)
         self.session.engine.reset_variables()
-        self.session._arm_auto_trigger()
+        self._refresh_auto_trigger()
 
     def _attach_evidence(self, runner: WorkflowRunner) -> None:
         """开跑前把证据目录挂到执行器上（`defaults.evidence = false` 可关掉）。

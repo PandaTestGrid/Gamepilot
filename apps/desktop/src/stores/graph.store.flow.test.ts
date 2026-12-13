@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { coerceStr } from '@/lib/coerce';
+import { flowEdges } from '@/lib/flow/flow-edge-model';
 import { DEFAULT_WORKFLOW_FLOW, SCRIPT_SCOPE, useGraphStore } from '@/stores/graph.store';
 vi.mock('@/lib/rpc', () => ({
   devLog: vi.fn(),
@@ -14,6 +15,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(() => Promise.resolve({})
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(() => Promise.resolve(() => undefined)) }));
 
 import { graphGet, graphSave } from '@/lib/rpc';
+import type { FlowStep } from '@/types';
 
 const PAYLOAD = {
   version: 1,
@@ -60,6 +62,13 @@ describe('insertFlowModuleAfter', () => {
     const saved = vi.mocked(graphSave).mock.calls.at(-1)?.[0];
     const stepIds = saved?.flow?.steps?.map((step) => coerceStr(step.id)) ?? [];
     expect(stepIds).toEqual(['t', 'a', newId, 'b']);
+    // 插在 a 和 b 之间：原来 a→b 的线拆成 a→新→b，b 不掉成未接入
+    const savedSteps = (saved?.flow?.steps ?? []) as unknown as readonly FlowStep[];
+    expect(flowEdges(savedSteps)).toEqual([
+      { source: 't', sourceHandle: 'out', target: 'a' },
+      { source: 'a', sourceHandle: 'out', target: newId },
+      { source: newId, sourceHandle: 'out', target: 'b' },
+    ]);
   });
 });
 

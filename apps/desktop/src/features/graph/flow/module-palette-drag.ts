@@ -1,4 +1,4 @@
-import { FLOW_MODULE_GROUPS, type PaletteModule } from '@/features/graph/flow/flow-step-meta';
+import { FLOW_MODULE_GROUPS, type PaletteModule } from '@/lib/flow/flow-step-meta';
 
 export const FLOW_MODULE_MIME = 'application/x-gamepilot-flow-module';
 

@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import contextlib
 import copy
-import os
 import socket
-import subprocess
 import threading
 import time
 from collections.abc import Callable
 
 from . import android
+from .adb_server import ADB_SERVER_LOCK, server_address
 from .base import STATUS_DISCOVERED, DeviceInfo
 from .env_report import log_once
+from .proc import run_capture
 
 DETAIL_REFRESH_SECONDS = 1.0
 EMULATOR_PROBE_SECONDS = 5.0
@@ -73,8 +73,13 @@ class AndroidDiscovery:
             if self._started or self._stop.is_set():
                 return
             self._started = True
-        for target in (self._track, self._refresh, log_once):
+        for target in (self._track, self._refresh, self._log_environment):
             threading.Thread(target=target, name=f"adb-{target.__name__}", daemon=True).start()
+
+    def _log_environment(self) -> None:
+        with ADB_SERVER_LOCK:
+            if not self._stop.is_set():
+                log_once()
 
     def stop(self) -> None:
         self._stop.set()
@@ -139,21 +144,23 @@ class AndroidDiscovery:
         self._changed()
 
     def _open(self, service: str) -> socket.socket:
-        host = os.environ.get("ANDROID_ADB_SERVER_HOST", "127.0.0.1")
-        port = int(os.environ.get("ANDROID_ADB_SERVER_PORT", "5037"))
+        # Prevent the reconnect fallback from starting adb between kill/start-server.
+        with ADB_SERVER_LOCK:
+            return self._open_locked(service)
+
+    def _open_locked(self, service: str) -> socket.socket:
+        host, port = server_address()
         try:
             connection = socket.create_connection((host, port), timeout=3)
         except OSError:
             if host not in ("127.0.0.1", "localhost", "::1"):
                 raise
             # 不使用 adbutils 的自动拉起：它会把 adb start-server 输出继承到 RPC stdout。
-            subprocess.run(
+            run_capture(
                 [android._adb_binary(), "-P", str(port), "start-server"],
-                capture_output=True,
                 timeout=10,
+                text=False,
                 check=True,
-                stdin=subprocess.DEVNULL,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             connection = socket.create_connection((host, port), timeout=3)
         with self._lock:
@@ -238,13 +245,16 @@ class AndroidDiscovery:
                     self._inflight.add(serial)
                     base = copy.deepcopy(base)
                 try:
-                    self._refresh_device(serial, version, base)
+                    with ADB_SERVER_LOCK:
+                        if not self._stop.is_set():
+                            self._refresh_device(serial, version, base)
                 except Exception as exc:
                     android.logger.debug("后台设备详情读取失败 %s: %s", serial, exc)
                 finally:
                     with self._lock:
                         self._inflight.discard(serial)
             if time.monotonic() >= next_probe and not self._stop.is_set():
-                with contextlib.suppress(Exception):
-                    self._probe_emulators()
+                with contextlib.suppress(Exception), ADB_SERVER_LOCK:
+                    if not self._stop.is_set():
+                        self._probe_emulators()
                 next_probe = time.monotonic() + EMULATOR_PROBE_SECONDS

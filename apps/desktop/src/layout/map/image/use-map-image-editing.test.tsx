@@ -1,0 +1,117 @@
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { useMapImageEditing } from './use-map-image-editing';
+import { MapImageToolDetails } from './MapImageToolDetails';
+import { ImageActionToolbar } from './ImageActionToolbar';
+const api = vi.hoisted(() => ({ render: vi.fn(), export: vi.fn(), rpc: vi.fn(), path: vi.fn() }));
+vi.mock('@/lib/rpc/nav-image', () => ({ renderNavImage: api.render, exportNavImage: api.export }));
+vi.mock('@/lib/rpc/transport', () => ({ rpc: api.rpc }));
+vi.mock('@/lib/window/native-save-dialog', () => ({ saveImagePath: api.path }));
+const options = { mapId: 'source', name: '地图', width: 1000, height: 800 };
+function Tools() {
+  const edit = useMapImageEditing(options);
+  return <><ImageActionToolbar floating onAction={edit.action} disabled={edit.disabled} canUndo={edit.canUndo} canRedo={edit.canRedo} /><MapImageToolDetails controller={edit} width={1000} height={800} /></>;
+}
+beforeEach(() => {
+  vi.clearAllMocks();
+  api.render.mockResolvedValue({ image: 'data:image/png;base64,test', width: 1000, height: 800 });
+  api.path.mockResolvedValue({ kind: 'cancelled' });
+});
+it('processes immutable pixels with undo and crop validation without removed property controls', async () => {
+  render(<Tools />);
+  await waitFor(() => expect(screen.getByRole('button', { name: '旋转90°' })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: '旋转90°' }));
+  await waitFor(() => expect(api.render).toHaveBeenLastCalledWith('source', { rotate: 90 }));
+  await waitFor(() => expect(screen.getByRole('button', { name: '裁剪' })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: '裁剪' }));
+  fireEvent.click(screen.getByRole('button', { name: '应用裁剪' }));
+  expect(screen.getByRole('alert')).toHaveTextContent('整数像素');
+  fireEvent.click(screen.getByRole('button', { name: '撤销' }));
+  await waitFor(() => expect(api.render).toHaveBeenLastCalledWith('source', {}));
+  await waitFor(() => expect(screen.getByRole('button', { name: '重做' })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: '重做' }));
+  expect(screen.queryByRole('button', { name: '另存地图' })).not.toBeInTheDocument();
+  expect(screen.queryByText('亮度')).not.toBeInTheDocument();
+  expect(screen.queryByText('对比度')).not.toBeInTheDocument();
+  expect(screen.queryByRole('checkbox', { name: '灰度' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('checkbox', { name: '二值化' })).not.toBeInTheDocument();
+});
+it('cancels a late OCR start and does not poll its stale job', async () => {
+  let resolve!: (value: unknown) => void;
+  api.rpc.mockImplementation((method: string) => method === 'nav.image.ocr' ? new Promise(done => { resolve = done; }) : Promise.resolve({ cancelled: true }));
+  render(<Tools />);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'OCR' })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: 'OCR' }));
+  fireEvent.click(await screen.findByRole('button', { name: '取消 OCR' }));
+  await act(async () => { resolve({ accepted: true, jobId: 'late' }); await Promise.resolve(); });
+  expect(api.rpc).toHaveBeenCalledWith('nav.image.ocr.cancel', { jobId: 'late' });
+  expect(api.rpc.mock.calls.some(call => call[0] === 'nav.image.ocr.status')).toBe(false);
+});
+it('downloads from the top toolbar and respects cancelled file dialogs', async () => {
+  render(<Tools />);
+  const download = screen.getByRole('button', { name: '下载' });
+  expect(screen.getByRole('group', { name: '图片操作' })).toContainElement(download);
+  await waitFor(() => expect(download).toBeEnabled());
+  fireEvent.click(download);
+  await waitFor(() => expect(api.path).toHaveBeenCalled());
+  expect(api.export).not.toHaveBeenCalled();
+  expect(screen.queryByRole('button', { name: '另存地图' })).toBeNull();
+});
+it('downloads current transformed pixels and prevents duplicate submission', async () => {
+  api.path.mockResolvedValue({ kind: 'picked', path: 'C:\\exports\\map.png' });
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  let finish!: () => void;
+  api.export.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+  render(<Tools />);
+  await waitFor(() => expect(screen.getByRole('button', { name: '旋转90°' })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: '旋转90°' }));
+  const download = screen.getByRole('button', { name: '下载' });
+  await waitFor(() => expect(download).toBeEnabled());
+  fireEvent.click(download);
+  fireEvent.click(download);
+  fireEvent.click(await screen.findByRole('button', { name: /^导出$/ }));
+  await waitFor(() => expect(api.export).toHaveBeenCalledWith('source', { rotate: 90 }, 'png', 'C:\\exports\\map.png'));
+  expect(api.path).toHaveBeenCalledOnce();
+  expect(api.path).toHaveBeenCalledWith('地图', 'png');
+  expect(api.export).toHaveBeenCalledOnce();
+  await act(async () => { finish(); await Promise.resolve(); });
+  expect(confirm).not.toHaveBeenCalled();
+  confirm.mockRestore();
+});
+it('shows unavailable download dialog errors without exporting or removing edits', async () => {
+  api.path.mockResolvedValue({ kind: 'unavailable', reason: 'not supported' });
+  render(<Tools />);
+  await waitFor(() => expect(screen.getByRole('button', { name: '水平翻转' })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: '水平翻转' }));
+  const download = screen.getByRole('button', { name: '下载' });
+  await waitFor(() => expect(download).toBeEnabled());
+  fireEvent.click(download);
+  expect(await screen.findByRole('alert')).toHaveTextContent('保存对话框不可用：not supported');
+  expect(api.export).not.toHaveBeenCalled();
+  expect(api.render).toHaveBeenLastCalledWith('source', { flipX: true });
+  await waitFor(() => expect(download).toBeEnabled());
+});
+it('bounds local history and invalidates redo when creating a branch', async () => {
+  const { result } = renderHook(() => useMapImageEditing(options));
+  await waitFor(() => expect(result.current.rendering).toBe(false));
+  for (let n = 1; n <= 60; n++) act(() => result.current.commit({ rotate: n }));
+  expect(result.current.past).toHaveLength(50);
+  await waitFor(() => expect(result.current.rendering).toBe(false));
+  act(() => result.current.action('undo'));
+  expect(result.current.edits.rotate).toBe(59);
+  expect(result.current.canRedo).toBe(true);
+  act(() => result.current.commit({ rotate: 5 }));
+  expect(result.current.canRedo).toBe(false);
+});
+it('rejects late old-map previews and resets map-specific history', async () => {
+  let resolve!: (value: unknown) => void;
+  api.render.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  const { result, rerender } = renderHook(({ mapId }) => useMapImageEditing({ ...options, mapId }), { initialProps: { mapId: 'source' } });
+  await waitFor(() => expect(api.render).toHaveBeenCalled());
+  rerender({ mapId: 'next' });
+  await waitFor(() => expect(result.current.rendering).toBe(false));
+  await act(async () => { resolve({ image: 'stale', width: 1, height: 1 }); await Promise.resolve(); });
+  expect(result.current.preview?.image).not.toBe('stale');
+  expect(result.current.edits).toEqual({});
+  expect(result.current.canUndo).toBe(false);
+});

@@ -1,0 +1,554 @@
+/*
+ * 右侧：控制、推荐着法、更多设置。
+ * 只用应用主题变量（--bg-* / --border / --fg* / --brand / --state-* / --radius / --text-*），
+ * 扁平、紧凑，和平台其它面板一致：不用渐变、阴影、毛玻璃。
+ */
+/* 错误提醒：浮在棋盘中间的卡片，不挡操作，错误消失就收起 */
+.gomoku-assistant .gomoku-toast {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 3;
+  max-width: min(80%, 420px);
+  padding: 10px 14px;
+  border: 1px solid var(--state-failed);
+  border-radius: var(--radius);
+  color: var(--fg);
+  background: color-mix(in oklab, var(--state-failed) 18%, var(--bg-panel));
+  font-size: var(--text-body);
+  line-height: 1.5;
+  text-align: center;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.gomoku-assistant .gomoku-card {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  font-size: var(--text-body);
+}
+
+.gomoku-assistant .gomoku-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
+}
+
+.gomoku-assistant .gomoku-card-head h3 {
+  margin: 0;
+  color: var(--fg-dim);
+  font-size: var(--text-panelhead);
+  font-weight: 600;
+}
+
+/* 我方 / 轮到谁 */
+.gomoku-assistant .gomoku-side-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.gomoku-assistant .gomoku-chip {
+  padding: 0;
+  color: var(--fg-dim);
+  font-size: var(--text-body);
+  white-space: nowrap;
+}
+
+.gomoku-assistant .gomoku-chip.is-mine {
+  color: var(--brand);
+}
+
+.gomoku-assistant .gomoku-chip.is-theirs {
+  color: var(--state-pending);
+}
+
+.gomoku-assistant .gomoku-segment {
+  position: relative;
+  display: inline-flex;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+  overflow: hidden;
+}
+
+.gomoku-assistant .gomoku-segment legend {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.gomoku-assistant .gomoku-segment label {
+  padding: 2px 12px;
+  color: var(--fg-dim);
+  font-size: var(--text-body);
+  cursor: pointer;
+}
+
+.gomoku-assistant .gomoku-segment label + label {
+  border-left: 1px solid var(--border);
+}
+
+.gomoku-assistant .gomoku-segment label:not(.is-on):hover {
+  color: var(--fg);
+  background: var(--bg-active);
+}
+
+.gomoku-assistant .gomoku-segment label.is-on {
+  color: var(--brand);
+  background: var(--bg-active);
+}
+
+.gomoku-assistant .gomoku-segment input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.gomoku-assistant .gomoku-segment label:has(input:disabled) {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.gomoku-assistant .gomoku-segment label:has(input:focus-visible) {
+  outline: 1px solid var(--brand);
+  outline-offset: -1px;
+}
+
+/* 开关 */
+.gomoku-assistant .gomoku-switches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+
+.gomoku-assistant .gomoku-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.gomoku-assistant .gomoku-switch input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.gomoku-assistant .gomoku-switch-track {
+  position: relative;
+  width: 26px;
+  height: 14px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-active);
+  transition: background-color 120ms linear;
+}
+
+.gomoku-assistant .gomoku-switch-track::after {
+  content: '';
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--fg-dim);
+  transition:
+    transform 120ms ease,
+    background-color 120ms linear;
+}
+
+.gomoku-assistant .gomoku-switch input:checked + .gomoku-switch-track {
+  border-color: var(--brand);
+  background: color-mix(in oklab, var(--brand) 22%, var(--bg-active));
+}
+
+.gomoku-assistant .gomoku-switch input:checked + .gomoku-switch-track::after {
+  background: var(--brand);
+  transform: translateX(12px);
+}
+
+.gomoku-assistant .gomoku-switch input:focus-visible + .gomoku-switch-track {
+  outline: 1px solid var(--brand);
+  outline-offset: 1px;
+}
+
+.gomoku-assistant .gomoku-switch:has(input:disabled) {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* 主按钮 / 次按钮 */
+.gomoku-assistant .gomoku-primary,
+.gomoku-assistant .gomoku-secondary {
+  height: 28px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font: inherit;
+  font-size: var(--text-body);
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color 120ms linear,
+    color 120ms linear;
+}
+
+.gomoku-assistant .gomoku-primary {
+  border-color: var(--brand);
+  color: var(--primary-foreground);
+  background: var(--brand);
+}
+
+.gomoku-assistant .gomoku-primary:not(:disabled):hover {
+  background: color-mix(in oklab, var(--brand) 86%, #fff);
+}
+
+.gomoku-assistant .gomoku-primary.is-running {
+  border-color: var(--state-pending);
+  color: var(--state-pending);
+  background: color-mix(in oklab, var(--state-pending) 12%, var(--bg-panel));
+}
+
+.gomoku-assistant .gomoku-primary.is-running:not(:disabled):hover {
+  background: color-mix(in oklab, var(--state-pending) 22%, var(--bg-panel));
+}
+
+.gomoku-assistant .gomoku-secondary {
+  color: var(--fg);
+  background: var(--bg-raised);
+  font-weight: 500;
+}
+
+.gomoku-assistant .gomoku-secondary:not(:disabled):hover {
+  background: var(--bg-active);
+}
+
+.gomoku-assistant .gomoku-primary:disabled,
+.gomoku-assistant .gomoku-secondary:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.gomoku-assistant .gomoku-primary:focus-visible,
+.gomoku-assistant .gomoku-secondary:focus-visible {
+  outline: 1px solid var(--brand);
+  outline-offset: 1px;
+}
+
+/* AI 水平 */
+.gomoku-assistant .gomoku-level {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.gomoku-assistant .gomoku-level legend {
+  padding: 0;
+  color: var(--fg-dim);
+  font-size: var(--text-body);
+}
+
+.gomoku-assistant .gomoku-level input[type='range'] {
+  width: 100%;
+  margin: 6px 0 2px;
+  accent-color: var(--brand);
+}
+
+.gomoku-assistant .gomoku-level-names {
+  display: flex;
+  justify-content: space-between;
+  color: var(--fg-faint);
+  font-size: var(--text-badge);
+}
+
+.gomoku-assistant .gomoku-level-names .is-current {
+  color: var(--brand);
+}
+
+/* 推荐着法 */
+.gomoku-assistant .gomoku-empty {
+  color: var(--fg-faint);
+}
+
+.gomoku-assistant .gomoku-analysis-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: opacity 160ms linear;
+}
+
+.gomoku-assistant .gomoku-analysis-body.is-stale {
+  opacity: 0.5;
+}
+
+.gomoku-assistant .gomoku-best-move {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gomoku-assistant .gomoku-best-point {
+  color: var(--fg);
+  font-size: var(--text-title);
+  font-weight: 700;
+}
+
+.gomoku-assistant .gomoku-score {
+  color: var(--fg-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.gomoku-assistant .gomoku-best-move .gomoku-score {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.gomoku-assistant .gomoku-evalbar {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--bg-active);
+  overflow: hidden;
+}
+
+.gomoku-assistant .gomoku-evalbar span {
+  display: block;
+  height: 100%;
+  background: var(--brand);
+  transition: width 240ms ease;
+}
+
+.gomoku-assistant .gomoku-stats {
+  color: var(--fg-faint);
+  font-size: var(--text-badge);
+  font-variant-numeric: tabular-nums;
+}
+
+.gomoku-assistant .gomoku-lines {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gomoku-assistant .gomoku-lines li {
+  display: grid;
+  grid-template-columns: 14px auto 1fr auto;
+  align-items: baseline;
+  gap: 8px;
+  min-height: var(--height-row);
+  padding: 0 6px;
+  border-radius: var(--radius);
+}
+
+.gomoku-assistant .gomoku-lines li:first-child {
+  background: var(--bg-raised);
+}
+
+.gomoku-assistant .gomoku-line-rank {
+  color: var(--fg-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.gomoku-assistant .gomoku-line-move {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.gomoku-assistant .gomoku-line-pv {
+  overflow: hidden;
+  color: var(--fg-faint);
+  font-size: var(--text-badge);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 更多设置 */
+.gomoku-assistant .gomoku-advanced {
+  gap: 0;
+  padding: 0;
+}
+
+.gomoku-assistant .gomoku-advanced > summary {
+  padding: 6px 8px;
+  color: var(--fg-dim);
+  font-size: var(--text-body);
+  cursor: pointer;
+  user-select: none;
+}
+
+.gomoku-assistant .gomoku-advanced > summary:hover {
+  color: var(--fg);
+}
+
+.gomoku-assistant .gomoku-advanced[open] > summary {
+  border-bottom: 1px solid var(--border);
+}
+
+.gomoku-assistant .gomoku-advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 8px;
+}
+
+.gomoku-assistant .gomoku-advanced-block h4 {
+  margin: 0 0 4px;
+  color: var(--fg-faint);
+  font-size: var(--text-badge);
+  font-weight: 500;
+}
+
+.gomoku-assistant .gomoku-background-row,
+.gomoku-assistant .gomoku-template-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+
+.gomoku-assistant .gomoku-template-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* 黑 / 白选择：直接点棋子 */
+.gomoku-assistant .gomoku-stones {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.gomoku-assistant .gomoku-stones legend {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.gomoku-assistant .gomoku-stones-caption {
+  flex: 1;
+  color: var(--fg-dim);
+  font-size: var(--text-body);
+}
+
+.gomoku-assistant .gomoku-stones label {
+  position: relative;
+  display: inline-flex;
+  padding: 4px;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.gomoku-assistant .gomoku-stones input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.gomoku-assistant .gomoku-stone-icon {
+  display: block;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  opacity: 0.7;
+  transition:
+    opacity 120ms linear,
+    box-shadow 120ms linear;
+}
+
+.gomoku-assistant .gomoku-stone-icon.is-black {
+  background: radial-gradient(circle at 38% 34%, #3c5a58, #05100f 72%);
+  box-shadow: 0 0 0 1px #8affdf;
+}
+
+.gomoku-assistant .gomoku-stone-icon.is-white {
+  background: radial-gradient(circle at 38% 34%, #ffffff, #a9e3dc 78%);
+  box-shadow: 0 0 0 1px #ffffff;
+}
+
+.gomoku-assistant .gomoku-stones label:not(.is-on):hover .gomoku-stone-icon {
+  opacity: 0.85;
+}
+
+.gomoku-assistant .gomoku-stones label.is-on {
+  background: color-mix(in oklab, var(--brand) 22%, transparent);
+  box-shadow: 0 0 0 1px var(--brand);
+}
+
+.gomoku-assistant .gomoku-stones label.is-on .gomoku-stone-icon {
+  opacity: 1;
+}
+
+.gomoku-assistant .gomoku-stones label:has(input:disabled) {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.gomoku-assistant .gomoku-stones label:has(input:focus-visible) {
+  outline: 1px solid var(--brand);
+  outline-offset: 1px;
+}
+
+/* 当前轮到谁：棋子图标 + 文字 */
+.gomoku-assistant .gomoku-chip {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 6px;
+}
+
+.gomoku-assistant .gomoku-chip .gomoku-stone-icon {
+  width: 14px;
+  height: 14px;
+  opacity: 1;
+}
+
+/* 右侧最上面的状态区：识别状态 + 校准按钮 */
+.gomoku-assistant .gomoku-status {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+}
+
+.gomoku-assistant .gomoku-status .gomoku-pill {
+  flex: 1 1 auto;
+}
+
+.gomoku-assistant .gomoku-stage-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+/* 右侧高度占满：推荐落点区吃掉多余的高度，「更多设置」始终在最下面 */
+.gomoku-assistant .gomoku-analysis {
+  flex: 1 0 auto;
+}

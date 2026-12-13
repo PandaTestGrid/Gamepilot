@@ -6,7 +6,8 @@ import os
 from collections.abc import Callable
 from typing import Any
 
-from ..core.flow_engine import FlowEngine
+from .. import workflow_files
+from ..core.flow.flow_engine import FlowEngine
 from ..core.graph import Graph
 from ..core.state_machine import Engine
 from ..project import Project
@@ -62,18 +63,21 @@ class WorkflowRunner:
 
 
 def describe_graph_error(project: Project, error: object) -> str:
-    """把"图读不回来"说成用户能照做的中文：哪份工作流、为什么、文件在哪。"""
+    """把"工作流读不回来"说成用户能照做的中文：哪份工作流、为什么、涉及哪些文件。"""
     name = os.path.basename(project.root.rstrip("/\\")) or "未命名"
     detail = str(error) or error.__class__.__name__
-    return f"工作流「{name}」的 graph.json 读不了：{detail}（文件：{project.graph_path}）"
+    files = "；".join(workflow_files.existing_files(project.root))
+    return f"工作流「{name}」读不了：{detail}（{files}）"
 
 
 def _load_graph(project: Project) -> Graph:
-    """当前工作流的状态图；**没有选择工作流**时给一张"没有落盘位置"的空图（一等状态）。
+    """当前工作流的图；**没有选择工作流**时给一张"没有落盘位置"的空图（一等状态）。
 
+    读的是 `workflow.json` 清单 + 按类型的内容文件（合并成内存里的 Graph）；
+    老布局（只有 graph.json）会在这里自动迁移（见 `engine/src/gamepilot/workflow_files.py`）。
     `path=""` 很关键：让 `Graph.save()` 明确报「状态图没有保存路径」，
     而不是把 graph.json 写进引擎的 cwd。
     """
     if not project.root:
         return Graph.empty("", path="")
-    return Graph.load(project.graph_path)
+    return Graph.load_workflow(project.root, path=project.graph_path)

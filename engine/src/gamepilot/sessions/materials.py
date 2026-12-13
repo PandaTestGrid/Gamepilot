@@ -5,10 +5,9 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, Any
 
-import cv2
-
 from ..core.geometry import Rect
 from ..core.graph import GRAPH_WRITE_LOCK, Edge, Node
+from ..core.image_codec import write_image_file
 from ..core.recognizer import normalize_search
 
 if TYPE_CHECKING:
@@ -152,8 +151,10 @@ class MaterialRecordingService:
             # 纯色区域虽然会降级成颜色识别器（用不上这张图），也照样留着 ——
             # 它是那次录制的实物证据，删除识别器时一起清掉（见 remove_recognizer）
             path = f"{self.session.project.templates_dir}/{filename}"
-            if not cv2.imwrite(path, crop):
-                raise RuntimeError(f"模板图写入失败：{path}")
+            try:
+                write_image_file(path, crop)
+            except OSError as error:
+                raise RuntimeError(f"模板图写入失败：{path}（{error}）") from error
 
             # 纯色区域用模板匹配没有判别力（NCC 退化），自动改用颜色识别器
             std = float(crop.std())
@@ -238,8 +239,10 @@ class MaterialRecordingService:
 
             filename = f"{label}.png"
             path = f"{self.session.project.templates_dir}/{filename}"
-            if not cv2.imwrite(path, crop):
-                raise RuntimeError(f"模板图写入失败：{path}")
+            try:
+                write_image_file(path, crop)
+            except OSError as error:
+                raise RuntimeError(f"模板图写入失败：{path}（{error}）") from error
             spec: dict[str, Any] = {
                 "type": "ocr",
                 "text": str(text),

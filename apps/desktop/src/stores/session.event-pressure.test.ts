@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { toGraphData } from '@/lib/graph-adapter';
+import { toGraphData } from '@/lib/flow/graph-adapter';
 import { useDeviceStore } from '@/stores/device.store';
 import { useEventStore } from '@/stores/event.store';
 import { WORKFLOW_SCOPE, useGraphStore } from '@/stores/graph.store';

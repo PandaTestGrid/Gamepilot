@@ -1,0 +1,262 @@
+/* 斗地主虚拟牌桌：透明全息风（霓虹青线、薄荷高亮、珊瑚红王牌、琥珀推荐）。过渡 ≤150ms。 */
+.douzero-assistant .dz-table {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: visible;
+  background: transparent;
+  user-select: none;
+  font-family: inherit;
+}
+
+.douzero-assistant .dz-table-bracket {
+  fill: none;
+  stroke: #2de2c8;
+  stroke-opacity: 0.7;
+  stroke-linecap: round;
+}
+
+.douzero-assistant .dz-table-felt {
+  fill: none;
+  stroke: #2de2c8;
+  stroke-opacity: 0.14;
+  stroke-dasharray: 3 7;
+}
+
+/* 记牌器 */
+.douzero-assistant .dz-table-chip-box {
+  fill: var(--bg-canvas, #0b1417);
+  fill-opacity: 0.35;
+  stroke: #2de2c8;
+  stroke-opacity: 0.5;
+  stroke-width: 1;
+  transition: stroke-opacity 120ms, fill-opacity 120ms;
+}
+
+.douzero-assistant .dz-table-chip.is-joker .dz-table-chip-box {
+  stroke: #ff6b6b;
+}
+
+.douzero-assistant .dz-table-chip-rank {
+  fill: #8affdf;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.douzero-assistant .dz-table-chip-count {
+  fill: var(--fg, #e6fffb);
+  font-size: 17px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.douzero-assistant .dz-table-chip.is-joker .dz-table-chip-rank {
+  fill: #ff6b6b;
+}
+
+.douzero-assistant .dz-table-chip.is-empty {
+  opacity: 0.35;
+}
+
+/* 牌 */
+.douzero-assistant .dz-table-card {
+  transition: transform 120ms ease-out;
+}
+
+/* 牌底必须不透明：手牌压得很紧，半透明会让被盖住的牌的字和边线从上一张牌里透出来，看起来叠在一起。 */
+.douzero-assistant .dz-table-card-back {
+  fill: #0b1417;
+  fill-opacity: 1;
+}
+
+.douzero-assistant .dz-table-card-edge {
+  fill: none;
+  stroke: #2de2c8;
+  stroke-opacity: 0.9;
+}
+
+.douzero-assistant .dz-table-card-corner,
+.douzero-assistant .dz-table-card-center {
+  fill: #8affdf;
+  font-weight: 700;
+}
+
+.douzero-assistant .dz-table-card-center {
+  fill-opacity: 0.9;
+}
+
+.douzero-assistant .dz-table-card.is-joker .dz-table-card-edge {
+  stroke: #ff6b6b;
+}
+
+.douzero-assistant .dz-table-card.is-joker .dz-table-card-corner,
+.douzero-assistant .dz-table-card.is-joker .dz-table-card-center {
+  fill: #ff6b6b;
+}
+
+.douzero-assistant .dz-table-card.is-recommended .dz-table-card-edge {
+  stroke: #ffd166;
+  stroke-opacity: 1;
+}
+
+.douzero-assistant .dz-table-card.is-recommended .dz-table-card-corner,
+.douzero-assistant .dz-table-card.is-recommended .dz-table-card-center {
+  fill: #ffd166;
+}
+
+.douzero-assistant .dz-table-slot {
+  fill: none;
+  stroke: #2de2c8;
+  stroke-opacity: 0.28;
+  stroke-dasharray: 4 5;
+}
+
+/* 座位徽章 */
+.douzero-assistant .dz-table-badge-box {
+  fill: var(--bg-canvas, #0b1417);
+  fill-opacity: 0.4;
+  stroke: var(--border, #2de2c8);
+  stroke-opacity: 0.55;
+  transition: stroke 120ms, stroke-opacity 120ms;
+}
+
+.douzero-assistant .dz-table-badge.is-turn .dz-table-badge-box {
+  stroke: #8affdf;
+  stroke-opacity: 1;
+  stroke-width: 2;
+}
+
+.douzero-assistant .dz-table-seat-name {
+  fill: var(--fg, #e6fffb);
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.douzero-assistant .dz-table-role {
+  fill: var(--fg-dim, #8fb3ad);
+  font-size: 15px;
+}
+
+.douzero-assistant .dz-table-role.is-landlord {
+  fill: #ffd166;
+  font-weight: 700;
+}
+
+.douzero-assistant .dz-table-crown {
+  fill: #ffd166;
+  fill-opacity: 0.85;
+  stroke: #ffd166;
+  stroke-linejoin: round;
+}
+
+.douzero-assistant .dz-table-ring-track {
+  fill: none;
+  stroke: #2de2c8;
+  stroke-opacity: 0.2;
+  stroke-width: 4;
+}
+
+.douzero-assistant .dz-table-ring-arc {
+  fill: none;
+  stroke: #2de2c8;
+  stroke-width: 4;
+  stroke-linecap: round;
+  transition: stroke-dasharray 120ms;
+}
+
+.douzero-assistant .dz-table-ring-count {
+  fill: #8affdf;
+  font-size: 24px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.douzero-assistant .dz-table-ring.is-low .dz-table-ring-arc {
+  stroke: #ff6b6b;
+}
+
+.douzero-assistant .dz-table-ring.is-low .dz-table-ring-count {
+  fill: #ff6b6b;
+}
+
+.douzero-assistant .dz-table-pointer {
+  fill: #8affdf;
+}
+
+.douzero-assistant .dz-table-turn-zone {
+  fill: #8affdf;
+  fill-opacity: 0.04;
+  stroke: #8affdf;
+  stroke-opacity: 0.8;
+  stroke-width: 1.5;
+  stroke-dasharray: 8 6;
+}
+
+.douzero-assistant .dz-table-pass {
+  fill: var(--fg-dim, #8fb3ad);
+  font-size: 22px;
+  opacity: 0.7;
+}
+
+.douzero-assistant .dz-table-pill text {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 2px;
+}
+
+.douzero-assistant .dz-table-pill rect {
+  stroke-width: 1.5;
+}
+
+/* 座位交互：点「地主/农民」设地主，拖座位或点 ⇄ 交换上家与下家 */
+.douzero-assistant .dz-table-badge.is-draggable {
+  cursor: grab;
+}
+
+.douzero-assistant .dz-table-role-pick.is-pickable {
+  cursor: pointer;
+  outline: none;
+}
+
+.douzero-assistant .dz-table-role-hit {
+  fill: transparent;
+  stroke: none;
+}
+
+.douzero-assistant .dz-table-role-pick.is-pickable:hover .dz-table-role-hit,
+.douzero-assistant .dz-table-role-pick.is-pickable:focus-visible .dz-table-role-hit {
+  fill: rgba(45, 226, 200, 0.12);
+  stroke: #2de2c8;
+  stroke-opacity: 0.6;
+}
+
+.douzero-assistant .dz-table-role.is-unset {
+  fill-opacity: 0.5;
+}
+
+.douzero-assistant .dz-table-swap {
+  cursor: pointer;
+  outline: none;
+}
+
+.douzero-assistant .dz-table-swap circle {
+  fill: var(--bg-canvas, #0b1417);
+  stroke: #2de2c8;
+  stroke-opacity: 0.6;
+}
+
+.douzero-assistant .dz-table-swap path {
+  fill: none;
+  stroke: #8affdf;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.douzero-assistant .dz-table-swap:hover circle,
+.douzero-assistant .dz-table-swap:focus-visible circle {
+  stroke-opacity: 1;
+  fill: rgba(45, 226, 200, 0.16);
+}

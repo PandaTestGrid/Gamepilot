@@ -9,7 +9,7 @@
  */
 import { type ReactNode, useEffect, useState } from 'react';
 
-import { GhostButton } from '@/layout/PanelShell';
+import { GhostButton } from '@/layout/shell/PanelShell';
 import { evidenceImage, runEvidence, type RunEvidenceBundle, type RunEvidenceStep } from '@/lib/rpc';
 import { cn } from '@/lib/utils';
 import { useDeviceStore } from '@/stores/device.store';

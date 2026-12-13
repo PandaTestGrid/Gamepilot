@@ -4,12 +4,12 @@
 
 | 文件 | 职责 |
 |---|---|
-| `DebugDrawer.tsx` | 抽屉内容区：按 `ui.store.dockTab` 渲染四个 Tab 之一 |
 | `tabs.ts` | Tab 元数据（`DOCK_TABS`）：抽屉与底栏共用一份，加 Tab = 加一行 |
 | `LogFeed.tsx` | 日志流：引擎（`engine.log`）+ 界面（devLog）混排、级别过滤、自动滚底 |
 | `ConsolePane.tsx` | 控制台：手发一条 RPC 看返回（排查"到底哪一层坏了"） |
 
 四个 Tab：事件流（`features/events/EventFeed.tsx`）、日志、控制台、时间轴（`features/events/TimelinePane.tsx`）。
+「按 `ui.store.dockTab` 选 Tab」的组装属于 layout 的组合职责，放在 `layout/BottomDock.tsx`（debug 不再 import events）。
 
 规则：
 

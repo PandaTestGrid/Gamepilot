@@ -10,17 +10,18 @@
 from __future__ import annotations
 
 import re
+import time
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 
-from gamepilot.core import recognizer as recognizer_module
-from gamepilot.core.flow_engine import FlowEngine
+from gamepilot.core.flow.flow_engine import FlowEngine
 from gamepilot.core.frame import Detection, Frame
 from gamepilot.core.geometry import Rect
 from gamepilot.core.graph import Graph
+from gamepilot.core.ocr import OCR_MANAGER
 from gamepilot.core.recognizer import OcrRecognizer, build_recognizer
 
 
@@ -36,13 +37,13 @@ class FakeOcr:
     """替身：手动决定什么时候回结果，模拟 OCR 的异步与失败。"""
 
     def __init__(self) -> None:
-        self.calls: list[tuple[Any, dict[str, Any] | None]] = []
+        self.calls: list[tuple[Frame, Rect | None]] = []
         self.payload: dict[str, Any] | None = None
         self.error: Exception | None = None
         self.auto_complete = True
         self.callbacks: list[Any] = []
 
-    def begin(self, frame: Frame, rect: Rect | None, *, on_complete=None, **_: Any) -> dict[str, Any]:
+    def begin(self, frame: Frame, rect: Rect | None, *, on_complete: Any = None, **_: Any) -> dict[str, Any]:
         self.calls.append((frame, rect))
         if self.error is not None:
             raise self.error
@@ -56,7 +57,7 @@ class FakeOcr:
 @pytest.fixture()
 def fake_ocr(monkeypatch: pytest.MonkeyPatch) -> FakeOcr:
     fake = FakeOcr()
-    monkeypatch.setattr(recognizer_module.OCR_MANAGER, "begin_recognize", fake.begin)
+    monkeypatch.setattr(OCR_MANAGER, "begin_recognize", fake.begin)
     return fake
 
 
@@ -124,7 +125,7 @@ def test_runtime_ttl_keeps_200ms_result_despite_capture_frame_gap(
     fake_ocr: FakeOcr, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     now = [1000.0]
-    monkeypatch.setattr(recognizer_module.time, "time", lambda: now[0])
+    monkeypatch.setattr(time, "time", lambda: now[0])
     fake_ocr.auto_complete = False
     ocr = OcrRecognizer(label="金币", text="金币", max_age_frames=2)
     source = _frame(1)
@@ -148,7 +149,7 @@ def test_runtime_ttl_keeps_200ms_result_despite_capture_frame_gap(
 def test_runtime_ttl_rejects_result_already_expired_when_completed(
     fake_ocr: FakeOcr, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(recognizer_module.time, "time", lambda: 1001.0)
+    monkeypatch.setattr(time, "time", lambda: 1001.0)
     fake_ocr.auto_complete = False
     ocr = OcrRecognizer(label="金币", text="金币")
     source = _frame(1)
@@ -163,7 +164,7 @@ def test_runtime_ttl_rejects_result_already_expired_when_completed(
 def test_runtime_ttl_rejects_invalid_source_time(
     fake_ocr: FakeOcr, monkeypatch: pytest.MonkeyPatch, source_ts: float
 ) -> None:
-    monkeypatch.setattr(recognizer_module.time, "time", lambda: 1001.0)
+    monkeypatch.setattr(time, "time", lambda: 1001.0)
     fake_ocr.payload = {"text": "金币", "score": 0.9, "items": []}
     frame = _frame(1)
     frame.ts = source_ts

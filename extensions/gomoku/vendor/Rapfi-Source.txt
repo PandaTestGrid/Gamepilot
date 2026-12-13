@@ -1,0 +1,6 @@
+Rapfi 0.43.01 (release 250615) - https://github.com/dhbloo/rapfi
+Engine binaries and the NNUE weights come from the upstream Rapfi-engine.7z of that release,
+unmodified:  https://github.com/dhbloo/rapfi/releases/tag/250615
+Source code of the exact binaries: https://github.com/dhbloo/rapfi (tag 250615, GPL v3, see Copying.txt)
+Network weights: https://github.com/dhbloo/rapfi-networks (CC0, see Networks-LICENSE.txt)
+config.toml is a trimmed copy of the upstream config (freestyle weights only, 2 threads, 64 MB hash).

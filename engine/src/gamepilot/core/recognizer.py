@@ -29,14 +29,26 @@ import numpy as np
 
 from .frame import Detection, Frame, best_per_label
 from .geometry import Rect, Size
+from .image_codec import read_image_file
 from .ocr import OCR_MANAGER
-from .yolo import DEFAULT_MAX_AGE_FRAMES, YOLO_MANAGER
-from .yolo_infer import DEFAULT_IMGSZ as YOLO_DEFAULT_IMGSZ
-from .yolo_infer import MAX_CLASSES as YOLO_MAX_CLASSES
-from .yolo_infer import VALID_IMGSZ as YOLO_VALID_IMGSZ
+from .yolo.yolo import DEFAULT_MAX_AGE_FRAMES, YOLO_MANAGER
+from .yolo.yolo_infer import DEFAULT_IMGSZ as YOLO_DEFAULT_IMGSZ
+from .yolo.yolo_infer import MAX_CLASSES as YOLO_MAX_CLASSES
+from .yolo.yolo_infer import VALID_IMGSZ as YOLO_VALID_IMGSZ
 
 TEMPLATE_MIN_STD = 2.0  # 模板灰度标准差低于此值视为纯色，不可用于模板匹配
 YOLO_DEFAULT_THRESHOLD = 0.3
+#: YOLO 识别器最近一次检测的原因码（`recognizer.live` 原样返回，中文文案由界面映射）。
+#: 用来回答「预览里有框，为什么运行时未命中」：结果过期 / 预览让路 / 组件未就绪…
+YOLO_REASON_IDLE = "idle"
+YOLO_REASON_HIT = "hit"
+YOLO_REASON_NO_HIT = "no_hit"
+YOLO_REASON_STALE = "stale"
+YOLO_REASON_PREVIEW_HOLD = "preview_hold"
+YOLO_REASON_UNAVAILABLE = "unavailable"
+YOLO_REASON_NO_IMAGE = "no_image"
+YOLO_REASON_DISABLED = "disabled"
+YOLO_REASON_SKIP = "skip"
 
 # 搜索区域超过这么多像素才走「降采样粗搜 + 原分辨率复核」。
 # 小区域（状态图里的局部判定）直接全分辨率匹配，几百微秒就够，没必要引入近似。
@@ -69,6 +81,15 @@ def _async_result_is_fresh(frame: Frame, result_frame: int, source_ts: float | N
         return False
     age = time.time() - source_ts
     return math.isfinite(ttl) and ttl >= 0 and math.isfinite(age) and 0 <= age <= ttl
+
+
+def _manager_holding_preview(manager: Any) -> bool:
+    """YOLO worker 是否正在为预览/试跑让路（此时 submit 会返回空结果，不是真没命中）。"""
+    try:
+        value = getattr(manager, "preview_holding", False)
+    except Exception:  # 替身 manager 没有这个属性
+        return False
+    return bool(value() if callable(value) else value)
 
 
 class Recognizer(Protocol):
@@ -129,7 +150,7 @@ class TemplateRecognizer:
         key = (stat.st_mtime, stat.st_size)
         if self._cache is not None and self._cache_key == key:
             return self._cache
-        image = cv2.imread(self.path, cv2.IMREAD_GRAYSCALE)
+        image = read_image_file(self.path, cv2.IMREAD_GRAYSCALE)
         if image is None:
             return None
         self._cache = image
@@ -567,6 +588,7 @@ class YoloRecognizer:
     classes: Sequence[str] = ()
     #: 示例：[{path: 参考帧绝对路径, rect: 归一化 [x,y,w,h], label?: 类别名}]（示例优先）
     examples: Sequence[dict[str, Any]] = ()
+    text_prompts: Sequence[dict[str, str]] = ()
     threshold: float = YOLO_DEFAULT_THRESHOLD
     roi: Rect | None = None
     search: str = "region"
@@ -581,10 +603,17 @@ class YoloRecognizer:
     enabled: bool = True
     enabled_after_frame: int = field(default=-1, repr=False)
     _source_timestamps: dict[int, float] = field(default_factory=dict, init=False, repr=False)
+    #: 最近一次 detect() 为什么命中/没命中（见 YOLO_REASON_*；只给状态展示，不参与判定）
+    last_reason: str = field(default=YOLO_REASON_IDLE, init=False, repr=False, compare=False)
+    #: 最近一次结果对应的源帧号（-1 = 还没有结果）
+    last_result_frame: int = field(default=-1, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         cleaned = [str(item).strip() for item in self.classes if str(item).strip()]
-        if not cleaned and not self.examples:
+        from .yolo.yolo_prompts import text_prompts
+
+        self.text_prompts = text_prompts(list(self.text_prompts))
+        if self.enabled and not cleaned and not self.examples and not self.text_prompts:
             raise ValueError(f"识别器「{self.label}」：YOLO 至少需要一个示例框（或类别名）")
         if len(cleaned) > YOLO_MAX_CLASSES:
             raise ValueError(f"识别器「{self.label}」：类别太多（{len(cleaned)} > {YOLO_MAX_CLASSES}）")
@@ -598,15 +627,16 @@ class YoloRecognizer:
 
     def detect(self, frame: Frame, *, search: str | None = None) -> list[Detection]:
         if not self.enabled:
+            self.last_reason = YOLO_REASON_DISABLED
             return []
         manager = self.manager if self.manager is not None else YOLO_MANAGER
         mode = normalize_search(self.search if search is None else search)
-        region = Rect(0, 0, 1, 1) if mode == "full" else (self.roi or Rect(0, 0, 1, 1)).clamp()
         # YOLO 的视觉提示向量是按“整张参考帧 + 原始示例框”生成的；不能把当前帧
         # 先裁成 ROI 再推理，否则输入坐标系变了，参考框仍是整帧坐标，结果会漂移。
         # 统一整帧推理，最后按目标中心过滤 ROI，既保持坐标系一致也避免框闪跳。
         image = frame.image
         if image.size == 0:
+            self.last_reason = YOLO_REASON_NO_IMAGE
             return []
 
         # 必须在 submit 前记源时间（fake/极快 worker 可能同步回结果）。同 index
@@ -614,10 +644,12 @@ class YoloRecognizer:
         self._source_timestamps.setdefault(frame.index, frame.ts)
         while len(self._source_timestamps) > ASYNC_SOURCE_HISTORY_LIMIT:
             del self._source_timestamps[next(iter(self._source_timestamps))]
+        from .yolo.yolo_prompts import reference_config
+
         submitted = manager.submit(
             image,
             list(self.classes),
-            [dict(item) for item in self.examples],
+            [dict(item) for item in self.examples] + reference_config(list(self.text_prompts)),
             conf=float(self.threshold),
             iou=0.45,
             imgsz=int(self.imgsz),
@@ -627,19 +659,29 @@ class YoloRecognizer:
             frame_index=frame.index,
         )
         if submitted is None:
+            self.last_reason = YOLO_REASON_UNAVAILABLE
             return []
         dets, result_frame = submitted
+        self.last_result_frame = int(result_frame)
+        # 预览/试跑让路时 submit 会返回 ([], 当前帧)：这不是「没命中」，必须和真空结果区分，
+        # 否则界面会把「弹窗正在检测」误报成识别失败。
+        if not dets and int(result_frame) == frame.index and _manager_holding_preview(manager):
+            self.last_reason = YOLO_REASON_PREVIEW_HOLD
+            return []
         if int(result_frame) <= self.enabled_after_frame:
+            self.last_reason = YOLO_REASON_SKIP
             return []
         if not _async_result_is_fresh(
             frame, int(result_frame), self._source_timestamps.get(int(result_frame)), self.max_age_frames
         ):
+            self.last_reason = YOLO_REASON_STALE
             return []
 
         hits: list[Detection] = []
         for det in dets:
             cls = str(det.get("class") or "")
             allowed = set(self.classes) | {str(item.get("label") or self.label) for item in self.examples}
+            allowed.update(item["label"] for item in self.text_prompts)
             if cls not in allowed:
                 continue
             try:
@@ -663,9 +705,59 @@ class YoloRecognizer:
                     rect=rect,
                     score=float(det.get("conf") or 0.0),
                     source="yolo",
+                    det_class=cls,
                 )
             )
+        self.last_reason = YOLO_REASON_HIT if hits else YOLO_REASON_NO_HIT
         return hits
+
+    def detect_sync(self, image: np.ndarray) -> tuple[list[dict[str, Any]], float, float]:
+        """按当前识别器配置同步检测一次（`recognizer.probe` 用）。
+
+        和 `detect()` 的区别：不做节流/缓存/时效判断，直接等本次推理结果；参数与运行时
+        完全一致（iou 固定 0.45、整帧推理、ROI 只按目标中心过滤）。走
+        `YOLO_MANAGER.preview`，因此会让运行时识别让路约 3 秒（界面需提示）。
+
+        返回 `(dets, queue_ms, infer_ms)`，dets 是**像素坐标**的 `class/conf/bbox`，
+        多个类别原样保留（不做「一个识别器只留一条」的运行时合并）。
+        """
+        manager = self.manager if self.manager is not None else YOLO_MANAGER
+        if image is None or image.size == 0:
+            raise RuntimeError("还没有可用画面")
+        from .yolo.yolo_prompts import reference_config
+
+        examples = [dict(item) for item in self.examples] + reference_config(list(self.text_prompts))
+        dets, queue_ms, infer_ms = manager.preview(
+            image,
+            examples,
+            conf=float(self.threshold),
+            iou=0.45,
+            imgsz=int(self.imgsz),
+            tile=bool(self.tile),
+            tile_size=int(self.tile_size),
+            tile_overlap=float(self.tile_overlap),
+        )
+        allowed = set(self.classes) | {str(item.get("label") or self.label) for item in self.examples}
+        allowed.update(item["label"] for item in self.text_prompts)
+        height, width = image.shape[:2]
+        region = self.roi.clamp().to_pixels((width, height)) if self.roi is not None else None
+        hits: list[dict[str, Any]] = []
+        for det in dets:
+            if not isinstance(det, dict):
+                continue
+            cls = str(det.get("class") or "")
+            if allowed and cls not in allowed:
+                continue
+            try:
+                x1, y1, x2, y2 = (float(v) for v in det["bbox"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if region is not None:
+                x0, y0, rw, rh = region
+                if not (x0 <= (x1 + x2) / 2 <= x0 + rw and y0 <= (y1 + y2) / 2 <= y0 + rh):
+                    continue
+            hits.append({"class": cls, "conf": float(det.get("conf") or 0.0), "bbox": [x1, y1, x2, y2]})
+        return hits, float(queue_ms), float(infer_ms)
 
 
 def _yolo_classes(raw: object) -> list[str]:
@@ -748,6 +840,7 @@ def build_recognizer(
             enabled=enabled,
             classes=_yolo_classes(spec.get("classes")),
             examples=examples,
+            text_prompts=spec.get("textPrompts") or [],
             threshold=float(spec.get("threshold", YOLO_DEFAULT_THRESHOLD)),
             roi=roi,
             search=normalize_search(spec.get("search")),
@@ -778,24 +871,17 @@ class VoteFilter:
         return dict(self._streak)
 
 
-def perceive(
+def _run_recognizers(
     graph_recognizers: dict[str, Recognizer],
     frame: Frame,
-    vote: VoteFilter,
     search_overrides: dict[str, str] | None = None,
-) -> dict[str, Detection]:
-    """跑一遍所有识别器，返回 {label: Detection}，并把投票状态写进 Detection.state。
-
-    `search_overrides` 是**按这一拍执行的步骤**给出的搜索范围（label → region/full）：
-    同一个模板在 A 步可以区域搜、B 步可以全屏搜。没给的标签一律按 `region`
-    （只认录制框选区域）——搜索范围只在步骤上配，模板不再存自己的默认值。
-    """
+) -> list[Detection]:
+    """跑一遍所有识别器，返回**全部**命中（同一 label 可能有多条）。"""
     overrides = search_overrides or {}
     raw: list[Detection] = []
     origins: dict[str, Recognizer] = {}
     for label, recognizer in list(graph_recognizers.items()):
         if not getattr(recognizer, "enabled", True):
-            vote.update(label, False)
             continue
         try:
             if isinstance(recognizer, (TemplateRecognizer, YoloRecognizer)):
@@ -808,12 +894,25 @@ def perceive(
                 origins[label] = recognizer
         except Exception:  # 单个识别器坏掉不该拖垮整帧
             continue
-    raw = [
+    return [
         detection
         for detection in raw
         if graph_recognizers.get(detection.label) is origins.get(detection.label)
         and getattr(graph_recognizers.get(detection.label), "enabled", True)
     ]
+
+
+def perceive(
+    graph_recognizers: dict[str, Recognizer],
+    frame: Frame,
+    vote: VoteFilter,
+    search_overrides: dict[str, str] | None = None,
+) -> dict[str, Detection]:
+    """跑一遍所有识别器，返回 {label: Detection}（每个 label 只取最高分）。"""
+    for label, recognizer in list(graph_recognizers.items()):
+        if not getattr(recognizer, "enabled", True):
+            vote.update(label, False)
+    raw = _run_recognizers(graph_recognizers, frame, search_overrides)
     best = best_per_label(raw)
     out: dict[str, Detection] = {}
     for label, detection in best.items():
@@ -822,5 +921,35 @@ def perceive(
         out[label] = detection
     for label in list(vote.snapshot()):
         if label not in best:
+            vote.update(label, False)
+    return out
+
+
+def perceive_all(
+    graph_recognizers: dict[str, Recognizer],
+    frame: Frame,
+    vote: VoteFilter,
+    search_overrides: dict[str, str] | None = None,
+) -> list[Detection]:
+    """跑一遍所有识别器，返回**全部**命中（多实例场景，如消消乐棋盘）。
+
+    投票按 label 做：某个 label 这一拍只要命中过，就给它的所有实例标
+    `confirmed`/`pending`；没有命中的 label 投票置否。调用方自己按 state 过滤。
+    """
+    for label, recognizer in list(graph_recognizers.items()):
+        if not getattr(recognizer, "enabled", True):
+            vote.update(label, False)
+    raw = _run_recognizers(graph_recognizers, frame, search_overrides)
+    by_label: dict[str, list[Detection]] = {}
+    for detection in raw:
+        by_label.setdefault(detection.label, []).append(detection)
+    out: list[Detection] = []
+    for label, detections in by_label.items():
+        confirmed = vote.update(label, True)
+        for detection in detections:
+            detection.state = "confirmed" if confirmed else "pending"
+            out.append(detection)
+    for label in list(vote.snapshot()):
+        if label not in by_label:
             vote.update(label, False)
     return out

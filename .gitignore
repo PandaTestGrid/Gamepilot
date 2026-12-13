@@ -2,6 +2,7 @@
 node_modules/
 dist/
 dist-ssr/
+/extension-build/
 *.local
 .vite/
 coverage/
@@ -27,6 +28,8 @@ build/
 engine/.venv/
 engine/vendor/scrcpy-server
 engine/src/gamepilot/assets/ppocr_v4/*.onnx
+# 开发态的深度模型（Depth Anything V2 Small INT8，约 27MB）：按 engine/README 下载，不入库
+engine/src/gamepilot/assets/depth/*.onnx
 engine/build/sidecar-pyinstaller/
 
 # ---------- 运行时产物（用户数据不入库）----------
@@ -53,3 +56,23 @@ workspaces.json
 .vscode/*
 !.vscode/settings.json
 !.vscode/extensions.json
+# 模型权重（下载/训练产物；AI 组件与训练产物统一放用户数据目录，不入库）
+*.pt
+*.pth
+
+# 用户自备的模型文件（深度模型等），导入后引擎会复制到自己的组件目录
+/models/
+# ---------- 仓库根运行产物（不入库，避免 git status 被 1 万多个文件淹没）----------
+/recovery/
+/release/
+/*.png
+/*.part
+*.part
+
+# Pikafish 引擎与 NNUE 素材（本地构建输入，不入库）
+/extensions/pikafish/vendor/
+
+# 本地开发环境缓存（pnpm store / uv、Python / cargo、corepack）
+/.cache/
+/.tools/
+/.pnpm-store/

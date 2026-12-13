@@ -3,16 +3,22 @@ import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
-import { DevicePopover } from '@/features/device/DevicePopover';
+import { ExtensionWorkbench } from '@/features/extensions/ExtensionWorkbench';
+import { ExtensionPanelHost } from '@/features/extensions/ExtensionPanelHost';
+import { publishExtensionDeviceContext } from '@/features/extensions/active-device-context';
+import { DevicePopover } from '@/features/device/controls/DevicePopover';
 import { UpdateBanner } from '@/features/updater/UpdateBanner';
-import { DeviceTabs } from '@/layout/DeviceTabs';
-import { ErrorBanner } from '@/layout/ErrorBanner';
-import { StandalonePane } from '@/layout/StandalonePane';
-import { WorkspaceLayout } from '@/layout/WorkspaceLayout';
+import { DemoReviewDialog } from '@/layout/dialogs/DemoReviewDialog';
+import { MainToolbar } from '@/layout/shell/MainToolbar';
+import { MenuBar } from '@/layout/shell/MenuBar';
+import { StandalonePane } from '@/layout/shell/StandalonePane';
+import { SettingsDialog } from '@/layout/dialogs/SettingsDialog';
+import { ToastHost } from '@/layout/shell/ToastHost';
+import { WorkspaceLayout } from '@/layout/shell/WorkspaceLayout';
 import { devLog } from '@/lib/rpc';
-import { streamFpsForDevice } from '@/lib/stream-policy';
-import { useDismissCaptureOnBlur } from '@/lib/use-dismiss-capture';
-import { readPaneQuery } from '@/lib/windows';
+import { streamFpsForDevice } from '@/lib/device/stream-policy';
+import { useDismissCaptureOnBlur } from '@/lib/hooks/use-dismiss-capture';
+import { readPaneQuery } from '@/lib/window/windows';
 import { connectedDevices, useDeviceStore } from '@/stores/device.store';
 import { useEngineStore } from '@/stores/engine.store';
 import { useEventStore } from '@/stores/event.store';
@@ -28,7 +34,7 @@ import { useSessionStore } from '@/stores/session.store';
  *   - 独立窗口：`?pane=screen&device=dev-a` 只渲染那一栏（DESIGN.md §4.6）
  */
 export function App(): ReactNode {
-  const { pane, deviceId, launch } = readPaneQuery();
+  const { pane, deviceId, recLabel, launch, extensionId, panelId } = readPaneQuery();
   const needsLaunchHandoff = launch === 'main' && !pane;
   // 只有测试环境可在不启动真实引擎时直接进入主壳；生产构建里 Vite 会把它折叠为 false。
   useDismissCaptureOnBlur();
@@ -36,6 +42,7 @@ export function App(): ReactNode {
   const selfCheck = useEngineStore((state) => state.selfCheck);
   const initSession = useSessionStore((state) => state.init);
   const activeId = useDeviceStore((state) => state.activeId);
+  useEffect(() => { if (!pane) return publishExtensionDeviceContext(); }, [pane]);
 
   // 三条订阅：引擎通知（engine.ready/...）、运行时消息（engine.frame / engine.event / device.*）、
   // 界面日志（devLog → 底部「日志」抽屉）
@@ -145,7 +152,7 @@ export function App(): ReactNode {
       .split(',')
       .map((item) => item.trim())
       .filter(Boolean);
-    if (wanted.length === 0 || engineStatus !== 'ready' || devices.length === 0) {
+    if (pane || wanted.length === 0 || engineStatus !== 'ready' || devices.length === 0) {
       return;
     }
     for (const key of wanted) {
@@ -160,7 +167,7 @@ export function App(): ReactNode {
     if (import.meta.env.VITE_GP_GRID === '1') {
       useDeviceStore.setState({ gridView: true });
     }
-  }, [engineStatus, devices, connectSession]);
+  }, [engineStatus, devices, connectSession, pane]);
 
   // 推流策略：只给"看得见的画面"推帧，并按同时显示的数量分配帧率。
   // 不做这件事的话，每台设备都会以 14fps 推 60~143KB 的 JPEG（两台就 ~4MB/s），界面必然卡。
@@ -230,7 +237,7 @@ export function App(): ReactNode {
   // 主窗口已经完成这次 React 提交，此时才销毁启动窗口；Splash 多留一帧，
   // 用来覆盖主 WebView 的首屏绘制，切换过程不会露出空白背景。
   useEffect(() => {
-    if (!needsLaunchHandoff) {
+    if (!needsLaunchHandoff || engineStatus !== 'ready') {
       return;
     }
     const frame = window.requestAnimationFrame(() => {
@@ -239,22 +246,31 @@ export function App(): ReactNode {
       });
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [needsLaunchHandoff]);
+  }, [needsLaunchHandoff, engineStatus]);
 
+  if (pane === 'extension') {
+    return extensionId && panelId ? <ExtensionPanelHost extensionId={extensionId} panelId={panelId} /> : <div role="alert">扩展面板无效</div>;
+  }
   if (pane) {
-    return <StandalonePane pane={pane} deviceId={deviceId} />;
+    return <StandalonePane pane={pane} deviceId={deviceId} recLabel={recLabel} />;
   }
 
   return (
     <div className="relative flex h-full flex-col overflow-hidden">
-      <DeviceTabs />
-      <ErrorBanner />
+      {/* UE 式两行头部：菜单栏 + 主工具栏（设备 / 文档标签 / 文档动作 / 面板开关都收在第二行） */}
+      <MenuBar />
+      <MainToolbar />
+      <ToastHost />
+      <SettingsDialog />
 
       {/* 主区（三栏，可左右拖） + 底部调试抽屉（可上下拖），见 layout/WorkspaceLayout.tsx */}
       <main className="min-h-0 flex-1">
-        <WorkspaceLayout />
+        <ExtensionWorkbench>
+          <WorkspaceLayout />
+        </ExtensionWorkbench>
       </main>
 
+      <DemoReviewDialog />
       <DevicePopover />
       <UpdateBanner />
     </div>

@@ -11,10 +11,10 @@ import {
   settingsToParams,
   type LineSegmentKind,
   type OnErrorMode,
-} from '@/features/graph/flow/flow-step-settings';
-import { flowStepTitle } from '@/features/graph/flow/flow-step-meta';
+} from '@/lib/flow/flow-step-settings';
+import { flowStepTitle } from '@/lib/flow/flow-step-meta';
 import { cn } from '@/lib/utils';
-import { useCurrentWorkflowLive } from '@/lib/useLiveWorkflow';
+import { useCurrentWorkflowLive } from '@/lib/hooks/useLiveWorkflow';
 import { useDeviceStore } from '@/stores/device.store';
 import { rawFor, SCRIPT_SCOPE, useGraphStore } from '@/stores/graph.store';
 import type { FlowStep } from '@/types';
@@ -107,9 +107,7 @@ export function FlowStepSettingsPanel({
   const stepOptions = allSteps.filter((item) => item.id !== step.id);
 
   return (
-    <div className={cn('mt-2 border-t border-line pt-2', lockEdits && 'pointer-events-none opacity-60')}>
-      <div className="mb-1 text-badge text-faint">模块设置</div>
-
+    <div className={cn(lockEdits && 'pointer-events-none opacity-60')}>
       <Section title="常规" open={openGeneral} onToggle={() => setOpenGeneral((value) => !value)}>
         <label className="block space-y-0.5 text-badge text-dim">
           <span>模板匹配等待时间 (ms)</span>

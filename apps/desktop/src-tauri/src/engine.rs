@@ -8,15 +8,21 @@
 //! 需要「按 id 路由响应 + 区分通知 + 进程生命周期守护」，插件层做不了这个语义。
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+#[cfg(test)]
+use std::io::Write;
+use std::io::{BufRead, BufReader};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::Mutex;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+
+#[path = "engine_transport.rs"]
+mod transport;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use transport::{PendingRequest, RpcWriter, lock_until};
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -33,12 +39,21 @@ const BOOT_RPC_TIMEOUT: Duration = Duration::from_secs(90);
 /// 连接会等到首帧，ADB 降级可能先等待 scrcpy 再等一次完整截图。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
 const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
+/// 首次 YOLOE 预览要加载模型 / 初始化 CUDA（冷启动可到几十秒），不能按普通 RPC 15s 判超时。
+const PREVIEW_TIMEOUT: Duration = Duration::from_secs(180);
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 struct EngineProcess {
     child: Child,
-    stdin: ChildStdin,
+    writer: Arc<RpcWriter>,
+}
+
+impl Drop for EngineProcess {
+    fn drop(&mut self) {
+        // A replaced process must never accept queued requests for its old stdin.
+        self.writer.retire();
+    }
 }
 
 /// 引擎桥的全局状态（Tauri `manage`）。
@@ -69,6 +84,20 @@ impl Default for Bridge {
     }
 }
 
+/// 超时提示：只给和方法真正相关的猜测，不要把所有超时都写成"手机没授权"。
+fn timeout_hint(method: &str) -> &'static str {
+    if method.starts_with("device.") || method.starts_with("recording.") {
+        "设备连接可能被占用或未授权（adb / 模拟器）。"
+    } else if method.starts_with("engine.")
+        || method.starts_with("workspace.")
+        || method.starts_with("project.")
+    {
+        "引擎可能正在冷启动（解压 / 杀软扫描）。"
+    } else {
+        ""
+    }
+}
+
 /// 日志文件路径（给用户看的那种）：出错信息里直接写出来，省得再问"日志在哪"。
 fn log_file_hint(app: &AppHandle) -> String {
     match app.path().app_log_dir() {
@@ -87,7 +116,16 @@ struct Notification {
 
 /// 启动引擎（幂等）。开发态用仓库内 `engine/.venv`，打包后走 `GAMEPILOT_ENGINE_BIN`。
 #[tauri::command]
-pub fn engine_start(app: AppHandle, bridge: State<'_, Bridge>) -> Result<String, String> {
+pub async fn engine_start(app: AppHandle) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bridge = app.state::<Bridge>();
+        start_engine_process(app.clone(), &bridge)
+    })
+    .await
+    .map_err(|error| format!("引擎启动任务失败: {error}"))?
+}
+
+fn start_engine_process(app: AppHandle, bridge: &Bridge) -> Result<String, String> {
     let mut guard = bridge.process.lock().map_err(|e| e.to_string())?;
 
     // 已在运行：直接返回，不重复拉起
@@ -178,7 +216,10 @@ pub fn engine_start(app: AppHandle, bridge: State<'_, Bridge>) -> Result<String,
     }
 
     let started_pid = child.id();
-    *guard = Some(EngineProcess { child, stdin });
+    *guard = Some(EngineProcess {
+        child,
+        writer: Arc::new(RpcWriter::new(stdin)),
+    });
     drop(guard);
     watch_engine_exit(app, started_pid);
     Ok(format!("started: {}", program.display()))
@@ -345,12 +386,15 @@ fn read_one_frame_stream(app: AppHandle, stream: impl std::io::Read) {
 #[tauri::command]
 pub async fn engine_rpc(
     app: AppHandle,
-    bridge: State<'_, Bridge>,
+    _bridge: State<'_, Bridge>,
     method: String,
     params: Option<Value>,
 ) -> Result<Value, String> {
+    let started = Instant::now();
     let timeout = match method.as_str() {
-        "device.connect" => CONNECT_TIMEOUT,
+        "device.connect" | "device.virtualDisplay.create" => CONNECT_TIMEOUT,
+        "device.apk.install" => Duration::from_secs(195),
+        "device.apps" => Duration::from_secs(45),
         "device.list" => SCAN_TIMEOUT,
         // 首屏启动时的引擎握手与工作区读取：允许单文件 sidecar 冷启动解压完成
         "engine.ping" | "engine.info" | "workspace.list" | "workspace.tree" | "project.get" => {
@@ -358,54 +402,43 @@ pub async fn engine_rpc(
         }
         // OCR 识别在引擎内异步执行，RPC 只负责提交任务
         "ocr.recognize" | "ocr.cancel" | "ocr.load" | "ocr.status" => Duration::from_secs(30),
+        // YOLOE / 检测预览：首次调用要加载模型，冷启动可能几十秒。
+        // `assist.annotate` 同样是「加载模型 + 用示例框 configure」，不归进来的话
+        // 一次冷启动的 configure 就会撞上 15s 默认超时，报成"超时"让人去查错方向。
+        "recognizer.preview" | "yolo.assist.warmup" | "assist.annotate" => PREVIEW_TIMEOUT,
         "device.touch" => Duration::from_secs(20),
+        // Local annotation bundles can contain hundreds of exact recording frames.
+        "training.dataset.save"
+        | "training.dataset.load"
+        | "annotationProject.save"
+        | "annotationProject.open"
+        | "recognizer.annotations.save"
+        | "recognizer.annotations.load" => Duration::from_secs(300),
         _ => RPC_TIMEOUT,
     };
-    let id = bridge.next_id.fetch_add(1, Ordering::SeqCst) + 1;
-    let request = json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "method": method,
-        "params": params.unwrap_or_else(|| json!({})),
-    });
-
-    let (sender, receiver) = channel::<Value>();
-    bridge
-        .pending
-        .lock()
-        .map_err(|e| e.to_string())?
-        .insert(id, sender);
-
-    {
-        let mut guard = bridge.process.lock().map_err(|e| e.to_string())?;
-        // 文案是给用户看的：不说 engine_start，直接说怎么办
-        let process = guard
-            .as_mut()
-            .ok_or("引擎没在运行（可能刚退出）：点「重启引擎」重开一次")?;
-        if let Err(error) = writeln!(process.stdin, "{request}") {
-            *guard = None;
-            log::warn!("写入引擎失败，已把引擎视为不可用: {error}");
-            return Err(format!(
-                "写入引擎失败: {error}（引擎可能已退出，请点「重启引擎」或重试）"
-            ));
-        }
-        if let Err(error) = process.stdin.flush() {
-            *guard = None;
-            log::warn!("刷新引擎 stdin 失败，已把引擎视为不可用: {error}");
-            return Err(format!(
-                "写入引擎失败: {error}（引擎可能已退出，请点「重启引擎」或重试）"
-            ));
-        }
-    }
-
-    // 关键：**不能**在主线程上等。
-    // Tauri 的同步命令跑在主线程，而读线程收到通知后会调 `app.emit`（需要主线程）。
-    // 主线程等 RPC 响应 + 读线程等主线程 = 死锁：界面卡在 connecting、一帧都收不到。
-    // 所以把等待丢进阻塞线程池（`engine_rpc` 声明为 async，命令本身跑在异步运行时上）。
-    let waiting = tauri::async_runtime::spawn_blocking(move || receiver.recv_timeout(timeout));
-    let received = waiting.await.map_err(|e| e.to_string())?;
-
-    match received {
+    let deadline = started + timeout;
+    // One absolute deadline includes thread-pool scheduling, locks, serialization,
+    // writing, and receiving. Pipe IO never holds the process lifecycle mutex.
+    let write_deadline = deadline.min(started + RPC_TIMEOUT);
+    tauri::async_runtime::spawn_blocking(move || {
+        let bridge = app.state::<Bridge>();
+        let id = bridge.next_id.fetch_add(1, Ordering::SeqCst) + 1;
+        let writer = {
+            let guard = lock_until(&bridge.process, write_deadline)?;
+            guard.as_ref()
+                .ok_or("引擎没在运行（可能刚退出）：点「重启引擎」重开一次")?
+                .writer.clone()
+        };
+        let (sender, receiver) = channel::<Value>();
+        let _pending = PendingRequest::register(&bridge.pending, id, sender, write_deadline)?;
+        let mut bytes = serde_json::to_vec(&json!({
+            "jsonrpc": "2.0", "id": id, "method": method,
+            "params": params.unwrap_or_else(|| json!({})),
+        })).map_err(|error| error.to_string())?;
+        bytes.push(b'\n');
+        writer.send_before(bytes, write_deadline)?;
+        let received = receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        match received {
         Ok(payload) => {
             if let Some(error) = payload.get("error") {
                 // 只把 `message` 给人看。
@@ -423,18 +456,19 @@ pub async fn engine_rpc(
             Ok(payload.get("result").cloned().unwrap_or(Value::Null))
         }
         Err(_) => {
-            let _ = bridge.pending.lock().map(|mut map| map.remove(&id));
             // 以前只说"超时"，既不说哪个方法，也不说日志在哪 —— 别人电脑上就只能来问我们
             // 引擎那侧同时在写"慢请求 / 卡在哪一行（线程栈）"，两边对着看就能定位
             log::warn!(
                 "引擎响应超时（>{timeout:?}）: {method}（引擎可能还在忙：它的日志里会有这个请求的耗时与线程栈）"
             );
             Err(format!(
-                "引擎响应超时（>{timeout:?}）：{method} 没回。手机没授权 / adb 被杀软拦或被模拟器占用 / 首次启动正在解压都会这样；细节见 {}",
+                "引擎响应超时（>{timeout:?}）：{method} 没回。{}细节见 {}",
+                timeout_hint(&method),
                 log_file_hint(&app)
             ))
         }
-    }
+        }
+    }).await.map_err(|error| error.to_string())?
 }
 
 /// 取某台设备的最新一帧 JPEG（原始字节）。
@@ -466,12 +500,81 @@ pub fn engine_frame_base64(bridge: State<'_, Bridge>, device_id: String) -> Resu
         .unwrap_or_default())
 }
 
-/// 停止引擎。会先尝试优雅退出（发 engine.shutdown 由前端负责），这里直接终止进程。
+/// 停止引擎。先发 `engine.shutdown` 让它把设备会话（含 iPhone 开发隧道）干净关掉，
+/// 等不到退出才强杀 —— 直接杀会让手机一直占着开发隧道，之后的连接都被手机拒绝。
 #[tauri::command]
-pub fn engine_stop(bridge: State<'_, Bridge>) -> Result<(), String> {
-    let mut guard = bridge.process.lock().map_err(|e| e.to_string())?;
-    if let Some(mut process) = guard.take() {
-        process.child.kill().map_err(|e| e.to_string())?;
+pub async fn engine_stop(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bridge = app.state::<Bridge>();
+        stop_engine_process(&bridge)
+    })
+    .await
+    .map_err(|error| format!("引擎停止任务失败: {error}"))?
+}
+
+/// 优雅退出的最长等待：iPhone 隧道关闭最多十几秒，超过就强杀。
+const GRACEFUL_EXIT_WAIT: Duration = Duration::from_secs(8);
+
+fn terminate_engine_tree(child: &mut Child) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        // A venv launcher is not the actual interpreter. Killing it alone leaves
+        // RPC, scrcpy and inference descendants holding sockets and GPU memory.
+        let status = Command::new("taskkill")
+            .args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|error| format!("终止引擎进程树失败: {error}"))?;
+        if status.success()
+            || child
+                .try_wait()
+                .map_err(|error| error.to_string())?
+                .is_some()
+        {
+            return Ok(());
+        }
+        return Err("无法终止引擎进程树".into());
+    }
+    #[cfg(not(windows))]
+    child.kill().map_err(|error| error.to_string())
+}
+
+/// 请求引擎自己收尾退出；返回 true 表示它在 `GRACEFUL_EXIT_WAIT` 内已经退出。
+fn request_graceful_exit(bridge: &Bridge, process: &mut EngineProcess) -> bool {
+    let id = bridge.next_id.fetch_add(1, Ordering::SeqCst) + 1;
+    let Ok(mut bytes) = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0", "id": id, "method": "engine.shutdown", "params": {},
+    })) else {
+        return false;
+    };
+    bytes.push(b'\n');
+    if process
+        .writer
+        .send_before(bytes, Instant::now() + Duration::from_secs(1))
+        .is_err()
+    {
+        return false;
+    }
+    let deadline = Instant::now() + GRACEFUL_EXIT_WAIT;
+    while Instant::now() < deadline {
+        if matches!(process.child.try_wait(), Ok(Some(_))) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
+
+fn stop_engine_process(bridge: &Bridge) -> Result<(), String> {
+    let process = bridge.process.lock().map_err(|e| e.to_string())?.take();
+    if let Some(mut process) = process {
+        let exited = request_graceful_exit(bridge, &mut process);
+        process.writer.retire();
+        if !exited {
+            terminate_engine_tree(&mut process.child)?;
+        }
         let _ = process.child.wait();
     }
     bridge.pending.lock().map_err(|e| e.to_string())?.clear();
@@ -682,9 +785,9 @@ mod tests {
         let response: Value = serde_json::from_str(line.trim()).expect("响应是合法 JSON");
         assert_eq!(response["id"], 1);
         assert_eq!(response["result"]["pong"], true);
-        assert_eq!(response["result"]["protocol"], 2);
+        assert_eq!(response["result"]["protocol"], 3);
 
-        let _ = child.kill();
+        super::terminate_engine_tree(&mut child).expect("清理引擎进程树");
         let _ = child.wait();
     }
 

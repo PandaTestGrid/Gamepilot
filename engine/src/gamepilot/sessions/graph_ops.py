@@ -122,6 +122,9 @@ def graph_edge_add(
 def graph_rename_recognizer(graph: Graph, old: str, new: str) -> dict[str, Any]:
     label = validate_recognizer_label(new)
     refs = graph.rename_recognizer(old, label)
+    from ..core.workflow_annotations import rename
+
+    rename(graph.base_dir, old, label)
     return {"from": old, "to": label, "refs": refs, "graph": graph.to_dict()}
 
 

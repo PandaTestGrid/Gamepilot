@@ -27,8 +27,24 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 ENGINE_PKG = REPO_ROOT / "engine" / "src" / "gamepilot"
 RPC_DOC = REPO_ROOT / "docs" / "rpc.md"
 FRONTEND_RPC = REPO_ROOT / "apps" / "desktop" / "src" / "lib" / "rpc.ts"
-FRONTEND_STEPS = REPO_ROOT / "apps" / "desktop" / "src" / "features" / "graph" / "flow" / "flow-step-meta.ts"
+# 2026-10-26 起 `lib/rpc.ts` 只是 barrel，实现在 `lib/rpc/*.ts`；两处都要扫。
+FRONTEND_RPC_DIR = REPO_ROOT / "apps" / "desktop" / "src" / "lib" / "rpc"
 FRONTEND_REQUIRED = REPO_ROOT / "apps" / "desktop" / "src" / "lib" / "engine-methods.ts"
+FRONTEND_TYPES = REPO_ROOT / "apps" / "desktop" / "src" / "types.ts"
+# 流程纯逻辑 2026-10-26 起在 `lib/flow/`，`features/graph/flow/` 只剩 `export *` 门面：
+# 先找新址，找不到再退回旧址（兼容只 checkout 了部分目录的情况）。
+FRONTEND_FLOW_DIRS = (
+    REPO_ROOT / "apps" / "desktop" / "src" / "lib" / "flow",
+    REPO_ROOT / "apps" / "desktop" / "src" / "features" / "graph" / "flow",
+)
+
+
+def _frontend_flow_file(name: str) -> Path | None:
+    for folder in FRONTEND_FLOW_DIRS:
+        path = folder / name
+        if path.exists():
+            return path
+    return None
 
 
 def _constants(prefix: str) -> dict[str, str]:
@@ -108,8 +124,11 @@ def test_protocol_constant_values_are_unique() -> None:
 @pytest.mark.skipif(not RPC_DOC.exists(), reason="没有 docs/rpc.md（可能只 checkout 了 engine/）")
 def test_rpc_doc_documents_every_method() -> None:
     doc = RPC_DOC.read_text(encoding="utf-8")
+    input_doc = RPC_DOC.with_name("rpc-input.md")
+    if input_doc.exists():
+        doc += "\n" + input_doc.read_text(encoding="utf-8")
     # 方法名一律写成反引号包起来的 `domain.action`
-    documented = set(re.findall(r"`([a-z][a-z0-9]*\.[a-z][a-zA-Z0-9.]*)`", doc))
+    documented = set(re.findall(r"`([a-z][a-zA-Z0-9]*\.[a-z][a-zA-Z0-9.]*)`", doc))
     declared = set(_protocol_constants().values())
     missing = sorted(declared - documented)
     assert not missing, "docs/rpc.md 没写这几个方法（新增 RPC 必须同步文档）：\n  " + "\n  ".join(missing)
@@ -125,10 +144,19 @@ def test_rpc_doc_documents_every_notification() -> None:
     )
 
 
-@pytest.mark.skipif(not FRONTEND_RPC.exists(), reason="没有前端源码")
+def _frontend_rpc_sources() -> list[Path]:
+    """前端 RPC 调用的源码：barrel `rpc.ts` + 按域拆分的 `lib/rpc/*.ts`。"""
+    sources = [FRONTEND_RPC] if FRONTEND_RPC.exists() else []
+    if FRONTEND_RPC_DIR.is_dir():
+        sources.extend(sorted(FRONTEND_RPC_DIR.glob("*.ts")))
+    return sources
+
+
+@pytest.mark.skipif(not (FRONTEND_RPC.exists() or FRONTEND_RPC_DIR.is_dir()), reason="没有前端源码")
 def test_frontend_rpc_calls_exist_in_protocol() -> None:
-    source = FRONTEND_RPC.read_text(encoding="utf-8")
-    called = set(re.findall(r"rpc(?:<[^>]*>)?\(\s*'([a-zA-Z][\w.]*)'", source))
+    called: set[str] = set()
+    for path in _frontend_rpc_sources():
+        called.update(re.findall(r"rpc(?:<[^>]*>)?\(\s*'([a-zA-Z][\w.]*)'", path.read_text(encoding="utf-8")))
     declared = set(_protocol_constants().values())
     unknown = sorted(called - declared)
     assert not unknown, "前端调了引擎没有的方法（拼错，或引擎侧还没注册）：\n  " + "\n  ".join(unknown)
@@ -136,16 +164,18 @@ def test_frontend_rpc_calls_exist_in_protocol() -> None:
 
 
 def _step_kinds() -> tuple[str, ...]:
-    from gamepilot.core.flow_model import STEP_KINDS
+    from gamepilot.core.flow.flow_model import STEP_KINDS
 
     return tuple(STEP_KINDS)
 
 
-@pytest.mark.skipif(not FRONTEND_STEPS.exists(), reason="没有前端源码")
 def test_step_kinds_match_frontend_catalog() -> None:
-    source = FRONTEND_STEPS.read_text(encoding="utf-8")
+    path = _frontend_flow_file("flow-step-meta.ts")
+    if path is None:
+        pytest.skip("没有前端源码")
+    source = path.read_text(encoding="utf-8")
     match = re.search(r"FLOW_STEP_TYPES\s*=\s*\[(.*?)\]\s*as const", source, re.S)
-    assert match, "flow-step-meta.ts 里找不到 FLOW_STEP_TYPES"
+    assert match, f"{path} 里找不到 FLOW_STEP_TYPES"
     frontend = tuple(re.findall(r"'([a-z_]+)'", match.group(1)))
     assert frontend == _step_kinds(), (
         "步骤类型两边不一致（引擎 STEP_KINDS ↔ 前端 FLOW_STEP_TYPES）：\n"
@@ -163,3 +193,86 @@ def test_required_engine_methods_exist() -> None:
     required = set(re.findall(r"'([a-z][\w.]*)'", match.group(1)))
     unknown = sorted(required - set(_protocol_constants().values()))
     assert not unknown, "握手清单里写了引擎没有的方法：\n  " + "\n  ".join(unknown)
+
+
+# --------------------------------------------------------------------------- #
+# 下面三组常量此前**没有**守卫，并且已经真的漂移过一次（引擎发 `transition_retry`，
+# 前端 `TraceEventType` 里没有，事件栏也没有对应色调）。只做只读断言，不上代码生成：
+# 生成会把 `rpc.ts` 的类型化封装与 `docs/rpc.md` 的手写语义一起冲掉。
+# --------------------------------------------------------------------------- #
+
+
+def _ts_union(path: Path, name: str) -> set[str]:
+    """从 TS 文件里取 `type X = 'a' | 'b' | ...;` 的字符串字面量集合。"""
+    source = path.read_text(encoding="utf-8")
+    match = re.search(rf"type\s+{name}\s*=(.*?);", source, re.S)
+    assert match, f"{path.name} 里找不到 type {name}"
+    return set(re.findall(r"'([a-z_]+)'", match.group(1)))
+
+
+def _engine_emitted_events() -> set[str]:
+    """扫引擎 `_emit("x")` 的字面量事件名（f-string 拼出来的不在此列，不追求全覆盖）。"""
+    pattern = re.compile(r'_emit\(\s*"([a-z_]+)"')
+    events: set[str] = set()
+    for folder in ("core", "sessions"):
+        for path in sorted((ENGINE_PKG / folder).glob("*.py")):
+            events.update(pattern.findall(path.read_text(encoding="utf-8")))
+    return events
+
+
+@pytest.mark.skipif(not FRONTEND_TYPES.exists(), reason="没有前端源码")
+def test_engine_emitted_events_declared_in_frontend() -> None:
+    """引擎发的事件必须在前端 `TraceEventType` 联合里，否则事件栏会静默丢语义色/类型。"""
+    emitted = _engine_emitted_events()
+    assert emitted, '没扫到任何 _emit("...") 事件名（解析规则可能过期）'
+    declared = _ts_union(FRONTEND_TYPES, "TraceEventType")
+    missing = sorted(emitted - declared)
+    assert not missing, (
+        "引擎会发、但前端 TraceEventType 没声明的事件：\n  "
+        + "\n  ".join(missing)
+        + "\n（新增事件：引擎 protocol/事件表 + types.ts + EventFeed 色调 三处同步）"
+    )
+
+
+@pytest.mark.skipif(not FRONTEND_TYPES.exists(), reason="没有前端源码")
+def test_action_types_subset_of_frontend_union() -> None:
+    """引擎 `ACTION_TYPES` ⊆ 前端动作联合（前端多出的 `set`/`call` 是 v4 流程语义，允许）。"""
+    from gamepilot.core.actions import ACTION_TYPES
+
+    # types.ts 里有多处 `readonly type:`（识别器/动作/…），用 `double_click` 锚定动作那一行
+    line = next(
+        (
+            text
+            for text in FRONTEND_TYPES.read_text(encoding="utf-8").splitlines()
+            if "readonly type:" in text and "double_click" in text
+        ),
+        None,
+    )
+    assert line, "types.ts 里找不到动作联合（`readonly type: ... 'double_click'`）"
+    frontend = set(re.findall(r"'([a-z_]+)'", line))
+    missing = sorted(set(ACTION_TYPES) - frontend)
+    assert not missing, "引擎支持、但前端动作联合没声明的类型（会被静默改写成别的动作）：\n  " + "\n  ".join(missing)
+
+
+def test_selection_strategies_match_frontend() -> None:
+    """识别器多目标策略 id 必须与前端下拉一致（id 不同步 = 用户选的策略静默失效）。"""
+    path = _frontend_flow_file("flow-selection.ts")
+    if path is None:
+        pytest.skip("没有前端源码")
+    tree = ast.parse((ENGINE_PKG / "core" / "selection.py").read_text(encoding="utf-8"))
+    engine: set[str] | None = None
+    for node in tree.body:
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            continue
+        target = node.targets[0]
+        if not isinstance(target, ast.Name) or target.id != "SELECTION_STRATEGIES":
+            continue
+        assert isinstance(node.value, ast.Tuple), "SELECTION_STRATEGIES 应是 tuple 字面量"
+        engine = {
+            item.value for item in node.value.elts if isinstance(item, ast.Constant) and isinstance(item.value, str)
+        }
+    assert engine, "core/selection.py 里找不到 SELECTION_STRATEGIES 字面量"
+    frontend = _ts_union(path, "SelectionStrategy")
+    assert frontend == engine, (
+        f"多目标策略两边不一致：\n  引擎独有：{sorted(engine - frontend)}\n  前端独有：{sorted(frontend - engine)}"
+    )

@@ -41,7 +41,7 @@ from typing import Any
 
 import numpy as np
 
-from ..core.bezier_trajectory import play_swipe_path, play_tap, resolve_swipe_points
+from ..core.bezier_trajectory import play_tap
 from .base import (
     KIND_WINDOWS,
     STATUS_DISCOVERED,
@@ -521,17 +521,6 @@ class MacWindowController(Controller):
         except Exception as exc:
             logger.debug("AX 点击失败（回退鼠标事件）: %s", exc)
         return False
-
-    def swipe(
-        self,
-        x1: float,
-        y1: float,
-        x2: float,
-        y2: float,
-        duration: float = 0.3,
-        path: list[tuple[float, float]] | None = None,
-    ) -> None:
-        play_swipe_path(self.touch, resolve_swipe_points((x1, y1), (x2, y2), duration, path), duration)
 
     def press(self, name: str) -> None:
         """按键：名字 → macOS 虚拟键码（和安卓/iOS 的按键名保持同一套）。"""

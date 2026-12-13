@@ -7,7 +7,7 @@
 import { Trash2 } from 'lucide-react';
 import { type ReactNode, useMemo, useRef, useEffect } from 'react';
 
-import { GhostButton } from '@/layout/PanelShell';
+import { GhostButton } from '@/layout/shell/PanelShell';
 import { cn } from '@/lib/utils';
 import { filterLogs, levelTone, sourceLabel, useLogStore } from '@/stores/log.store';
 import type { LogLevel } from '@/lib/log-bus';

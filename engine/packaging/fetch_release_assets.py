@@ -2,20 +2,21 @@
 
 from __future__ import annotations
 
-import io
+import hashlib
 import shutil
 import sys
 import urllib.request
-import zipfile
 from pathlib import Path
 
 ENGINE_ROOT = Path(__file__).resolve().parent.parent
 VENDOR_SERVER = ENGINE_ROOT / "vendor" / "scrcpy-server"
 OCR_DIR = ENGINE_ROOT / "src" / "gamepilot" / "assets" / "ppocr_v4"
-SCRCPY_VERSION = "3.3.4"
-SCRCPY_WIN_ZIP = (
-    f"https://github.com/Genymobile/scrcpy/releases/download/v{SCRCPY_VERSION}/scrcpy-win64-v{SCRCPY_VERSION}.zip"
+SCRCPY_VERSION = "5.0.1"
+SCRCPY_SERVER_URL = (
+    f"https://github.com/Genymobile/scrcpy/releases/download/v{SCRCPY_VERSION}/scrcpy-server-v{SCRCPY_VERSION}"
 )
+# Official v5.0.1 SHA256SUMS.txt, pinned so an existing stale vendor is never trusted.
+SCRCPY_SERVER_SHA256 = "764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536"
 OCR_FILES = (
     "ch_PP-OCRv4_det_infer.onnx",
     "ch_ppocr_mobile_v2.0_cls_infer.onnx",
@@ -58,18 +59,18 @@ def ensure_ocr_models() -> None:
 
 
 def ensure_scrcpy_server() -> None:
-    if VENDOR_SERVER.is_file() and VENDOR_SERVER.stat().st_size > 10_000:
-        print(f"scrcpy-server 已就绪: {VENDOR_SERVER}")
+    if VENDOR_SERVER.is_file() and hashlib.sha256(VENDOR_SERVER.read_bytes()).hexdigest() == SCRCPY_SERVER_SHA256:
+        print(f"scrcpy-server {SCRCPY_VERSION} 校验通过: {VENDOR_SERVER}")
         return
     VENDOR_SERVER.parent.mkdir(parents=True, exist_ok=True)
     print(f"下载 scrcpy {SCRCPY_VERSION} …")
-    with urllib.request.urlopen(SCRCPY_WIN_ZIP, timeout=120) as response:
+    with urllib.request.urlopen(SCRCPY_SERVER_URL, timeout=120) as response:
         payload = response.read()
-    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
-        member = next((n for n in archive.namelist() if n.endswith("scrcpy-server")), None)
-        if member is None:
-            raise SystemExit("scrcpy 压缩包内找不到 scrcpy-server")
-        VENDOR_SERVER.write_bytes(archive.read(member))
+    if hashlib.sha256(payload).hexdigest() != SCRCPY_SERVER_SHA256:
+        raise SystemExit("scrcpy-server SHA-256 校验失败；保留原文件")
+    temporary = VENDOR_SERVER.with_name("scrcpy-server.download")
+    temporary.write_bytes(payload)
+    temporary.replace(VENDOR_SERVER)
     print(f"已写入 scrcpy-server → {VENDOR_SERVER}")
 
 

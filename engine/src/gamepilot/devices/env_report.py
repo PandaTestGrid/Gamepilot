@@ -15,6 +15,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from .proc import run_capture
+
 logger = logging.getLogger("gamepilot.devices.env")
 
 #: 每条命令的超时（秒）：这里只做诊断，绝不为了它把引擎拖住
@@ -30,15 +32,7 @@ _report_lock = threading.Lock()
 def _run(command: list[str], timeout: float) -> tuple[int | None, str, str]:
     """跑一条命令，**永远不抛**：返回 (退出码 | None, stdout, stderr)。"""
     try:
-        result = subprocess.run(
-            command,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-            stdin=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        result = run_capture(command, timeout=timeout)
     except subprocess.TimeoutExpired:
         return None, "", f"超时（>{timeout:.0f}s）"
     except Exception as exc:  # 找不到可执行文件 / 被杀软拦住

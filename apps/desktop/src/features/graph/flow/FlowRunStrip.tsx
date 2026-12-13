@@ -3,7 +3,7 @@
  */
 import { type ReactNode } from 'react';
 
-import { RunBusySpinner } from '@/features/graph/flow/RunBusySpinner';
+import { RunBusySpinner } from '@/layout/shell/RunBusySpinner';
 import { useFlowRunStatus } from '@/features/graph/flow/use-flow-run-status';
 
 const CONNECT_HINT =

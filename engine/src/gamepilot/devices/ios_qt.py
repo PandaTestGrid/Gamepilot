@@ -690,4 +690,3 @@ class QuickTimeCapture:
             self.stats.window_start = now
         self._frame_event.set()
         self._first_frame.set()
-

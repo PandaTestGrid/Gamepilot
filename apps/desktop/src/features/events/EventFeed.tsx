@@ -6,7 +6,7 @@
  */
 import { memo, type ReactNode, useMemo } from 'react';
 
-import { GhostButton, StatusDot, type DotTone } from '@/layout/PanelShell';
+import { GhostButton, StatusDot, type DotTone } from '@/layout/shell/PanelShell';
 import { cn } from '@/lib/utils';
 import { useDeviceStore } from '@/stores/device.store';
 import { matchFilter, useEventStore, type EventFilter } from '@/stores/event.store';
@@ -40,6 +40,7 @@ const TONE: Partial<Record<TraceEventType, DotTone>> = {
   recovery_matched: 'pending',
   recovery_done: 'pending',
   transition_failed: 'failed',
+  transition_retry: 'pending',
   device_lost: 'failed',
   error: 'failed',
   device_reconnected: 'confirmed',
@@ -56,6 +57,11 @@ const TONE: Partial<Record<TraceEventType, DotTone>> = {
   flow_started: 'confirmed',
   flow_finished: 'confirmed',
   action_failed: 'failed',
+  jev_started: 'confirmed',
+  jev_decision: 'pending',
+  jev_answer: 'pending',
+  jev_action: 'idle',
+  jev_stopped: 'idle',
 };
 
 const FILTERS: Array<{ id: EventFilter; label: string }> = [

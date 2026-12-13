@@ -6,29 +6,31 @@ import { Play, Square, Trash2 } from 'lucide-react';
 import { type ReactNode, useMemo } from 'react';
 
 import { FlowStepIcon } from './flow-step-icons';
-import { CallStepFields } from '@/features/graph/flow/CallStepFields';
-import { ClickStepFields } from '@/features/graph/flow/ClickStepFields';
-import { CondStepFields } from '@/features/graph/flow/CondStepFields';
-import { ParallelStepFields } from '@/features/graph/flow/ParallelStepFields';
-import { TouchStepFields } from '@/features/graph/flow/TouchStepFields';
-import { parallelContainingStep } from '@/features/graph/flow/flow-structure-core';
-import { LoopStepFields } from '@/features/graph/flow/LoopStepFields';
-import { DelayStepFields } from '@/features/graph/flow/DelayStepFields';
-import { KeyStepFields } from '@/features/graph/flow/KeyStepFields';
-import { SwipeStepFields } from '@/features/graph/flow/SwipeStepFields';
-import { SetvarStepFields } from '@/features/graph/flow/SetvarStepFields';
-import { TextStepFields } from '@/features/graph/flow/TextStepFields';
-import { TriggerStepFields } from '@/features/graph/flow/TriggerStepFields';
-import type { FlowStepNodeType } from '@/features/graph/flow/flow-layout';
-import { flowLoopRunningTitle } from '@/features/graph/flow/flow-loop-progress';
-import { sourcePortsForStep } from '@/features/graph/flow/flow-step-ports';
+import { CallStepFields } from '@/features/graph/flow/steps/CallStepFields';
+import { ClickStepFields } from '@/features/graph/flow/steps/ClickStepFields';
+import { CondStepFields } from '@/features/graph/flow/steps/CondStepFields';
+import { ParallelStepFields } from '@/features/graph/flow/steps/ParallelStepFields';
+import { TouchStepFields } from '@/features/graph/flow/steps/TouchStepFields';
+import { parallelContainingStep } from '@/lib/flow/flow-structure-core';
+import { LoopStepFields } from '@/features/graph/flow/steps/LoopStepFields';
+import { DelayStepFields } from '@/features/graph/flow/steps/DelayStepFields';
+import { InferenceStepFields } from '@/features/graph/flow/steps/InferenceStepFields';
+import { KeyStepFields } from '@/features/graph/flow/steps/KeyStepFields';
+import { SwipeStepFields } from '@/features/graph/flow/steps/SwipeStepFields';
+import { SetvarStepFields } from '@/features/graph/flow/steps/SetvarStepFields';
+import { AppStepFields } from '@/features/graph/flow/steps/AppStepFields';
+import { TextStepFields } from '@/features/graph/flow/steps/TextStepFields';
+import { TriggerStepFields } from '@/features/graph/flow/steps/TriggerStepFields';
+import type { FlowStepNodeType } from '@/lib/flow/flow-layout';
+import { flowLoopRunningTitle } from '@/lib/flow/flow-loop-progress';
+import { sourcePortsForStep } from '@/lib/flow/flow-step-ports';
 import { acceptModuleDrag, isModuleDragEvent, readModuleDragData } from '@/features/graph/flow/module-drag';
 import { useFlowDropTarget } from '@/features/graph/flow/useFlowDropTarget';
-import { FLOW_EDIT_LOCKED_HINT } from '@/lib/flow-edit-lock';
-import { useCurrentWorkflowLive, useCurrentWorkflowRunning } from '@/lib/useLiveWorkflow';
-import { mergeStepParams } from '@/lib/merge-step-params';
-import { taskName } from '@/features/graph/task-name';
-import { RecognizerPicker } from '@/features/recognizers/RecognizerPicker';
+import { FLOW_EDIT_LOCKED_HINT } from '@/lib/flow/flow-edit-lock';
+import { useCurrentWorkflowLive, useCurrentWorkflowRunning } from '@/lib/hooks/useLiveWorkflow';
+import { mergeStepParams } from '@/lib/flow/merge-step-params';
+import { taskName } from '@/lib/workflow/task-name';
+import { RecognizerPicker } from '@/components/recognizers/RecognizerPicker';
 import { coerceStr } from '@/lib/coerce';
 import { cn } from '@/lib/utils';
 import { activeDevice, useDeviceStore } from '@/stores/device.store';
@@ -118,6 +120,8 @@ export function FlowStepNode({ data, selected }: NodeProps<FlowStepNodeType>): R
   const isCallStep = step.type === 'call' && !data.isTrigger;
   const isSetvarStep = step.type === 'setvar' && !data.isTrigger;
   const hasInlinePanel =
+    step.type === 'inference' ||
+    step.type === 'app' ||
     data.isTrigger ||
     isClickStep ||
     isSwipeStep ||
@@ -465,6 +469,7 @@ export function FlowStepNode({ data, selected }: NodeProps<FlowStepNodeType>): R
         </div>
       ) : null}
 
+      {step.type === 'app' && <div className={fieldWrapClass} onPointerDown={(event) => event.stopPropagation()}><AppStepFields params={params} compact onPatch={patchParams} /></div>}
       {isTextStep ? (
         <div
           className={fieldWrapClass}
@@ -498,6 +503,12 @@ export function FlowStepNode({ data, selected }: NodeProps<FlowStepNodeType>): R
           onClick={(event) => event.stopPropagation()}
         >
           <SetvarStepFields params={params} compact onPatch={patchParams} />
+        </div>
+      ) : null}
+
+      {step.type === 'inference' ? (
+        <div className={fieldWrapClass}>
+          <InferenceStepFields params={params} compact onPatch={patchParams} disabled={lockEdits} />
         </div>
       ) : null}
 

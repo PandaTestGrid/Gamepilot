@@ -357,6 +357,7 @@ class RpcServer:
         with (
             ThreadPoolExecutor(max_workers=8, thread_name_prefix="rpc") as pool,
             ThreadPoolExecutor(max_workers=2, thread_name_prefix="rpc-control") as control,
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix="rpc-input") as realtime_input,
         ):
             for line in self._stdin:
                 target = pool
@@ -365,10 +366,21 @@ class RpcServer:
                     envelope = json.loads(line)
                     if isinstance(envelope, dict):
                         method = envelope.get("method")
-                        if method in ("run.stop", METHOD_PING):
+                        if method in ("run.stop", "policy.run.stop", "jev.run.stop", "nav.target.stop", "nav.target.status", "nav.target.configure", "nav.follow.stop", "nav.follow.pause", "nav.alignment.stop", "nav.alignment.status", METHOD_PING):
                             target = control
+                        elif method in ("device.input", "device.release", "mapping.action", "mapping.release", "mapping.heartbeat"):
+                            # Release must follow queued input, not overtake a pending DOWN.
+                            # Preserve wire order without waiting behind inference/connection jobs.
+                            target = realtime_input
                         params = envelope.get("params")
-                        if method in ("run.start", "run.stop") and isinstance(params, dict):
+                        if method in (
+                            "run.start",
+                            "run.stop",
+                            "policy.run.start",
+                            "policy.run.stop",
+                            "jev.run.start",
+                            "jev.run.stop",
+                        ) and isinstance(params, dict):
                             device = params.get("deviceId")
                             root = params.get("workflowRoot", "")
                             if isinstance(device, str):
@@ -378,10 +390,16 @@ class RpcServer:
                                         root = self.sessions.get(device).project.root
                                 normalized = os.path.realpath(os.path.abspath(os.path.expanduser(root))) if root else ""
                                 key = (device.strip(), os.path.normcase(normalized))
+                                if method.startswith("policy."):
+                                    # 与 run.* 分开代际：策略 stop 不能吃掉流程 run 的停止意图
+                                    key = (f"policy:{key[0]}", key[1])
+                                elif method.startswith("jev."):
+                                    # Jev 独立代际：Jev 的 stop 也不能吃掉流程/策略的停止意图
+                                    key = (f"jev:{key[0]}", key[1])
                                 token = object()
                                 with self._run_commands_lock:
                                     self._run_commands[key] = token
-                                    if method == "run.stop":
+                                    if method.endswith("stop"):
                                         self._run_stop_intents.add(key)
                                 command = (key, token)
                 except (ValueError, TypeError):
@@ -395,6 +413,11 @@ class RpcServer:
         # 退出前收掉设备会话：`os._exit` 不会跑任何清理，scrcpy 子进程会变成孤儿进程
         # （客户端窗口被杀、stdin 直接断开时也会走到这里）。
         self.discovery.stop()
+        # os._exit below skips atexit; explicitly free the isolated depth tree.
+        from ..core.depth_worker import _worker as depth_worker
+
+        with contextlib.suppress(Exception):
+            depth_worker.close()
         with contextlib.suppress(Exception):
             self.sessions.stop_all()
         self._event_notifications.close()

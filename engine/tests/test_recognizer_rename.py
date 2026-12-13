@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from gamepilot import library
 from gamepilot.core.conditions import ALWAYS_LABEL, Condition
 from gamepilot.core.geometry import Rect
 from gamepilot.core.graph import Edge, Graph, Node, validate_recognizer_label
@@ -228,10 +229,11 @@ def test_session_rename_saves_and_reloads_engine(session: DeviceSession) -> None
     assert result["refs"]["nodes"] == 1
     # 返回的图里新标签已经在
     assert "游戏标题" in result["graph"]["recognizers"]
-    # 落盘
-    saved = json.loads(Path(session.project.graph_path).read_text(encoding="utf-8"))
-    assert "游戏标题" in saved["recognizers"]
-    assert saved["nodes"][0]["enter"] == ["游戏标题"]
+    # 落盘：清单（识别器）在 workflow.json，节点引用在 graph.json
+    manifest = json.loads((Path(session.project.root) / library.MANIFEST_FILE).read_text(encoding="utf-8"))
+    assert "游戏标题" in manifest["recognizers"]
+    content = json.loads(Path(session.project.graph_path).read_text(encoding="utf-8"))
+    assert content["nodes"][0]["enter"] == ["游戏标题"]
     # 热重载后引擎按新标签出分
     assert _wait(lambda: session.engine.detections.get("游戏标题") is not None)
 
@@ -239,9 +241,11 @@ def test_session_rename_saves_and_reloads_engine(session: DeviceSession) -> None
 def test_session_rename_rejects_taken_name_and_leaves_file_alone(session: DeviceSession) -> None:
     session.record_template(rect=Rect(*LOGO), label="logo", node_id="main", node_name="主界面")
     session.record_template(rect=Rect(*BUTTON), label="hp_bar", node_id="main", node_name="主界面")
-    before = Path(session.project.graph_path).read_text(encoding="utf-8")
+    manifest_path = Path(session.project.root) / library.MANIFEST_FILE
+    graph_path = Path(session.project.graph_path)
+    before = (manifest_path.read_bytes(), graph_path.read_bytes())
 
     with pytest.raises(ValueError, match="已经有同名识别器"):
         session.rename_recognizer("logo", "hp_bar")
 
-    assert Path(session.project.graph_path).read_text(encoding="utf-8") == before
+    assert (manifest_path.read_bytes(), graph_path.read_bytes()) == before

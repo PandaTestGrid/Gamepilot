@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { flowEdges, linearizeFlow, withFlowEdges, type FlowEdge } from './flow-edge-model';
-import { parseBlocks, validateFlowSteps } from './flow-structure-core';
-import { sourcePortsForStep } from './flow-step-ports';
-import { resizeParallelBranches } from './flow-parallel-resize';
-import { removeStepsFromChain } from './flow-structure';
-import { disconnectSteps } from './flow-disconnect';
-import { wrapSelectionInLoop } from './flow-wrap-loop';
-import { appendPaletteModule } from './flow-palette-insert';
+import { flowEdges, linearizeFlow, withFlowEdges, type FlowEdge } from '@/lib/flow/flow-edge-model';
+import { parseBlocks, validateFlowSteps } from '@/lib/flow/flow-structure-core';
+import { sourcePortsForStep } from '@/lib/flow/flow-step-ports';
+import { resizeParallelBranches } from '@/lib/flow/flow-parallel-resize';
+import { removeStepsFromChain } from '@/lib/flow/flow-structure';
+import { disconnectSteps } from '@/lib/flow/flow-disconnect';
+import { wrapSelectionInLoop } from '@/lib/flow/flow-wrap-loop';
+import { appendPaletteModule } from '@/lib/flow/flow-palette-insert';
 import type { FlowStep } from '@/types';
 const steps: FlowStep[] = [
   { id: 't', type: 'manual' },

@@ -164,6 +164,32 @@ async function waitFor(condition: () => boolean, timeout = 15000, step = 50): Pr
   throw new Error('等待条件超时');
 }
 
+/** 读工作流清单（workflow.json）：类型 / 默认值 / 识别器 / 变量。 */
+function readManifest(root: string): Record<string, unknown> {
+  return JSON.parse(readFileSync(path.join(root, 'workflow.json'), 'utf-8')) as Record<string, unknown>;
+}
+
+/** 读流程内容文件（graph.json）：flow / nodes / edges；没有内容文件时返回 null。 */
+function readContent(root: string): Record<string, unknown> | null {
+  const file = path.join(root, 'graph.json');
+  return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf-8')) as Record<string, unknown>) : null;
+}
+
+/** 磁盘上的合并文档（清单 + 内容）：等价于 graph.get 的形状，但逐文件读、守住拆分布局。 */
+function readMergedGraph(root: string): GraphPayload {
+  const manifest = readManifest(root);
+  const content = readContent(root) ?? {};
+  return {
+    version: 1,
+    defaults: (manifest.defaults ?? {}) as Record<string, unknown>,
+    recognizers: (manifest.recognizers ?? {}) as Record<string, Record<string, unknown>>,
+    variables: manifest.variables as GraphPayload['variables'],
+    nodes: [],
+    edges: [],
+    ...content,
+  };
+}
+
 describe('前端 ↔ 引擎 联调（真实子进程 + Synthetic 测试设备）', () => {
   let projectDir = '';
   /** v4：当前工作区也是一个临时目录（工作流那一段直接建在它下面） */
@@ -243,8 +269,9 @@ describe('前端 ↔ 引擎 联调（真实子进程 + Synthetic 测试设备）
         return;
       }
       /*
-       * 这一条走的是**新契约**（docs/WORKSPACE-CONTRACT.md v4 §2）：
-       *   工作区 = 用户选的文件夹；工作流 = 它下面一个含 graph.json 的直接子目录。
+       * 这一条走的是**新契约**（docs/WORKSPACE-CONTRACT.md v4 §2 + 磁盘布局 §1）：
+       *   工作区 = 用户选的文件夹；工作流 = 它下面一个含 `workflow.json` 清单的目录
+       *   （流程另有内容文件 `graph.json`，行为树 / Jev 只有各自的 policy.json / jev.json）。
        * 「项目」那一层已经取消，工作流建在**当前工作区根**下。
        * 当前工作区就是本用例的临时目录（GAMEPILOT_WORKSPACE_DIR）。
        */
@@ -257,8 +284,10 @@ describe('前端 ↔ 引擎 联调（真实子进程 + Synthetic 测试设备）
       const firstRoot = path.join(workspaceDir, '斗技');
       expect(first.created).toBe(firstRoot);
       expect(first.current).toBe(firstRoot);
+      expect(existsSync(path.join(firstRoot, 'workflow.json'))).toBe(true);
       expect(existsSync(path.join(firstRoot, 'graph.json'))).toBe(true);
       expect(existsSync(path.join(firstRoot, 'templates'))).toBe(true);
+      expect(first.items.find((item) => item.name === '斗技')?.type).toBe('flow');
 
       const second = await workflowCreate('御魂');
       const secondRoot = path.join(workspaceDir, '御魂');
@@ -279,10 +308,11 @@ describe('前端 ↔ 引擎 联调（真实子进程 + Synthetic 测试设备）
       expect(tree.workflows.map((item) => item.name)).toEqual(expect.arrayContaining(['斗技', '御魂2']));
       expect(tree.workflows[0]?.modified).toBeGreaterThan(0);
 
-      // 复制另一个工作流：新目录（含 graph.json）并切过去
+      // 复制另一个工作流：新目录（清单 + 内容 + 模板）并切过去
       const copy = await workflowDuplicate(firstRoot, '斗技-副本');
       const copyRoot = path.join(workspaceDir, '斗技-副本');
       expect(copy.current).toBe(copyRoot);
+      expect(existsSync(path.join(copyRoot, 'workflow.json'))).toBe(true);
       expect(existsSync(path.join(copyRoot, 'graph.json'))).toBe(true);
 
       // 删除工作流 = **真删除**（连目录一起，没有回收站）；删的是当前工作流 → 切到剩下的一个
@@ -304,13 +334,38 @@ describe('前端 ↔ 引擎 联调（真实子进程 + Synthetic 测试设备）
       // 工作流操作会把"当前工作流"切走，后面的用例要用回本用例自己的目录。
       // v4 是两层：`projectDir` 是**脚本目录**（逃生口 pin 的那个），不在工作区列表里，
       // 所以不能走 switchWorkflow（它先查工作区列表、查不到就关标签）；
-      // 直接 project.set 回到它（create 默认 true，会补齐 graph.json 供后面的录制用例用）。
+      // 直接 project.set 回到它（create 默认 true 只 ensure 目录/templates；下面的 graphSave
+      // 才会写出 workflow.json 清单 + graph.json 内容）。
       await projectSet(projectDir, true);
       await useSessionStore.getState().refreshCurrentWorkflow();
       await waitFor(() => useSessionStore.getState().currentWorkflow?.root === projectDir);
       expect(useSessionStore.getState().currentWorkflow?.root).toBe(projectDir);
     },
   );
+
+  it('按类型新建：行为树 / Jev 只有 workflow.json，没有 graph.json', { timeout: 20000 }, async ({ skip }) => {
+    if (!engineV4) {
+      skip();
+      return;
+    }
+    const policy = await workflowCreate('行为树甲', 'policy');
+    const policyRoot = path.join(workspaceDir, '行为树甲');
+    expect(policy.current).toBe(policyRoot);
+    expect(existsSync(path.join(policyRoot, 'workflow.json'))).toBe(true);
+    expect(existsSync(path.join(policyRoot, 'graph.json'))).toBe(false);
+    expect(readManifest(policyRoot).type).toBe('policy');
+    expect(policy.items.find((item) => item.name === '行为树甲')?.type).toBe('policy');
+    await workflowDelete(policyRoot);
+
+    const jev = await workflowCreate('Jev甲', 'jev');
+    const jevRoot = path.join(workspaceDir, 'Jev甲');
+    expect(jev.current).toBe(jevRoot);
+    expect(existsSync(path.join(jevRoot, 'workflow.json'))).toBe(true);
+    expect(existsSync(path.join(jevRoot, 'graph.json'))).toBe(false);
+    expect(readManifest(jevRoot).type).toBe('jev');
+    expect(jev.items.find((item) => item.name === 'Jev甲')?.type).toBe('jev');
+    await workflowDelete(jevRoot);
+  });
 
   it('非法工作流名：引擎拒绝并给出可直接显示的中文原因', { timeout: 20000 }, async ({ skip }) => {
     if (!engineV4) {
@@ -336,7 +391,10 @@ describe('前端 ↔ 引擎 联调（真实子进程 + Synthetic 测试设备）
       // 传下去会撞上老界面 —— 见 session.store.record 的 allocateNodeId）
       newNodeId: 'node_1',
     };
-    await useSessionStore.getState().switchWorkflow(projectDir);
+    // projectDir 是**逃生口 pin 的脚本目录**，不在工作区列表里：不能走 switchWorkflow
+    // （它会先查工作区、查不到就关标签）；直接 project.set + 回显。
+    await projectSet(projectDir, true);
+    await useSessionStore.getState().refreshCurrentWorkflow();
     await waitFor(() => useSessionStore.getState().currentWorkflow?.root === projectDir);
     await graphSave({
       version: 1,
@@ -346,6 +404,9 @@ describe('前端 ↔ 引擎 联调（真实子进程 + Synthetic 测试设备）
       recognizers: {},
       flow: { steps: [{ id: 'trigger', type: 'manual', params: {} }] },
     });
+    // graph.save 一定写清单；payload 带 flow → 流程内容文件 graph.json 也在
+    expect(existsSync(path.join(projectDir, 'workflow.json'))).toBe(true);
+    expect(existsSync(path.join(projectDir, 'graph.json'))).toBe(true);
     await useGraphStore.getState().refresh(DEVICE_ID);
     await useSessionStore.getState().record(DEVICE_ID, draft);
 
@@ -365,7 +426,8 @@ describe('前端 ↔ 引擎 联调（真实子进程 + Synthetic 测试设备）
   });
 
   it('运行步骤链：引擎事件进入事件栏，且真的产生了点击动作', { timeout: 30000 }, async () => {
-    const saved = JSON.parse(readFileSync(path.join(projectDir, 'graph.json'), 'utf-8')) as GraphPayload;
+    // 磁盘上现在是拆开的：清单（识别器/默认值）在 workflow.json、flow 在 graph.json
+    const saved = readMergedGraph(projectDir);
     const withClick: GraphPayload = {
       ...saved,
       nodes: [],
@@ -396,10 +458,13 @@ describe('前端 ↔ 引擎 联调（真实子进程 + Synthetic 测试设备）
   });
 
   it('识别器改名：引用被级联改掉（磁盘 + 界面图 + 引擎热重载后继续出分）', { timeout: 20000 }, async () => {
-    const graphPath = path.join(projectDir, 'graph.json');
-    const before = JSON.parse(readFileSync(graphPath, 'utf-8')) as GraphPayload;
-    expect(Object.keys(before.recognizers)).toContain('logo');
-    expect(before.flow?.steps?.some((step) => (step.params as { rec?: string })?.rec === 'logo')).toBe(true);
+    // 识别器在清单 workflow.json 里，步骤链引用在流程内容 graph.json 里
+    const before = readManifest(projectDir);
+    const beforeFlow = readContent(projectDir)?.flow as { steps: ReadonlyArray<Record<string, unknown>> };
+    expect(Object.keys(before.recognizers as Record<string, unknown>)).toContain('logo');
+    expect(
+      beforeFlow.steps.some((step) => (step.params as { rec?: string } | undefined)?.rec === 'logo'),
+    ).toBe(true);
 
     const result = await useSessionStore.getState().renameRecognizer(DEVICE_ID, 'logo', '游戏标题');
 
@@ -411,11 +476,12 @@ describe('前端 ↔ 引擎 联调（真实子进程 + Synthetic 测试设备）
     expect(labels).toContain('游戏标题');
     expect(labels).not.toContain('logo');
 
-    const saved = JSON.parse(readFileSync(graphPath, 'utf-8')) as GraphPayload;
-    expect(Object.keys(saved.recognizers)).toContain('游戏标题');
-    expect(Object.keys(saved.recognizers)).not.toContain('logo');
-    const clickStep = saved.flow?.steps?.find((step) => step.id === 's_click');
-    expect((clickStep?.params as { rec?: string })?.rec).toBe('游戏标题');
+    const saved = readManifest(projectDir);
+    expect(Object.keys(saved.recognizers as Record<string, unknown>)).toContain('游戏标题');
+    expect(Object.keys(saved.recognizers as Record<string, unknown>)).not.toContain('logo');
+    const savedFlow = readContent(projectDir)?.flow as { steps: ReadonlyArray<Record<string, unknown>> };
+    const clickStep = savedFlow.steps.find((step) => step.id === 's_click');
+    expect((clickStep?.params as { rec?: string } | undefined)?.rec).toBe('游戏标题');
 
     // 模板文件不跟着改名（spec 里存的是相对路径，文件叫什么对匹配没影响）
     expect(existsSync(path.join(projectDir, 'templates', 'logo.png'))).toBe(true);
@@ -434,17 +500,16 @@ describe('前端 ↔ 引擎 联调（真实子进程 + Synthetic 测试设备）
   });
 
   it('删除识别器：被引用时拒绝并说清被谁用了；没人用才真删（连模板文件）', { timeout: 20000 }, async () => {
-    const graphPath = path.join(projectDir, 'graph.json');
-    // 上一条用例改成"游戏标题"了，步骤链里的 click 仍引用它
-    const before = JSON.parse(readFileSync(graphPath, 'utf-8')) as GraphPayload;
-    expect(Object.keys(before.recognizers)).toContain('游戏标题');
+    // 上一条用例改成"游戏标题"了，步骤链里的 click 仍引用它（识别器本体在清单 workflow.json）
+    const before = readManifest(projectDir);
+    expect(Object.keys(before.recognizers as Record<string, unknown>)).toContain('游戏标题');
 
     // 被引用 → 拒绝：原因里要能看出"被谁用了"（界面把它显示在错误条 + 事件栏）
     const refused = await useSessionStore.getState().removeRecognizer(DEVICE_ID, '游戏标题');
     expect(refused).toBe(false);
     expect(useSessionStore.getState().error).toMatch(/还在被使用/);
-    const stillThere = JSON.parse(readFileSync(graphPath, 'utf-8')) as GraphPayload;
-    expect(Object.keys(stillThere.recognizers)).toContain('游戏标题');
+    const stillThere = readManifest(projectDir);
+    expect(Object.keys(stillThere.recognizers as Record<string, unknown>)).toContain('游戏标题');
 
     // 再录两个**没人引用**的识别器（不建节点/边），它们就该删得掉
     const draft = (label: string, rect: readonly [number, number, number, number]): RecordDraft => ({
@@ -475,9 +540,9 @@ describe('前端 ↔ 引擎 联调（真实子进程 + Synthetic 测试设备）
     const labels = useGraphStore.getState().graphs[DEVICE_ID]?.recognizers.map((item) => item.label) ?? [];
     expect(labels).not.toContain('lonely_color');
     expect(labels).not.toContain('lonely_tpl');
-    const saved = JSON.parse(readFileSync(graphPath, 'utf-8')) as GraphPayload;
-    expect(Object.keys(saved.recognizers)).not.toContain('lonely_color');
-    expect(Object.keys(saved.recognizers)).not.toContain('lonely_tpl');
+    const saved = readManifest(projectDir);
+    expect(Object.keys(saved.recognizers as Record<string, unknown>)).not.toContain('lonely_color');
+    expect(Object.keys(saved.recognizers as Record<string, unknown>)).not.toContain('lonely_tpl');
     // 两个识别器的素材文件都被清掉了（颜色识别器那个尤其容易漏 —— 它的 spec 里没有 template）
     expect(existsSync(path.join(projectDir, 'templates', 'lonely_color.png'))).toBe(false);
     expect(existsSync(path.join(projectDir, 'templates', 'lonely_tpl.png'))).toBe(false);

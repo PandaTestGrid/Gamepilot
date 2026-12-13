@@ -2,6 +2,9 @@ export type DeviceKind = 'android' | 'ios' | 'emulator' | 'windows' | 'remote';
 
 export type DeviceStatus = 'idle' | 'discovered' | 'connecting' | 'connected' | 'failed';
 
+/** 归一化矩形 [x, y, w, h]：相对画面宽高的 0~1 比例（框选 / ROI / 点击范围共用）。 */
+export type NormRect = readonly [number, number, number, number];
+
 export interface DeviceCapabilities {
   readonly multiTouch: boolean;
   readonly maxTouchPoints: number;
@@ -19,6 +22,8 @@ export interface DeviceRuntime {
   readonly model?: string;
   readonly error?: string;
   readonly suggestedFix?: string;
+  /** 设备层的连接方式（iOS: USB / Network）。 */
+  readonly connection?: string;
   readonly capabilities?: DeviceCapabilities;
   /** 是否已在多开网格 / 独立窗口中打开 */
   readonly windowed?: boolean;
@@ -126,7 +131,7 @@ export interface RecognizerView {
   readonly state: 'confirmed' | 'pending' | 'idle';
 }
 
-/** 工作流步骤链中的一步（`graph.json` → `flow.steps[]`，与引擎 flow_model 对齐） */
+/** 工作流步骤链中的一步（流程内容文件 `graph.json` → `flow.steps[]`，与引擎 flow_model 对齐） */
 export interface FlowStep {
   readonly id: string;
   readonly type: string;
@@ -142,7 +147,7 @@ export interface GraphData {
   readonly variables: readonly GraphVariable[];
   readonly activeNodeId: string | null;
   readonly pendingNodeId: string | null;
-  /** 设备运行态；并行分支可以同时高亮多个步骤，不落入 graph.json。 */
+  /** 设备运行态；并行分支可以同时高亮多个步骤，不落入工作流磁盘内容。 */
   readonly live?: { readonly activeStepIds?: readonly string[] };
   /** 有该字段 = 走步骤链编辑器（Automa 逻辑）；`steps` 可为空数组 */
   readonly flow?: { readonly steps: readonly FlowStep[] };
@@ -161,6 +166,7 @@ export type TraceEventType =
   | 'recovery_matched'
   | 'recovery_done'
   | 'transition_failed'
+  | 'transition_retry'
   // 流程引擎（v4 步骤链）
   | 'flow_started'
   | 'flow_finished'
@@ -185,6 +191,16 @@ export type TraceEventType =
   | 'subflow_waiting'
   | 'subflow_resumed'
   | 'random_delay'
+  // 策略树运行器
+  | 'policy_started'
+  | 'policy_stopped'
+  | 'policy_node_status'
+  // Jev 自动化运行器
+  | 'jev_started'
+  | 'jev_decision'
+  | 'jev_answer'
+  | 'jev_action'
+  | 'jev_stopped'
   // 前端合成（引擎不发）
   | 'device_lost'
   | 'device_reconnected'
@@ -194,6 +210,7 @@ export type TraceEventType =
   | 'error';
 
 export interface TraceEventView {
+  readonly workflowRoot?: string;
   readonly seq: number;
   readonly ts: number;
   readonly type: TraceEventType;
@@ -254,5 +271,11 @@ export type RecordMode = 'off' | 'marquee' | 'pick';
 /** 右栏 Tab（现仅工作区；`identifiers` 保留给类型兼容） */
 export type RightTab = 'library' | 'identifiers';
 
-/** 底部调试抽屉的 Tab：事件流 / 日志 / 控制台 / 时间轴 */
+/** 底部停靠抽屉的 Tab：事件流 / 日志 / 控制台 / 运行记录 / 策略（内容浏览器在左栏投屏下面） */
 export type DockTab = 'events' | 'logs' | 'console' | 'timeline';
+
+/**
+ * 状态色点的语义（`layout/PanelShell` 的 `StatusDot`；设备列表 / 识别器 / 事件流共用）。
+ * 定义放 types 是为了让 `lib/` 的纯逻辑（device-kinds 等）不反向依赖 `layout/`。
+ */
+export type DotTone = 'confirmed' | 'pending' | 'failed' | 'idle';

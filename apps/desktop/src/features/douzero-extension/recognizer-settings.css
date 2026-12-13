@@ -1,0 +1,50 @@
+.douzero-assistant .recognizer-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.douzero-assistant .recognizer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.douzero-assistant .recognizer-modes {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.douzero-assistant .recognizer-modes button {
+  height: 24px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  color: var(--fg-dim);
+  cursor: pointer;
+}
+
+.douzero-assistant .recognizer-modes button[aria-checked='true'] {
+  background: var(--bg-active);
+  color: var(--fg);
+}
+
+.douzero-assistant .recognizer-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.douzero-assistant .recognizer-field {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.douzero-assistant .recognizer-field > span {
+  color: var(--fg-dim);
+}

@@ -1,0 +1,31 @@
+.navigation-dock-layout { position:relative; display:flex; flex:1; width:100%; height:100%; min-width:0; min-height:0; overflow:hidden; }
+.navigation-dock-layout .navigation-dock-view {
+  flex:1; min-width:0; min-height:0;
+  --dv-tabs-and-actions-container-height:26px;
+  --dv-tabs-and-actions-container-font-size:12px;
+  --dv-group-view-background-color:var(--bg-panel);
+  --dv-tabs-and-actions-container-background-color:var(--bg-panel);
+  --dv-activegroup-visiblepanel-tab-background-color:var(--bg-raised);
+  --dv-inactivegroup-visiblepanel-tab-background-color:var(--bg-raised);
+  --dv-activegroup-hiddenpanel-tab-background-color:var(--bg-panel);
+  --dv-inactivegroup-hiddenpanel-tab-background-color:var(--bg-panel);
+  --dv-activegroup-visiblepanel-tab-color:var(--fg);
+  --dv-inactivegroup-visiblepanel-tab-color:var(--fg);
+  --dv-activegroup-hiddenpanel-tab-color:var(--fg-dim);
+  --dv-inactivegroup-hiddenpanel-tab-color:var(--fg-dim);
+  --dv-tab-divider-color:var(--border);
+  --dv-separator-border:var(--border);
+  --dv-tabs-container-scrollbar-color:var(--fg-faint);
+  --dv-icon-hover-background-color:var(--bg-raised);
+  --dv-sash-color:transparent;
+  --dv-active-sash-color:transparent;
+}
+.navigation-dock-layout .dv-tabs-and-actions-container { border-bottom:1px solid var(--border); }
+.navigation-dock-layout .dv-tab { padding:0 10px; cursor:grab; border-right:1px solid var(--border); }
+.navigation-dock-layout .dv-tab:active { cursor:grabbing; }
+.navigation-dock-title { display:block; max-width:180px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; line-height:25px; }
+.navigation-dock-layout .dv-tab:focus-visible { outline:1px solid var(--brand); outline-offset:-1px; }
+.navigation-dock-slot, .navigation-dock-host { display:flex; flex:1; flex-direction:column; min-width:0; min-height:0; width:100%; height:100%; overflow:hidden; }
+.navigation-dock-host[hidden] { display:none !important; }
+/* Dockview's sash is already a transparent 4px hit area over its 1px separator. */
+.navigation-dock-layout .dv-sash.dv-enabled::after { content:''; position:absolute; inset:-2px; }

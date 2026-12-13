@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from gamepilot.core.conditions import Condition
-from gamepilot.core.flow_engine import FlowEngine
+from gamepilot.core.flow.flow_engine import FlowEngine
 from gamepilot.core.frame import Detection, Frame
 from gamepilot.core.geometry import Rect
 from gamepilot.core.graph import Graph

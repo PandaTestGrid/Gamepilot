@@ -76,7 +76,7 @@ STEP_KINDS = (
 | D4 失败回放/从失败恢复 | **无** | `timeline.get` 封装存在但**无调用方**（`rpc.ts:736`）；`run.start {stepId}` 可指定起点（`flow_engine.py:299-336`），但 `session.py:622` `reset_variables()` | 没有失败快照；"从这步起跑"会重置变量/重试计数/循环栈，不算恢复；`lastFailedStepId` 只画一个红框 |
 | D5 多设备并发 | **部分（引擎完整 / UI 缺批量入口）** | 每设备独立 `DeviceSession`（`rpc/session.py:198`）+ 独立采集线程（`session.py:312`）+ 每 session 可挂多份 `runners`（`:270,1076-1092`）；前端 `running: Record<deviceId,bool>`（`session.store.ts:82`） | 运行按钮只对当前设备（`useRunControl.ts:42-58` `startRun(activeId)`），没有"全部一起跑"；**iOS 一进程只能带一台**（`ios.py:129-146`） |
 | D6 任务队列与定时 | **部分** | `schedule`（daily/once/weekly/monthly）+ `interval` 触发器（`flow_trigger.py:21,58-136`）；到点自动 `start_run`（`session.py:592-614`）；步骤重试 `flow_engine.py:898-924` | **没有队列/调度器**：无 cron 库、无持久队列、无跨设备编排；每 session 只有一个 `_auto_at`；应用关闭期间漏跑不补 |
-| D7 导入导出/API | **部分** | 导出/导入是**纯前端**：`features/library/workflow-io.ts:1-51`（Blob 下载 / FileReader 读 `graph.json`）+ `WorkspacePanel.tsx:839,848` | 后端无 export/import RPC；**无 HTTP/WS/CLI 入站**；唯一对外通道是 stdio JSON-RPC（前端私有，`rpc/stdio.py:1-16`） |
+| D7 导入导出/API | **部分** | 导出/导入是**纯前端**：`lib/workflow-io.ts`（Blob 下载 / FileReader 读合并后的工作流 JSON）+ `WorkspacePanel.tsx` | 后端无 export/import RPC；**无 HTTP/WS/CLI 入站**；唯一对外通道是 stdio JSON-RPC（前端私有，`rpc/stdio.py:1-16`） |
 
 **设备后端现状**：Android adb（完整）/ scrcpy 通道（完整）/ iOS 17.4+（部分，一进程一台）/ macOS 窗口（完整）/ **Windows 窗口（2026-10-22 已实现：EnumWindows + PrintWindow/BitBlt + SendInput/PostMessage，真实引擎+Tk 窗口冒烟通过）** / Mock（仅测试）。
 
@@ -148,6 +148,6 @@ STEP_KINDS = (
 - **iOS 可做但受限**：一进程一台（`devices/ios.py:129-146`），~8fps，适合单机自动化，不适合多设备农场。
 - **PC 游戏：地基已补（2026-10-22）**：`devices/windows.py` 支持按窗口句柄绑定、`PrintWindow`/`BitBlt` 抓图、
   `SendInput`/`PostMessage` 双输入；**真实游戏尚未逐款验证**（独占全屏、反作弊/管理员权限是已知边界）。
-- **QA/兼容性测试**是天然的第二个场景：`workspace`/`workflow` 目录化 + `graph.json` 可 git diff（`library.py:33`、`graph.py:220-250`）本来就像一个测试资产管理器，缺的只是批量执行与报告（第 8、9 项）。
+- **QA/兼容性测试**是天然的第二个场景：`workspace`/`workflow` 目录化 + `workflow.json` / `graph.json` 可 git diff（`library.py`、`graph.py`）本来就像一个测试资产管理器，缺的只是批量执行与报告（第 8、9 项）。
 
 **建议的答案组合**：Android 手游 + 挂机/日常/刷关；若同时要做兼容性测试，第 8 项（批量 + 汇总）优先级提到迭代 B 最前面。

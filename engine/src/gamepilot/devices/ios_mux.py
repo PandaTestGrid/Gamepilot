@@ -88,17 +88,20 @@ def build_version_payload(major: int = 2, minor: int = 0) -> bytes:
 
 
 def build_tcp(sport: int, dport: int, seq: int, ack: int, flags: int, win: int, data: bytes = b"") -> bytes:
-    return _TCPHDR.pack(
-        sport,
-        dport,
-        seq & 0xFFFFFFFF,
-        ack & 0xFFFFFFFF,
-        (TCP_HDR_LEN // 4) << 4,
-        flags,
-        (win >> 8) & 0xFFFF,
-        0,
-        0,
-    ) + data
+    return (
+        _TCPHDR.pack(
+            sport,
+            dport,
+            seq & 0xFFFFFFFF,
+            ack & 0xFFFFFFFF,
+            (TCP_HDR_LEN // 4) << 4,
+            flags,
+            (win >> 8) & 0xFFFF,
+            0,
+            0,
+        )
+        + data
+    )
 
 
 @dataclass
@@ -289,7 +292,9 @@ class MuxDevice:
                     self._write_raw(b"")
 
     def _send_tcp(self, conn: MuxConnection, flags: int, data: bytes = b"") -> None:
-        self._send_packet(PROTO_TCP, build_tcp(conn.sport, conn.dport, conn.tx_seq, conn.tx_ack, flags, conn.tx_win, data))
+        self._send_packet(
+            PROTO_TCP, build_tcp(conn.sport, conn.dport, conn.tx_seq, conn.tx_ack, flags, conn.tx_win, data)
+        )
 
     def start(self) -> None:
         self._send_packet(PROTO_VERSION, build_version_payload(2, 0))
@@ -327,9 +332,7 @@ class MuxDevice:
             if conn is None or conn.sport != seg.dport or conn.dport != seg.sport:
                 if not seg.flags & TH_RST:
                     with contextlib.suppress(Exception):
-                        self._send_packet(
-                            PROTO_TCP, build_tcp(seg.dport, seg.sport, 0, seg.seq, TH_RST, 0)
-                        )
+                        self._send_packet(PROTO_TCP, build_tcp(seg.dport, seg.sport, 0, seg.seq, TH_RST, 0))
                 return
             conn._on_segment(seg)
 
@@ -356,6 +359,7 @@ class MuxDevice:
         with self._lock:
             if self._conns.get(conn.sport) is conn:
                 del self._conns[conn.sport]
+
 
 # --------------------------------------------------------------------------- usbmuxd 兼容服务
 def _pair_record_dir() -> Path:
@@ -412,9 +416,19 @@ class _UsbmuxdHandler(socketserver.BaseRequestHandler):
                         },
                     )
                 elif kind == "Listen":
-                    self._send(sock, tag, {"DeviceID": self.server.device_id, "MessageType": "Attached",
-                                           "Properties": {"ConnectionType": "USB", "DeviceID": self.server.device_id,
-                                                          "SerialNumber": self.server.serial}})
+                    self._send(
+                        sock,
+                        tag,
+                        {
+                            "DeviceID": self.server.device_id,
+                            "MessageType": "Attached",
+                            "Properties": {
+                                "ConnectionType": "USB",
+                                "DeviceID": self.server.device_id,
+                                "SerialNumber": self.server.serial,
+                            },
+                        },
+                    )
                 elif kind == "ReadPairRecord":
                     record = self.server.pair_record(message.get("PairRecordID") or self.server.serial)
                     if record is None:

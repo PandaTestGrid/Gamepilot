@@ -27,3 +27,14 @@ def isolate_config_dir(tmp_path_factory: pytest.TempPathFactory, monkeypatch: py
     config_dir = tmp_path_factory.mktemp("gamepilot-config")
     monkeypatch.setenv("GAMEPILOT_CONFIG_DIR", str(config_dir))
     yield
+
+
+@pytest.fixture(autouse=True)
+def reset_extension_providers() -> Iterator[None]:
+    """扩展管理器是进程级单例，每个 RpcServer 注册时会绑定视觉 / 输入提供者；
+    同一进程里反复创建 RpcServer 的用例必须先把上一次的绑定清掉，否则会报 Vision provider already configured。"""
+    from gamepilot.core.extensions import EXTENSIONS
+
+    EXTENSIONS._vision = None
+    EXTENSIONS._input = None
+    yield

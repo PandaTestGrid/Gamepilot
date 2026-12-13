@@ -336,6 +336,11 @@
 
 另外：venv 里的 `cv2` 是 **5.0.0**，与 `engine/pyproject.toml:11` 的 `opencv-python-headless>=4.9,<5` 不一致（`uv sync` 重建即可，但需要能写 `~/.cache/uv`）。
 
+> **2026-10-26 更新**：本节记录的 mypy / ruff format / eslint / vitest 欠账已在本轮清零
+> （engine `mypy` 149 files 0 error、`ruff format` 157 files、前端 eslint 0 error、vitest 963 passed；
+> 前端 `prettier --check` 在 Windows 检出（CRLF）下仍会报差异，属换行符而非代码问题）。
+> 详细记录见 [modularity-audit-2026-10.md](modularity-audit-2026-10.md) §9。
+
 ### 6.2 批次 A 收尾时的验证结果（2026-10-18）
 
 | 检查 | 结果 |

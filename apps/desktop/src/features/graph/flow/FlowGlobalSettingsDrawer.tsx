@@ -11,10 +11,10 @@ import {
   parseSwipeEasing,
   SWIPE_EASING_OPTIONS,
   type SwipeEasingId,
-} from '@/features/graph/flow/flow-swipe-params';
-import { IconGhostButton } from '@/layout/PanelShell';
-import { FLOW_EDIT_LOCKED_HINT } from '@/lib/flow-edit-lock';
-import { useCurrentWorkflowLive } from '@/lib/useLiveWorkflow';
+} from '@/lib/flow/flow-swipe-params';
+import { IconGhostButton } from '@/layout/shell/PanelShell';
+import { FLOW_EDIT_LOCKED_HINT } from '@/lib/flow/flow-edit-lock';
+import { useCurrentWorkflowLive } from '@/lib/hooks/useLiveWorkflow';
 import { cn } from '@/lib/utils';
 import { useDeviceStore } from '@/stores/device.store';
 import { rawFor, SCRIPT_SCOPE, useGraphStore } from '@/stores/graph.store';

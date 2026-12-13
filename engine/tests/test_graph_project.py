@@ -1,9 +1,10 @@
-"""状态图属于**项目**，不属于设备：`graph.*` 不带 deviceId 时直接读/写项目里的 `graph.json`。
+"""状态图属于**项目**，不属于设备：`graph.*` 不带 deviceId 时直接读/写当前工作流。
 
 为什么要有这条契约：
 - 没连设备时，画布也得能看到、能编辑当前脚本（以前 `graph.get` 强制要 deviceId，
   没设备就是空画布，还提示"先连接设备"，用户直接反问"我在 A 上录的流程在 B 上不能跑了是么"）；
-- 真源只有一份：项目目录里的 `graph.json`。设备会话只是"在哪台机器上跑"，
+- 真源只有一份：当前工作流目录里的 `workflow.json` 清单 + 按类型的内容文件（挑战是
+  `graph.json`）。设备会话只是"在哪台机器上跑"，
   所以项目级改动落盘后必须让**所有已连接会话热重载**（各自的当前节点与运行态保留）。
 """
 
@@ -67,6 +68,12 @@ def _graph_json(project_dir: Path) -> dict[str, Any]:
     return payload
 
 
+def _manifest_json(project_dir: Path) -> dict[str, Any]:
+    with open(project_dir / library.MANIFEST_FILE, encoding="utf-8") as handle:
+        payload: dict[str, Any] = json.load(handle)
+    return payload
+
+
 @pytest.mark.parametrize("device_params", [{}, {"deviceId": ""}, {"deviceId": "offline-device"}])
 def test_yolo_detail_reads_saved_examples_without_connected_device(
     tmp_path: Path, device_params: dict[str, Any]
@@ -89,7 +96,10 @@ def test_yolo_detail_reads_saved_examples_without_connected_device(
         },
     )
     graph.save()
-    before = (tmp_path / "graph.json").read_bytes()
+    # 只有识别器（清单字段）→ graph.json 没有内容、不落盘；识别器在 workflow.json 里
+    assert not (tmp_path / "graph.json").exists()
+    manifest_before = (tmp_path / library.MANIFEST_FILE).read_bytes()
+    assert "挑战" in _manifest_json(tmp_path)["recognizers"]
     response = _call(server, out, "recognizer.detail", {"label": "挑战", **device_params})
     assert "error" not in response, response
     detail = response["result"]
@@ -100,7 +110,7 @@ def test_yolo_detail_reads_saved_examples_without_connected_device(
     assert (example["width"], example["height"]) == (20, 12)
     assert example["rect"] == [0.1, 0.2, 0.3, 0.4]
     assert not server.sessions.sessions
-    assert (tmp_path / "graph.json").read_bytes() == before
+    assert (tmp_path / library.MANIFEST_FILE).read_bytes() == manifest_before, "detail 只读，不改盘"
 
 
 def test_yolo_detail_without_device_preserves_recognizer_validation(tmp_path: Path) -> None:
@@ -263,6 +273,7 @@ def test_save_refuses_a_graph_whose_edge_points_at_a_deleted_node(tmp_path: Path
         graph.save()
     # 没有把坏图写到盘上：文件要么不存在，要么还是能读的
     assert not (tmp_path / "graph.json").exists()
+    assert not (tmp_path / library.MANIFEST_FILE).exists()
 
 
 def test_startup_survives_a_workflow_whose_graph_is_unreadable(tmp_path: Path) -> None:

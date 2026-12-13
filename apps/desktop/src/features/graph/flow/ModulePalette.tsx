@@ -4,10 +4,10 @@
 import { type ReactNode, useMemo, useState } from 'react';
 
 import { FlowStepIcon } from './flow-step-icons';
-import { useFlowModulePointerDrag } from '@/features/graph/flow/flow-module-pointer-drag';
+import { useOptionalFlowModulePointerDrag } from '@/features/graph/flow/flow-module-pointer-drag';
 import { setDraggingModule } from '@/features/graph/flow/module-drag';
-import { flowModuleGroupsForDevice, type PaletteModule } from '@/features/graph/flow/flow-step-meta';
-import { useCurrentWorkflowLive } from '@/lib/useLiveWorkflow';
+import { flowModuleGroupsForDevice, type PaletteModule } from '@/lib/flow/flow-step-meta';
+import { useCurrentWorkflowLive } from '@/lib/hooks/useLiveWorkflow';
 import { activeDevice, useDeviceStore } from '@/stores/device.store';
 import { useGraphStore } from '@/stores/graph.store';
 import { cn } from '@/lib/utils';
@@ -53,7 +53,8 @@ export function ModulePalette({
   collapsed?: boolean;
   className?: string;
 }): ReactNode {
-  const { beginModulePointerDrag } = useFlowModulePointerDrag();
+  // 左栏停靠组里用：独立窗口/单测没有拖拽 Provider 时退化成"只能双击追加"
+  const { beginModulePointerDrag } = useOptionalFlowModulePointerDrag();
   const appendFlowModule = useGraphStore((state) => state.appendFlowModule);
   const selectNode = useGraphStore((state) => state.selectNode);
   const lockEdits = useCurrentWorkflowLive();
@@ -186,8 +187,6 @@ export function ModulePalette({
             );
           })
         )}
-      </div>
-      <div className="border-t border-line px-2 py-1 text-[10px] leading-snug text-faint">
       </div>
     </aside>
   );

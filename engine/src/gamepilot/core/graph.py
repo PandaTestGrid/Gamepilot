@@ -1,25 +1,34 @@
 """状态图模型 + JSON DSL（DESIGN.md §7）。
 
-一个工程一份 `graph.json`（人可读、可 git diff、可手改），旁边的 `templates/`
-放模板 PNG。识别器 spec 原样保留，改字段不会被写回时丢掉。
+磁盘上的工作流目录拆成两份文件（见 `gamepilot.workflow_files`）：
+
+- `workflow.json`：清单（类型 / 识别器 / 默认值 / 变量）—— 所有类型都有；
+- `graph.json`：流程内容（`flow.steps`；老数据的 `nodes`/`edges` 也在这里）——
+  只有流程类型（或确实有老状态图数据）才有。
+
+内存里仍然是同一份 `Graph`（`graph.get` / `graph.save` 收发合并后的文档）；
+`Graph.load()` / `Graph.save()` 负责两边的拆与合并。
 """
 
 from __future__ import annotations
 
-import json
+import contextlib
+import logging
 import os
-import tempfile
-import threading
 from dataclasses import dataclass, field
 from typing import Any
 
+from .. import workflow_files
 from .actions import Action
 from .conditions import ALWAYS_LABEL, Condition
-from .flow_model import validate_flow
+from .flow.flow_model import validate_flow
 from .recognizer import Recognizer, build_recognizer, normalize_search
 from .variables import CALL_ACTION, SET_ACTION, Variable, VariableRefs, parse_variables
 
-GRAPH_WRITE_LOCK = threading.RLock()
+logger = logging.getLogger(__name__)
+
+#: 写盘串行化：清单 + 内容要成对写，多个 RPC / 设备热重载不能交错（沿用旧名字）
+GRAPH_WRITE_LOCK = workflow_files.WRITE_LOCK
 
 
 @dataclass
@@ -158,6 +167,30 @@ class Edge:
         return out
 
 
+def _recover_type_from_stray_content(root: str) -> str | None:
+    """清单是 flow、但没有任何真实流程内容时，按同目录内容文件恢复类型。
+
+    只有**恰好一种**可读内容文件（`policy.json` / `jev.json`）时才恢复；两种都有就保持
+    flow，不猜（两份都可能是用户数据）。只用于修复历史脏数据，读取失败一律忽略。
+    """
+    candidates: list[str] = []
+    try:
+        from ..policy import store as policy_store
+
+        if policy_store.load_policy(root) is not None:
+            candidates.append("policy")
+    except Exception:
+        pass
+    try:
+        from ..jev import store as jev_store
+
+        if jev_store.load_jev(root) is not None:
+            candidates.append("jev")
+    except Exception:
+        pass
+    return candidates[0] if len(candidates) == 1 else None
+
+
 @dataclass
 class Graph:
     nodes: dict[str, Node] = field(default_factory=dict)
@@ -169,6 +202,8 @@ class Graph:
     defaults: dict[str, object] = field(default_factory=dict)
     # 步骤链（"脚本"视图）：和 nodes/edges 并存，互不转换。None = 这份图还没用过步骤链。
     flow: dict[str, Any] | None = None
+    # 工作流类型（写盘时决定清单里的 type；从磁盘加载时以 workflow.json 为准）
+    workflow_type: str | None = None
     path: str | None = None
     base_dir: str = "."
 
@@ -177,12 +212,19 @@ class Graph:
     @classmethod
     def from_dict(cls, data: dict[str, Any], base_dir: str, path: str | None = None) -> Graph:
         specs = {str(label): dict(spec) for label, spec in (data.get("recognizers") or {}).items()}
+        defaults = dict(data.get("defaults") or {})
+        declared = data.get("type")
+        if not isinstance(declared, str) or declared not in workflow_files.WORKFLOW_TYPES:
+            # 兼容上一版：`type` 只写在 defaults.workflow_type 里（读回来时当 type 用）
+            legacy = defaults.get("workflow_type")
+            declared = legacy if isinstance(legacy, str) and legacy in workflow_files.WORKFLOW_TYPES else None
         graph = cls(
             nodes={node["id"]: Node.from_dict(node) for node in data.get("nodes", [])},
             edges=[Edge.from_dict(edge) for edge in data.get("edges", [])],
-            defaults=dict(data.get("defaults") or {}),
+            defaults=defaults,
             variables=parse_variables(data.get("variables")),
             flow=validate_flow(data["flow"], set(specs), strict=False) if data.get("flow") else None,
+            workflow_type=declared,
             path=path,
             base_dir=base_dir,
         )
@@ -204,17 +246,87 @@ class Graph:
         # 此时 save() 会明确报「状态图没有保存路径」，而不是往 cwd 里写一个 graph.json
         return cls(
             base_dir=base_dir,
-            path=path if path is not None else os.path.join(base_dir, "graph.json"),
+            path=path if path is not None else workflow_files.graph_path(base_dir),
             defaults={"vote": 2, "tick_ms": 200, "transition_timeout_ms": 4000},
         )
 
     @classmethod
     def load(cls, path: str) -> Graph:
-        if not os.path.exists(path):
-            return cls.empty(os.path.dirname(os.path.abspath(path)), os.path.abspath(path))
-        with open(path, encoding="utf-8") as handle:
-            data = json.load(handle)
-        return cls.from_dict(data, base_dir=os.path.dirname(os.path.abspath(path)), path=os.path.abspath(path))
+        """按 `graph.json` 的路径加载（兼容旧调用点）：目录里的清单 + 内容一起读。"""
+        absolute = os.path.abspath(path)
+        return cls.load_workflow(os.path.dirname(absolute), path=absolute)
+
+    @classmethod
+    def load_workflow(cls, root: str, path: str | None = None) -> Graph:
+        """读一个工作流目录：`workflow.json` 清单 + `graph.json` 内容。
+
+        - 新布局：两边合并成内存里的 Graph；
+        - 老布局（只有 graph.json）：在内存里拆好后**自动迁移**成新布局；
+        - 空目录 / 没有落盘位置：给一张空图（一等状态，不建任何文件）。
+        """
+        root = os.path.abspath(root) if root else ""
+        target = os.path.abspath(path) if path else (workflow_files.graph_path(root) if root else "")
+        if not root:
+            return cls.empty("", path="")
+        manifest = workflow_files.load_manifest(root)
+        content = workflow_files.read_json(workflow_files.graph_path(root))
+        if manifest is not None:
+            workflow_type = manifest["type"]
+            # 旧前端 bug / 老版本的多文档目录：Jev / 行为树工作流被当成流程打开后，
+            # 清单 type 可能被写成 flow，还留着一份空的 graph.json。
+            # 只要**没有任何真实流程内容**，就按同目录的 policy.json / jev.json 恢复类型，
+            # 并删掉那份空 graph.json —— 一个工作流目录只留一种内容文件。
+            if workflow_type == "flow" and not workflow_files.content_has_real_data(content):
+                recovered = _recover_type_from_stray_content(root)
+                if recovered is not None:
+                    workflow_type = recovered
+                    manifest["type"] = workflow_type
+                    if content is not None:
+                        with contextlib.suppress(OSError):
+                            workflow_files.remove_content_file(root)
+                    with contextlib.suppress(OSError):
+                        workflow_files.write_manifest(root, manifest)
+                    content = None
+                    logger.warning("恢复被误写成流程的工作流类型（%s）: %s", workflow_type, root)
+            # 回归修复：迁移早期只看 policy.json / jev.json 就推断类型，可是老工作流可能
+            # 同时留着流程步骤链（那是用户一直在用的主内容）—— 有真实流程/旧节点时按流程。
+            if workflow_type != "flow" and workflow_files.content_has_real_data(content):
+                workflow_type = "flow"
+                manifest["type"] = workflow_type
+                # 写不进去只影响下次读取，不阻塞当前
+                with contextlib.suppress(OSError):
+                    workflow_files.write_manifest(root, manifest)
+            # 旧前端 bug：打开行为树 / Jev 工作流时会替它补一份默认触发 flow（graph.json）。
+            # 这类"只有触发块"的内容不是用户数据 —— 清掉，行为树 / Jev 目录里不该有 graph.json。
+            elif (
+                workflow_type != "flow"
+                and content is not None
+                and workflow_files.content_is_trivial_default_flow(content)
+            ):
+                try:
+                    workflow_files.remove_content_file(root)
+                except OSError:  # 删不掉就先留着，下次再清（不阻塞读取）
+                    pass
+                else:
+                    content = None
+            # 老版本"任何工作流都能打开 Jev / 策略编辑器"留下的混类型空文档（默认 jev.json、
+            # 空 policy.json）：类型定下来后顺手清掉，目录只留一种内容文件；有真实内容的不动。
+            workflow_files.remove_empty_foreign_documents(root, workflow_type)
+            merged = workflow_files.merge(manifest, content or {})
+            graph = cls.from_dict(merged, root, path=target)
+            graph.workflow_type = workflow_type
+            return graph
+        # 老布局：graph.json 里清单 + 内容混在一起
+        legacy = content or {}
+        if not legacy and not workflow_files.has_workflow(root):
+            return cls.empty(root, path=target)
+        legacy_manifest, legacy_content = workflow_files.build_legacy_manifest(root, legacy)
+        graph = cls.from_dict(workflow_files.merge(legacy_manifest, legacy_content), root, path=target)
+        graph.workflow_type = legacy_manifest["type"]
+        workflow_files.migrate_legacy(root, legacy_manifest, legacy_content)
+        # 迁移完清单就有 type 了：把另一类型的空残留文档也清掉（有真实内容的不动）
+        workflow_files.remove_empty_foreign_documents(root, legacy_manifest["type"])
+        return graph
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -224,6 +336,9 @@ class Graph:
             "nodes": [node.to_dict() for node in self.nodes.values()],
             "edges": [edge.to_dict() for edge in self.edges],
         }
+        if self.workflow_type:
+            # 合并文档里带上类型：导出/导入与 RPC 回包都认它（落盘时类型在 workflow.json 里）
+            out["type"] = self.workflow_type
         if self.variables:
             # 没有变量就不写这段（老工作流的文件保持干净）
             out["variables"] = {name: var.to_dict() for name, var in self.variables.items()}
@@ -242,17 +357,35 @@ class Graph:
         # 于是文件安静地坏掉 —— 应用下次启动恢复工作区时直接读崩。
         # 宁可在写入点报错，也不留一个打不开的工作流。
         self.validate()
-        os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
+        root = os.path.dirname(os.path.abspath(target))
+        workflow_type = (
+            workflow_files.existing_type(root)
+            or (self.workflow_type if self.workflow_type in workflow_files.WORKFLOW_TYPES else None)
+            or workflow_files.read_type(root)
+        )
+        manifest = workflow_files.split_manifest(
+            self.defaults,
+            {label: dict(spec) for label, spec in self.specs.items()},
+            {name: var.to_dict() for name, var in self.variables.items()},
+            workflow_type,
+        )
+        content = workflow_files.split_content(
+            [node.to_dict() for node in self.nodes.values()],
+            [edge.to_dict() for edge in self.edges],
+            self.flow,
+        )
+        has_flow_content = workflow_files.content_has_real_data(content)
+        os.makedirs(root, exist_ok=True)
         with GRAPH_WRITE_LOCK:
-            descriptor, temporary = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(target)), suffix=".tmp")
-            try:
-                with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                    json.dump(self.to_dict(), handle, ensure_ascii=False, indent=2)
-                os.replace(temporary, target)
-            finally:
-                if os.path.exists(temporary):
-                    os.unlink(temporary)
+            workflow_files.write_manifest(root, manifest)
+            if workflow_type == "flow" or has_flow_content:
+                workflow_files.write_content(root, content)
+            else:
+                # 一个工作流目录只留一种内容文件：行为树 / Jev 里不写空 graph.json。
+                with contextlib.suppress(OSError):
+                    workflow_files.remove_content_file(root)
         self.path = os.path.abspath(target)
+        self.workflow_type = workflow_type
         return self.path
 
     # ---------- 编辑 ----------
@@ -397,9 +530,7 @@ class Graph:
             if not isinstance(spec.get("enabled", True), bool):
                 raise ValueError(f"识别器「{label}」：enabled 必须是布尔值")
         if self.flow is not None:
-            self.flow = validate_flow(
-                self.flow, set(self.recognizers), strict=False
-            )
+            self.flow = validate_flow(self.flow, set(self.recognizers), strict=False)
         for edge in self.edges:
             if edge.src and edge.src not in self.nodes:
                 raise ValueError(f"边 {edge.id} 的 from 节点不存在: {edge.src}")

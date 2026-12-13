@@ -1,0 +1,12 @@
+KataGo v1.16.4 (CPU / Eigen backend) - https://github.com/lightvector/KataGo
+katago-avx2.exe  = katago.exe from katago-v1.16.4-eigenavx2-windows-x64.zip
+katago-eigen.exe = katago.exe from katago-v1.16.4-eigen-windows-x64.zip (fallback for CPUs without AVX2)
+Both unmodified, from https://github.com/lightvector/KataGo/releases/tag/v1.16.4
+The bundled DLLs (Microsoft VC++ runtime, OpenSSL, zlib, libzip) come from the same release archive.
+KataGo source and license (MIT): https://github.com/lightvector/KataGo (tag v1.16.4, see KataGo-LICENSE.txt)
+
+Network: g170e-b15c192-s1672170752-d466197061.bin.gz (KataGo "g170e" run, 15 blocks x 192 channels)
+https://katagoarchive.org/g170/neuralnets/g170e-b15c192-s1672170752-d466197061.bin.gz
+Released into the public domain under CC0 (see Networks-LICENSE.txt, https://katagoarchive.org/g170/LICENSE.txt)
+
+analysis.cfg is the project's own engine configuration (CPU analysis engine, Black-perspective winrates).

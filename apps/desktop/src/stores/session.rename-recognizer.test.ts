@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { toGraphData } from '@/lib/graph-adapter';
+import { toGraphData } from '@/lib/flow/graph-adapter';
 import type { GraphPayload } from '@/lib/rpc';
-import { getYoloExamplesRevision } from '@/features/recognizers/yolo-example-revision';
+import { getYoloExamplesRevision } from '@/lib/recognizer/yolo-example-revision';
 import { SCRIPT_SCOPE, useGraphStore } from '@/stores/graph.store';
 import { useSessionStore } from '@/stores/session.store';
 const invoke = vi.hoisted(() => vi.fn());

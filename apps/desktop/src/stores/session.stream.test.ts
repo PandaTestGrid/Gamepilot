@@ -5,6 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { forgetDeviceTransport, pullFrame } from '@/stores/session/transport';
 import { type FrameState, useSessionStore } from '@/stores/session.store';
 
 const invoke = vi.fn((_cmd: string, _args?: Record<string, unknown>): Promise<unknown> =>
@@ -70,7 +71,8 @@ function stubObjectUrl(): void {
 
 describe('推流策略：引擎重启后旧缓存不能挡住新的 device.stream', () => {
   beforeEach(() => {
-    invoke.mockClear();
+    invoke.mockReset();
+    invoke.mockResolvedValue({});
     stubObjectUrl();
     useSessionStore.getState().resetForEngineRestart();
   });
@@ -134,6 +136,66 @@ describe('推流策略：引擎重启后旧缓存不能挡住新的 device.strea
     await vi.advanceTimersByTimeAsync(300);
     await flush();
     expect(frameRequests()).toBe(0);
+  });
+
+  it.each(['reset', 'forget'] as const)('%s 隔离旧异步帧，且不清除同设备新请求锁', async (reset) => {
+    vi.useFakeTimers();
+    const pending: Array<{ resolve: (value: unknown) => void; reject: (error: Error) => void }> = [];
+    invoke.mockImplementation((cmd) => cmd === 'engine_frame'
+      ? new Promise((resolve, reject) => pending.push({ resolve, reject }))
+      : Promise.resolve({}));
+    useSessionStore.setState({ ready: { [DEVICE_ID]: true }, frames: { [DEVICE_ID]: frameState(20) } });
+    const old = pullFrame(DEVICE_ID);
+    expect(pending).toHaveLength(1);
+    if (reset === 'reset') useSessionStore.getState().resetForEngineRestart();
+    else forgetDeviceTransport(DEVICE_ID);
+    // A reconnect can reuse exactly the same device ID and even frame index.
+    const fresh = { ...frameState(20), imageUrl: 'blob:new-session' };
+    useSessionStore.setState({ ready: { [DEVICE_ID]: true }, frames: { [DEVICE_ID]: fresh } });
+    const current = pullFrame(DEVICE_ID);
+    expect(pending).toHaveLength(2);
+    pending[0]!.resolve(new Uint8Array([1, 2, 3]).buffer);
+    await old;
+    expect(useSessionStore.getState().frames[DEVICE_ID]).toEqual(fresh);
+    await pullFrame(DEVICE_ID);
+    expect(pending).toHaveLength(2); // old finally did not delete the new request lock
+    pending[1]!.resolve(new Uint8Array([4, 5, 6]).buffer);
+    await current;
+    expect(useSessionStore.getState().frames[DEVICE_ID]).toMatchObject({ index: 20, fps: 10, resolution: [1280, 720] });
+  });
+
+  it('reset 后旧异步帧不能重新创建只有 imageUrl 的残缺帧', async () => {
+    vi.useFakeTimers();
+    let finish: ((value: unknown) => void) | undefined;
+    invoke.mockImplementation((cmd) => cmd === 'engine_frame'
+      ? new Promise((resolve) => { finish = resolve; })
+      : Promise.resolve({}));
+    useSessionStore.setState({ frames: { [DEVICE_ID]: frameState(2) } });
+    const old = pullFrame(DEVICE_ID);
+    useSessionStore.getState().resetForEngineRestart();
+    finish!(new Uint8Array([1]).buffer);
+    await old;
+    expect(useSessionStore.getState().frames).toEqual({});
+  });
+
+  it.each(['reset', 'forget'] as const)('%s 后旧请求失败不得覆盖新会话错误或停止新轮询', async (reset) => {
+    vi.useFakeTimers();
+    let rejectOld: ((error: Error) => void) | undefined;
+    invoke.mockImplementation((cmd) => cmd === 'engine_frame'
+      ? new Promise((_resolve, reject) => { rejectOld = reject; })
+      : Promise.resolve({}));
+    useSessionStore.setState({ frames: { [DEVICE_ID]: frameState(2) } });
+    const old = pullFrame(DEVICE_ID);
+    if (reset === 'reset') useSessionStore.getState().resetForEngineRestart();
+    else forgetDeviceTransport(DEVICE_ID);
+    useSessionStore.setState({ frames: { [DEVICE_ID]: frameState(3) }, error: null });
+    useSessionStore.getState().setStreamPolicy(DEVICE_ID, 10);
+    rejectOld!(new Error('old transport failed'));
+    await old;
+    expect(useSessionStore.getState().error).toBeNull();
+    invoke.mockResolvedValue(null);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(frameRequests()).toBeGreaterThan(1);
   });
 });
 

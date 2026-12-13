@@ -7,10 +7,10 @@
  *
  * 不在 Tauri 里（浏览器 / vitest）时静默不生效：没有拖拽事件，也不会报错。
  */
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 
 export interface WorkspaceDropHandlers {
-  /** 有东西拖到窗口上方（用来点亮落点提示） */
+  /** 有东西拖到工作区面板内（用来点亮落点提示） */
   readonly onEnter: () => void;
   /** 拖走了 / 松手了 */
   readonly onLeave: () => void;
@@ -18,14 +18,14 @@ export interface WorkspaceDropHandlers {
   readonly onDrop: (paths: readonly string[]) => void;
 }
 
-type DragPayload = { type: string; paths?: readonly string[] };
+type DragPayload = { type: string; paths?: readonly string[]; position?: { x: number; y: number } };
 type WebviewModule = {
   getCurrentWebview: () => {
     onDragDropEvent: (handler: (event: { payload: DragPayload }) => void) => Promise<() => void>;
   };
 };
 
-export function useWorkspaceDrop(handlers: WorkspaceDropHandlers): void {
+export function useWorkspaceDrop(target: RefObject<HTMLElement | null>, handlers: WorkspaceDropHandlers): void {
   // 回调放 ref：重新订阅会漏掉拖动过程中的事件，所以只在挂载/卸载时订阅一次
   const latest = useRef(handlers);
   useEffect(() => {
@@ -39,13 +39,26 @@ export function useWorkspaceDrop(handlers: WorkspaceDropHandlers): void {
       try {
         const module = (await import('@tauri-apps/api/webview')) as unknown as WebviewModule;
         const unlisten = await module.getCurrentWebview().onDragDropEvent((event) => {
-          const { type } = event.payload;
-          if (type === 'enter' || type === 'over') {
-            latest.current.onEnter();
-          } else if (type === 'leave') {
+          const { type, position } = event.payload;
+          if (type === 'leave') {
             latest.current.onLeave();
-          } else if (type === 'drop') {
+            return;
+          }
+          if (type !== 'enter' && type !== 'over' && type !== 'drop') return;
+          // Tauri sends window-wide events in physical pixels, not DOM drop targets.
+          // A file dropped onto an Android screen must not also become a workspace.
+          const scale = window.devicePixelRatio || 1;
+          const node = position && Number.isFinite(position.x) && Number.isFinite(position.y)
+            ? document.elementFromPoint(position.x / scale, position.y / scale)
+            : null;
+          if (!node || !target.current?.contains(node)) {
+            latest.current.onLeave();
+            return;
+          }
+          if (type === 'drop') {
             latest.current.onDrop(event.payload.paths ?? []);
+          } else {
+            latest.current.onEnter();
           }
         });
         if (alive) {
@@ -61,5 +74,5 @@ export function useWorkspaceDrop(handlers: WorkspaceDropHandlers): void {
       alive = false;
       stop?.();
     };
-  }, []);
+  }, [target]);
 }

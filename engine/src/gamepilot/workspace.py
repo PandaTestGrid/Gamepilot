@@ -133,11 +133,11 @@ def normalize_dir(directory: str) -> str:
 def delete_workflow(root: str) -> str:
     """**真删除**一个工作流目录，返回被删掉的路径（不可恢复）。
 
-    层级护栏：必须真的含 `graph.json`，传工作区根本身（或别的目录）过来会报
-    「工作流目录不存在」—— 免得手滑把整个工作区删掉。
+    层级护栏：必须真的是工作流（有清单；老布局认 graph.json），传工作区根本身（或别的
+    目录）过来会报「工作流目录不存在」—— 免得手滑把整个工作区删掉。
     """
     source = _abs(root)
-    if not os.path.isfile(os.path.join(source, library.GRAPH_FILE)):
+    if not library.has_workflow(source):
         raise ValueError(f"工作流目录不存在: {source}")
     return library.remove_dir(source, "工作流目录")
 

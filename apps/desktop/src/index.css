@@ -6,11 +6,13 @@
  * 设计语言：扁平化（DESIGN.md §4.0 / §4.5）
  * 层次只由「三级背景 + 1px 描边」表达：禁止阴影、渐变、卡片堆叠。
  *
- * 命名注意：品牌蓝叫 --brand，不叫 --accent —— 后者是 shadcn/ui 的悬停背景 token，
- * 复用会让下拉菜单的 hover 变成蓝色。
+ * 命名注意：品牌青叫 --brand，不叫 --accent —— 后者是 shadcn/ui 的悬停背景 token，
+ * 复用会让下拉菜单的 hover 变成高亮色。
  */
 :root,
 .dark {
+  /* 原生控件（下拉选项/滚动条）跟随深色：否则 WebView2 的下拉列表白底浅字、几乎看不清 */
+  color-scheme: dark;
   /* 背景层次 */
   --bg-canvas: #0f1115;
   --bg-panel: #161920;
@@ -24,7 +26,7 @@
   --fg-faint: #6b7280;
 
   /* 唯一强调色 */
-  --brand: #4da3ff;
+  --brand: #17defe;
 
   /* 状态语义色（全项目统一，见 DESIGN.md §4.5） */
   --state-confirmed: #4ade80;
@@ -126,6 +128,11 @@
   --animate-touch-fade: touch-fade 520ms linear forwards;
   /* OCR 扫描光束动画：激光扫描线从上到下循环扫过选区或整屏 */
   --animate-ocr-scan: ocr-scan 1.4s ease-in-out infinite;
+  /*
+   * 右下角 toast 入场：180ms 足够看出「弹出的方向」，又不至于让提示慢半拍才可读；
+   * both 让首帧就停在透明度 0，避免挂载瞬间先闪一下真实位置。
+   */
+  --animate-toast-in: toast-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 /*
@@ -134,7 +141,7 @@
  */
 @utility cursor-pick {
   cursor:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' fill='none'%3E%3Ccircle cx='12' cy='12' r='2.2' fill='%234da3ff'/%3E%3Cpath d='M12 2v7M12 15v7M2 12h7M15 12h7' stroke='%234da3ff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E")
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' fill='none'%3E%3Ccircle cx='12' cy='12' r='2.2' fill='%2317defe'/%3E%3Cpath d='M12 2v7M12 15v7M2 12h7M15 12h7' stroke='%2317defe' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E")
       12 12,
     cell;
 }
@@ -186,6 +193,18 @@
   }
 }
 
+/* 右下角 toast 入场：轻微上移 + 微缩放开，方向暗示「从底部弹出」，不做位移过大或阴影动画 */
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 /* 工作流：当前步 — 实体灰白边 + 沿四边扫过的内描光（无 transform，整框不动） */
 @layer components {
   .flow-step-running {
@@ -233,6 +252,11 @@
   .flow-step-running {
     animation: none;
   }
+
+  /* 前庭敏感用户：toast 直接出现在最终位置，只保留内容变化 */
+  .animate-toast-in {
+    animation: none;
+  }
 }
 
 @layer base {
@@ -252,6 +276,29 @@
     font-size: var(--text-body);
     /* 数字等宽：分数 / fps / tick 刷新时不跳动 */
     font-variant-numeric: tabular-nums;
+  }
+
+  /*
+   * 桌面壳默认不选中文字：拖面板、滑列表、按住画面时不该变成框选。
+   * 需要编辑或复制的文字单独放开：输入控件、代码/日志块、报警文案，
+   * 以及组件里显式加的 `select-text`。
+   */
+  html,
+  body {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  input,
+  textarea,
+  select,
+  [contenteditable='true'],
+  [contenteditable='plaintext-only'],
+  pre,
+  code,
+  [role='alert'] {
+    -webkit-user-select: text;
+    user-select: text;
   }
 
   /* 扁平化：默认无过渡，只允许 120ms 的底色/透明度反馈 */

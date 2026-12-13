@@ -2,7 +2,7 @@
  * 素材区搜索：子串、拆词、拼音、乱序字、模糊相近。
  * 空查询 = 原样返回（保持全部/命中的顺序）。
  */
-import { textPinyin } from '@/lib/pinyin-lite';
+import { textPinyin } from '@/lib/data/pinyin-lite';
 
 /** 中英常见界面用词：搜「开始」也能对上 start_btn。 */
 const ALIAS_GROUPS: readonly (readonly string[])[] = [

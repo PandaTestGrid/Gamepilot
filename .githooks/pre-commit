@@ -1,0 +1,47 @@
+#!/bin/sh
+# GamePilot pre-commit（本地快检；全量测试交给 CI / `pnpm check`）
+#
+# 只跑「快、且坏了就一定要拦」的静态检查，避免每次提交都等完整 vitest/pytest：
+#   - 前端：eslint + tsc
+#   - 引擎：ruff check + ruff format --check + mypy
+# 全量检查（含 vitest/pytest/build）仍然是 `pnpm check` + CI。
+#
+# 启用（每个 clone 一次）：git config core.hooksPath .githooks
+set -e
+
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+
+# 纯文档/其它提交不跑（省时间）。用 POSIX case 匹配，不依赖 grep（Git for Windows 的
+# sh 里不保证 grep 在 PATH；踩过一次「误跳过」）。
+staged=$(git diff --cached --name-only)
+case "$staged" in
+  *apps/*|*engine/*|*package.json*|*pnpm-lock.yaml*|*tsconfig.json*|*eslint*)
+    ;;
+  *)
+    echo "[pre-commit] 本次只改了文档/其它文件，跳过静态检查。"
+    exit 0
+    ;;
+esac
+
+# Git for Windows 的 sh 里 pnpm 可能只有 .cmd 形式；两个都试一下。
+PNPM=pnpm
+command -v pnpm >/dev/null 2>&1 || PNPM=pnpm.cmd
+
+echo "[pre-commit] 前端 eslint + tsc …"
+"$PNPM" -C apps/desktop lint
+"$PNPM" -C apps/desktop exec tsc --noEmit
+
+if command -v uv >/dev/null 2>&1; then
+  echo "[pre-commit] 引擎 ruff + mypy …"
+  (
+    cd engine
+    uv run ruff check .
+    uv run ruff format --check .
+    uv run mypy
+  )
+else
+  echo "[pre-commit] 未找到 uv，跳过引擎静态检查（CI 会跑）。" >&2
+fi
+
+echo "[pre-commit] OK"

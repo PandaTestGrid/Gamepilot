@@ -131,7 +131,9 @@ def test_execute_swipe_passes_path_when_enabled() -> None:
     x1, y1, x2, y2, duration, path = controller.calls[0]
     assert (x1, y1, x2, y2) == (0.1, 0.2, 0.9, 0.8)
     assert duration == 0.2
-    assert path is not None and len(path) >= 8
+    # calls 元素类型是宽松的 tuple[object, ...]（RecordingTouch 还复用同一列表），按需收窄
+    assert isinstance(path, list)
+    assert len(path) >= 8
     assert path[0] == (0.1, 0.2)
     assert path[-1] == (0.9, 0.8)
 

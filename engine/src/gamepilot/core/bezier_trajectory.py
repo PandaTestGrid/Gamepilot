@@ -6,19 +6,36 @@
 
 from __future__ import annotations
 
-import logging
 import math
 import random
-import threading
-import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from .action_exec import (
+    ActionCancelledError as ActionCancelledError,
+)
+from .action_exec import (
+    ActionDeferredError as ActionDeferredError,
+)
+from .action_exec import (
+    execute_drag as execute_drag,
+)
+from .action_exec import (
+    execute_swipe as execute_swipe,
+)
+from .action_exec import (
+    execute_tap as execute_tap,
+)
+from .action_exec import (
+    play_swipe_path as play_swipe_path,
+)
+from .action_exec import (
+    play_tap as play_tap,
+)
+
 Point = tuple[float, float]
 TouchFn = Callable[[str, float, float], None]
-
-logger = logging.getLogger(__name__)
 
 EASING_LINEAR = "linear"
 EASING_IN = "ease_in"
@@ -425,238 +442,3 @@ def _resample_uniform(points: Sequence[Point], count: int) -> list[Point]:
         target += step
     out.append(points[-1])
     return out
-
-
-class ActionDeferredError(RuntimeError):
-    """输入通道暂被手动手势占用：下一帧重新感知后再尝试，不算失败。"""
-
-
-class ActionCancelledError(RuntimeError):
-    """协作取消：不是设备失败，调用方不应重试或继续发送输入。"""
-
-
-def _check_cancelled(cancel_event: threading.Event | None) -> None:
-    if cancel_event is not None and cancel_event.is_set():
-        raise ActionCancelledError("设备动作已取消")
-
-
-def _wait(seconds: float, cancel_event: threading.Event | None) -> None:
-    if cancel_event is None:
-        time.sleep(seconds)
-    elif cancel_event.wait(seconds):
-        raise ActionCancelledError("设备动作已取消")
-
-
-def play_swipe_path(
-    touch: TouchFn,
-    points: Sequence[Point],
-    duration: float,
-    hold: float = 0.0,
-    *,
-    cancel_event: threading.Event | None = None,
-) -> None:
-    """逐点注入 `down → move… → up`。
-
-    时序**按弧长分配**而不是每段均分：曲线采样点常在拐弯处变密，均分会让拐弯处莫名变慢。
-    `hold` 是抬手前的按住时长（摇杆"推住"就靠它）。
-    """
-    _check_cancelled(cancel_event)
-    if not points:
-        return
-    points = list(points)
-    duration = max(0.05, duration)
-    if len(points) == 1:
-        play_tap(touch, points[0], duration + max(0.0, hold), cancel_event=cancel_event)
-        return
-    # 每段至少 2ms，点数超过这个预算就先按弧长降采样（形状不变，采样变稀）
-    budget = max(2, int(duration / 0.002) + 1)
-    if len(points) > budget:
-        points = _resample_uniform(points, budget)
-    segments = [
-        math.hypot(points[index][0] - points[index - 1][0], points[index][1] - points[index - 1][1])
-        for index in range(1, len(points))
-    ]
-    total = sum(segments)
-    per_unit = duration / total if total > 1e-9 else 0.0
-    _check_cancelled(cancel_event)
-    last = points[0]
-    try:
-        touch("down", last[0], last[1])
-        for index, point in enumerate(points[1:], start=1):
-            _check_cancelled(cancel_event)
-            last = point
-            touch("move", point[0], point[1])
-            _wait(segments[index - 1] * per_unit if total > 1e-9 else duration / (len(points) - 1), cancel_event)
-        if hold > 0:
-            _wait(hold, cancel_event)
-        _check_cancelled(cancel_event)
-    finally:
-        touch("up", last[0], last[1])
-
-
-def execute_drag(
-    controller: object,
-    points: Sequence[Point],
-    duration: float,
-    hold_ms: int = 0,
-    *,
-    cancel_event: threading.Event | None = None,
-) -> None:
-    """按显式轨迹连续拖动（连续滑动 / 摇杆）。
-
-    优先走实时触控通道（`controller.touch`：scrcpy/HID/CGEvent），这样"按住"是真的按住；
-    只有合成通道的设备退回一次 `swipe(path=…)`，按住时间会被并进滑动时长（并告警）。
-    """
-    _check_cancelled(cancel_event)
-    normalized = normalize_path(list(points)) or list(points)
-    if len(normalized) < 2:
-        raise ValueError("连续滑动至少需要两个轨迹点")
-    duration = max(0.05, duration)
-    hold = max(0, hold_ms) / 1000.0
-    touch = getattr(controller, "touch", None)
-    if callable(touch):
-        play_swipe_path(touch, normalized, duration, hold, cancel_event=cancel_event)
-        return
-    swipe = getattr(controller, "swipe", None)
-    if not callable(swipe):
-        raise RuntimeError("这个设备不支持滑动")
-    if hold > 0:
-        logger.warning("设备没有实时触控通道，hold_ms 被并入滑动时长（不是真按住）")
-    start, end = normalized[0], normalized[-1]
-    kwargs: dict[str, Any] = {"duration": duration + hold, "path": list(normalized)}
-    _check_cancelled(cancel_event)
-    try:
-        swipe(start[0], start[1], end[0], end[1], **kwargs)
-    except TypeError:
-        _check_cancelled(cancel_event)
-        swipe(start[0], start[1], end[0], end[1], duration=duration + hold)
-    _check_cancelled(cancel_event)
-
-
-def apply_controller_swipe(
-    controller: object,
-    start: Point,
-    end: Point,
-    duration: float,
-    path: Sequence[Point] | None,
-    *,
-    cancel_event: threading.Event | None = None,
-) -> None:
-    _check_cancelled(cancel_event)
-    swipe = getattr(controller, "swipe", None)
-    if not callable(swipe):
-        raise RuntimeError("这个设备不支持滑动")
-    duration = max(0.05, duration)
-    kwargs: dict[str, Any] = {"duration": duration}
-    if path:
-        kwargs["path"] = list(path)
-    try:
-        swipe(start[0], start[1], end[0], end[1], **kwargs)
-    except TypeError:
-        _check_cancelled(cancel_event)
-        swipe(start[0], start[1], end[0], end[1], duration=duration)
-    _check_cancelled(cancel_event)
-
-
-def execute_swipe(
-    controller: object,
-    start: Point,
-    end: Point,
-    duration: float,
-    spec: dict[str, Any] | None = None,
-    defaults: dict[str, Any] | None = None,
-    *,
-    path: object | None = None,
-    hold_ms: int = 0,
-    cancel_event: threading.Event | None = None,
-) -> None:
-    """一次滑动；可选取消信号优先使用实时 touch，合成调用只能在返回后检查取消。"""
-    _check_cancelled(cancel_event)
-    explicit = normalize_path(path)
-    if explicit is not None:
-        execute_drag(controller, explicit, duration, hold_ms, cancel_event=cancel_event)
-        return
-    cfg = resolve_swipe_bezier(spec, defaults)
-    track = generate_swipe_track(start, end, duration=duration, config=cfg) if cfg.enabled else None
-    if hold_ms > 0 or (cancel_event is not None and callable(getattr(controller, "touch", None))):
-        # 可取消路径不能困在同步 controller.swipe 内；无取消信号仍沿用原分发方式。
-        points = track or ([start, end] if cancel_event is None else resolve_swipe_points(start, end, duration, None))
-        execute_drag(controller, points, duration, hold_ms, cancel_event=cancel_event)
-        return
-    apply_controller_swipe(controller, start, end, duration, track, cancel_event=cancel_event)
-
-
-def play_tap(
-    touch: TouchFn,
-    point: Point,
-    duration: float,
-    path: Sequence[Point] | None = None,
-    *,
-    cancel_event: threading.Event | None = None,
-) -> None:
-    """scrcpy / HID 点击：down →（可选微移）→ up，不用 adb/WDA。"""
-    _check_cancelled(cancel_event)
-    if path and len(path) >= 2:
-        play_swipe_path(touch, path, duration, cancel_event=cancel_event)
-        return
-    try:
-        touch("down", point[0], point[1])
-        _wait(max(0.01, duration), cancel_event)
-        _check_cancelled(cancel_event)
-    finally:
-        touch("up", point[0], point[1])
-
-
-def apply_controller_click(
-    controller: object,
-    point: Point,
-    duration: float,
-    path: Sequence[Point] | None,
-    *,
-    cancel_event: threading.Event | None = None,
-) -> None:
-    _check_cancelled(cancel_event)
-    touch = getattr(controller, "touch", None)
-    if cancel_event is not None and callable(touch):
-        play_tap(touch, point, duration, path, cancel_event=cancel_event)
-        return
-    click = getattr(controller, "click", None)
-    if not callable(click):
-        raise RuntimeError("这个设备不支持点击")
-    duration = max(0.01, duration)
-    kwargs: dict[str, Any] = {"duration": duration}
-    if path:
-        kwargs["path"] = list(path)
-    try:
-        click(point[0], point[1], **kwargs)
-    except TypeError:
-        _check_cancelled(cancel_event)
-        click(point[0], point[1])
-    _check_cancelled(cancel_event)
-
-
-def execute_tap(
-    controller: object,
-    point: Point,
-    spec: dict[str, Any] | None = None,
-    defaults: dict[str, Any] | None = None,
-    *,
-    duration_ms: int | None = None,
-    count: int = 1,
-    cancel_event: threading.Event | None = None,
-) -> None:
-    _check_cancelled(cancel_event)
-    cfg = resolve_click_human(spec, defaults)
-    landed = apply_point_jitter(point, cfg.jitter_px)
-    hold_ms = duration_ms if duration_ms is not None else cfg.duration_ms
-    hold_ms = max(10, hold_ms)
-    if cfg.delay_jitter_ms > 0:
-        hold_ms = max(10, round(hold_ms + random.uniform(-cfg.delay_jitter_ms, cfg.delay_jitter_ms)))
-    duration = hold_ms / 1000.0
-    path = generate_tap_track(landed, duration=duration, micro_px=cfg.micro_px) if cfg.micro_px > 0 else None
-    gap = max(0.03, min(0.08, duration))
-    for index in range(max(1, count)):
-        _check_cancelled(cancel_event)
-        apply_controller_click(controller, landed, duration, path, cancel_event=cancel_event)
-        if index + 1 < count:
-            _wait(gap, cancel_event)

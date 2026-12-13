@@ -1,6 +1,6 @@
 # 工作流画布（`features/graph`）
 
-**职责**：把当前工作流的 `graph.json` → **`flow.steps`** 渲染成步骤链（Automa 式：触发 + 模块 + 连线改顺序）。识别器仍在 `graph.recognizers`。
+**职责**：把流程工作流的内容文件 `graph.json` → **`flow.steps`** 渲染成步骤链（Automa 式：触发 + 模块 + 连线改顺序）。识别器在清单 `workflow.json` 的 `recognizers`。
 
 运行真源：`FlowEngine`（`flow.steps` 非空时优先于状态机）。`nodes/edges` 仅兼容旧数据；**中间栏不再编辑状态图**，引擎对 `flow.steps` 非空的工作流会 **拒绝 `graph.node.*` / `graph.edge.*`**（见 `docs/rpc.md`）。
 
@@ -8,7 +8,7 @@
 
 | 路径 | 说明 |
 |------|------|
-| `GraphPane.tsx` | 壳：标签、左栏模块、画布、下方详情坞 |
+| `GraphPane.tsx` | 壳：标签条（只装打开的文件）+ 按工作流类型渲染主编辑器（策略 / Jev / 画布） |
 | `flow/FlowCanvas.tsx` | 官方 `@xyflow/react` + `graph.css` |
 | `flow/FlowStepNode.tsx` | 模块卡片（`state-node` 样式与旧节点一致） |
 | `flow/FlowStepEditor.tsx` | 选中模块参数 |

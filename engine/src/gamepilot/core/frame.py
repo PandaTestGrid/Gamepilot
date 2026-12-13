@@ -68,6 +68,11 @@ class Detection:
     # 同一标签在画面里的全部不同命中（含 `rect` 本身，按阅读顺序）。
     # 只有一个命中时为空 —— 老消费方只看 `rect` 的行为完全不变。
     candidates: list[Rect] = field(default_factory=list)
+    #: 命中的模型类别名（只用于显示；`label` 仍是识别器名/决策键）。模板/颜色/OCR 为空。
+    det_class: str = ""
+    #: 与 `candidates` 对齐的类别名/分数（AI 识别多目标时逐框显示用；模板等不填）。
+    candidate_classes: list[str] = field(default_factory=list)
+    candidate_scores: list[float] = field(default_factory=list)
 
     def all_rects(self) -> list[Rect]:
         """这一帧所有可选目标：多命中时是候选列表，否则就是主框。"""
@@ -82,9 +87,15 @@ class Detection:
             "state": self.state,
             "ambiguous": bool(self.ambiguous),
         }
+        if self.det_class:
+            out["class"] = self.det_class
         # 只有一个命中时不发这个字段：老界面/老脚本不用改，也能少一点 payload。
         if len(self.candidates) > 1:
             out["candidates"] = [item.to_list() for item in self.candidates]
+            if len(self.candidate_classes) == len(self.candidates):
+                out["candidateClasses"] = list(self.candidate_classes)
+            if len(self.candidate_scores) == len(self.candidates):
+                out["candidateScores"] = [round(float(item), 4) for item in self.candidate_scores]
         return out
 
 
@@ -125,10 +136,17 @@ def best_per_label(detections: list[Detection]) -> dict[str, Detection]:
         # 歧义标记可能挂在另一个尺度/位置的命中上：按 label 汇总，别让最高分那条把它丢掉
         if any(item.ambiguous for item in items):
             primary.ambiguous = True
-        distinct: list[Rect] = []
+        distinct: list[Detection] = []
         for item in sorted(items, key=lambda item: item.score, reverse=True):
-            if all(not _same_target(item.rect, kept) for kept in distinct):
-                distinct.append(item.rect)
-        primary.candidates = reading_order(distinct) if len(distinct) > 1 else []
+            if all(not _same_target(item.rect, kept.rect) for kept in distinct):
+                distinct.append(item)
+        if len(distinct) > 1:
+            # 多目标：按阅读顺序重排框，并让逐框显示的类别/分数跟着一起重排。
+            by_identity = {id(item.rect): item for item in distinct}
+            ordered = [by_identity[id(rect)] for rect in reading_order([item.rect for item in distinct])]
+            primary.candidates = [item.rect for item in ordered]
+            if any(item.det_class for item in ordered):
+                primary.candidate_classes = [item.det_class or item.label for item in ordered]
+                primary.candidate_scores = [item.score for item in ordered]
         best[label] = primary
     return best

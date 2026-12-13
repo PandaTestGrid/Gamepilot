@@ -24,6 +24,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import os
 import shutil
@@ -70,9 +71,14 @@ def _bootstrap() -> None:
 
 _bootstrap()
 
-from gamepilot.core.yolo_worker import main  # noqa: E402
+from gamepilot.core.yolo.yolo_worker import main  # noqa: E402
 
 if __name__ == "__main__":
+    # 同一个组件 exe 两种模式：默认推理 worker；`--train` 走工具内训练（PIVOT v1）
+    if "--train" in sys.argv[1:]:
+        from gamepilot.core.yolo.yolo_trainer import main as train_main  # noqa: E402
+
+        raise SystemExit(train_main([arg for arg in sys.argv[1:] if arg != "--train"]))
     raise SystemExit(main())
 '''
 
@@ -141,6 +147,10 @@ def _build_pyinstaller(work: Path, entry: Path) -> Path:
         "torchvision",
         "--collect-data",
         "torch",
+        # CLIP tokenizer opens this package's bpe vocabulary at runtime.
+        # Python imports alone do not include the compressed vocabulary.
+        "--collect-all",
+        "clip",
         "--hidden-import",
         "torchvision",
         "--hidden-import",
@@ -154,6 +164,26 @@ def _build_pyinstaller(work: Path, entry: Path) -> Path:
     print("[build] " + " ".join(cmd))
     subprocess.run(cmd, check=True, cwd=work)
     return dist / COMPONENT_NAME
+
+
+def _validate_clip_resource(app_dir: Path) -> None:
+    """Do not publish a component whose CLIP tokenizer will fail on first use."""
+    candidates = (
+        app_dir / "_internal" / "clip" / "bpe_simple_vocab_16e6.txt.gz",
+        app_dir / "clip" / "bpe_simple_vocab_16e6.txt.gz",
+    )
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            with gzip.open(path, "rb") as stream:
+                lines = stream.read().splitlines()
+            if len(lines) < 200_000 or b"#version: 0.2" not in lines[0]:
+                raise ValueError("invalid CLIP BPE vocabulary")
+        except (OSError, EOFError, ValueError) as exc:
+            raise SystemExit(f"CLIP 词表损坏，拒绝打包: {path}: {exc}") from exc
+        return
+    raise SystemExit("组件缺少 clip/bpe_simple_vocab_16e6.txt.gz，拒绝打包；请重新运行 PyInstaller（不要复用旧产物）")
 
 
 def _default_model_name(model_dir: Path) -> str:
@@ -178,6 +208,7 @@ def _write_manifest(app_dir: Path, version: str, variant: str, model_dir: Path) 
         "torch": _torch_version(),
         "python": sys.version.split()[0],
         "createdAt": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "capabilities": ["infer", "train"],
         "models": sorted(item.name for item in model_dir.glob("*")),
         "defaultModel": _default_model_name(model_dir),
     }
@@ -217,6 +248,7 @@ def main() -> int:
         entry.write_text(ENTRY_TEMPLATE, encoding="utf-8")
         app_dir = _build_pyinstaller(work, entry)
 
+    _validate_clip_resource(app_dir)
     _copy_models(model_dir, app_dir)
     manifest = _write_manifest(app_dir, args.version, args.variant, model_dir)
 

@@ -15,17 +15,13 @@
 import { FilePlus2, FileUp, FolderOpen } from 'lucide-react';
 import { type ReactNode, useCallback, useState } from 'react';
 
-import { WorkflowNameForm } from '@/features/library/WorkflowNameForm';
-import { pickDirectoryResult } from '@/features/library/native-dialog';
-import {
-  parseWorkflowJson,
-  pickWorkflowJsonFileNamed,
-  suggestedWorkflowName,
-} from '@/features/library/workflow-io';
-import { baseName, parentDir, relativeTime } from '@/features/library/workspace-tree';
-import { taskName } from '@/features/graph/task-name';
+import { WorkflowNameForm } from '@/layout/run/WorkflowNameForm';
+import { pickDirectoryResult } from '@/lib/window/native-dialog';
+import { parseWorkflowJson, pickWorkflowJsonFileNamed, suggestedWorkflowName } from '@/lib/workflow/workflow-io';
+import { baseName, parentDir, relativeTime } from '@/lib/workflow/workspace-tree';
+import { taskName } from '@/lib/workflow/task-name';
 import type { GraphPayload, WorkspaceSummary } from '@/lib/rpc';
-import { AppMark } from '@/layout/AppMark';
+import { AppMark } from '@/layout/shell/AppMark';
 import { cn } from '@/lib/utils';
 import { useLibraryStore } from '@/stores/library.store';
 import { useUiStore } from '@/stores/ui.store';
@@ -180,7 +176,7 @@ export function GraphStartPage({ onOpen }: { onOpen: (root: string) => void }): 
         </div>
 
         <p className="mt-5 text-[13px] text-dim">
-          选一个工作区开始，或者把已有的 <span className="font-mono text-faint">graph.json</span> 导进来。
+          选一个工作区开始，或者把已有的 <span className="font-mono text-faint">工作流 JSON</span> 导进来。
         </p>
 
         <div className="mt-4 grid gap-2 sm:grid-cols-3">
@@ -218,14 +214,14 @@ export function GraphStartPage({ onOpen }: { onOpen: (root: string) => void }): 
             className={CARD}
             onClick={() => void beginImport()}
             disabled={busy || !workspaceRoot}
-            title={workspaceRoot ? '选一个 graph.json 导入为新工作流' : '先把一个文件夹添加为工作区'}
+            title={workspaceRoot ? '选一个工作流 JSON 导入为新工作流' : '先把一个文件夹添加为工作区'}
           >
             <span className={CARD_ICON}>
               <FileUp className="size-4" strokeWidth={1.75} />
             </span>
             <span className="min-w-0">
               <span className="block truncate">导入工作流</span>
-              <span className="block truncate text-badge text-faint">从 graph.json</span>
+              <span className="block truncate text-badge text-faint">从工作流 JSON</span>
             </span>
           </button>
         </div>
@@ -257,9 +253,10 @@ export function GraphStartPage({ onOpen }: { onOpen: (root: string) => void }): 
               title={`在「${baseName(workspaceRoot) || '当前工作区'}」里新建工作流`}
               submitLabel="新建"
               showDescription
-              onSubmit={(name, description) => {
+              showType
+              onSubmit={(name, description, type) => {
                 setForm('closed');
-                void createWorkflow(name, description).then((ok) => {
+                void createWorkflow(name, description, type).then((ok) => {
                   // 建好就进图（开始页只负责"从哪儿开始"，不是编辑器）
                   if (ok) {
                     useUiStore.getState().hideStartPage();
@@ -274,8 +271,9 @@ export function GraphStartPage({ onOpen }: { onOpen: (root: string) => void }): 
         {form === 'import' && importGraph && (
           <div className="mt-3 overflow-hidden rounded-sm border border-line">
             <div className="bg-raised px-2 py-1.5 text-badge leading-5 text-faint">
-              只导入 graph.json。识别器模板图在 <span className="font-mono">templates/</span> 里，
-              不在这个文件里；导入后带模板的识别器会识别不到，需要重新框选录制。
+              导入的是合并后的工作流 JSON：图与识别器定义会还原；模板图（
+              <span className="font-mono">templates/</span>）与行为树 / Jev
+              内容不在这个文件里，模板仍需重新框选录制。
             </div>
             <WorkflowNameForm
               title={`导入为「${baseName(workspaceRoot) || '当前工作区'}」里的新工作流`}

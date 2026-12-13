@@ -5,7 +5,7 @@ GamePilot 的引擎进程：负责**感知 + 决策 + 执行 + 事件**，不含
 
 ## 环境
 
-- Python **3.11+**（不要用 DSH bundled Python 或系统 Python 3.9，见 `docs/DESIGN.md` §10）
+- Python **3.13+**（iOS 无线隧道用标准库的 TLS-PSK，3.13 起才支持；不要用 DSH bundled Python 3.11 或系统 Python 3.9，见 `docs/DESIGN.md` §10）
 - 依赖管理：**uv**
 
 ```bash
@@ -21,6 +21,17 @@ uv sync                           # 都不要时（窗口设备自动回退 Prin
 
 离线 OCR 的 PP-OCRv4 ONNX 已内置在 `src/gamepilot/assets/ppocr_v4/`（约 16MB，随包分发、无需联网下载）。
 若该目录缺失，安装 `uv sync --extra ocr` 后引擎会回退使用 `rapidocr-onnxruntime` wheel 内的同名模型。
+
+### 投屏 server（`vendor/`，不入库）
+
+`engine/vendor/scrcpy-server` 是 v5.0.1 的官方 server，开发态首次连设备前先补齐（打包脚本也会自动下载）：
+
+```bash
+uv run python packaging/fetch_release_assets.py
+```
+
+引擎只接受与 `devices/scrcpy.py::SCRCPY_VERSION` 一致的 server，不会拿系统里另装的旧版 scrcpy 顶替；
+版本不符时会直接报「scrcpy-server 版本不匹配」，而不是连上后报 socket 断开。
 
 ## AI 识别（YOLO）的模型从哪来
 
@@ -49,6 +60,17 @@ AI 识别器是**可选组件**：引擎主进程不 import torch，组件装好
 - **组件/发布态**：`--model-dir` 指向放了目标权重的目录重新构建组件；目录里可以放多个
   `.pt`，manifest 的 `defaultModel` 决定默认用哪个（构建时 `GAMEPILOT_YOLO_MODEL` 可覆盖），
   装新组件即完成切换。
+
+## 感知模型（OCR / 深度）从哪来
+
+- **OCR（PP-OCRv4 Mobile，约 16MB）**：内置在 `src/gamepilot/assets/ppocr_v4/`。缺失时
+  `uv run python packaging/fetch_release_assets.py` 会从 `uv sync --extra ocr` 装的
+  `rapidocr_onnxruntime` wheel 里复制；也可用 `GAMEPILOT_OCR_MODEL_DIR` 指向别处。
+- **深度（Depth Anything V2 Small INT8，约 27MB）**：按 `GAMEPILOT_DEPTH_MODEL_DIR` >
+  `<config_dir>/components/depth/` > 仓库 `src/gamepilot/assets/depth/` 的顺序找；都没有时
+  `depth.status` 报空列表。开发态补齐仓库副本的下载命令与 SHA256 见
+  [`src/gamepilot/assets/depth/README.md`](src/gamepilot/assets/depth/README.md)。
+  深度推理还需要 onnxruntime（`uv sync --extra ocr` 自带），否则报「深度估计需要 onnxruntime」。
 
 ## 常用命令
 

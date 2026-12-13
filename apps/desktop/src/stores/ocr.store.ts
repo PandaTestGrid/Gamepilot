@@ -17,6 +17,14 @@ import {
   type OcrRecognizeResult,
   type OcrStatusPayload,
 } from '@/lib/rpc';
+import { connectedDevices, useDeviceStore } from '@/stores/device.store';
+import { reportSessionError, sessionHandleOrNull } from '@/stores/session/access';
+
+/** 会话已加载就走它的"未连接自动重连重试"；没加载（独立单测）就直接调。 */
+async function withDeviceSessionOrDirect<T>(deviceId: string, call: () => Promise<T>): Promise<T> {
+  const session = sessionHandleOrNull();
+  return session ? session.withDeviceSession(deviceId, call) : call();
+}
 
 async function withEngineReloadRetry<T>(fn: () => Promise<T>): Promise<T> {
   try {
@@ -24,17 +32,16 @@ async function withEngineReloadRetry<T>(fn: () => Promise<T>): Promise<T> {
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     if (msg.includes('未知方法') || msg.includes('Method not found')) {
-      const [{ connectedDevices, useDeviceStore }, { useSessionStore }] = await Promise.all([
-        import('@/stores/device.store'),
-        import('@/stores/session.store'),
-      ]);
+      const session = sessionHandleOrNull();
       const liveDevices = connectedDevices(useDeviceStore.getState().devices);
-      useSessionStore.getState().resetForEngineRestart();
+      session?.getState().resetForEngineRestart();
       await engineStop().catch(() => undefined);
       await engineStart().catch(() => undefined);
-      await Promise.all(
-        liveDevices.map((device) => useSessionStore.getState().connect(device.id, device.uri)),
-      );
+      if (session) {
+        await Promise.all(
+          liveDevices.map((device) => session.getState().connect(device.id, device.uri)),
+        );
+      }
       return await fn();
     }
     throw error;
@@ -272,9 +279,8 @@ export const useOcrStore = create<OcrState>()((set, get) => ({
           return '';
         }
       }
-      const { withDeviceSession } = await import('@/stores/session.store');
       const resultWait = armOcrResultWait(deviceId, runGen);
-      const accepted = await withDeviceSession(deviceId, () => ocrRecognize(deviceId, rect));
+      const accepted = await withDeviceSessionOrDirect(deviceId, () => ocrRecognize(deviceId, rect));
       if (!accepted.accepted) {
         return '';
       }
@@ -324,14 +330,12 @@ export const useOcrStore = create<OcrState>()((set, get) => ({
         const ok = await get().loadModel();
         if (!ok) {
           const message = get().lastError || get().status.error || 'OCR 模型尚未就绪';
-          const { useSessionStore } = await import('@/stores/session.store');
-          useSessionStore.setState({ error: message });
+                    reportSessionError(message);
           return [];
         }
       }
-      const { withDeviceSession, useSessionStore } = await import('@/stores/session.store');
       const resultWait = armOcrResultWait(deviceId, runGen);
-      const accepted = await withDeviceSession(deviceId, () => ocrRecognize(deviceId));
+      const accepted = await withDeviceSessionOrDirect(deviceId, () => ocrRecognize(deviceId));
       if (!accepted.accepted) {
         return [];
       }
@@ -341,7 +345,7 @@ export const useOcrStore = create<OcrState>()((set, get) => ({
       }
       if (res.error) {
         set({ lastError: res.error });
-        useSessionStore.setState({ error: res.error });
+        reportSessionError(res.error);
         return [];
       }
       await waitMinDuration(startedAt);
@@ -350,15 +354,14 @@ export const useOcrStore = create<OcrState>()((set, get) => ({
         pickBoxes: { ...state.pickBoxes, [deviceId]: items },
       }));
       if (items.length === 0) {
-        useSessionStore.setState({ error: '当前画面未识别到文字' });
+        reportSessionError('当前画面未识别到文字');
       }
       return items;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (runGen === ocrRunGeneration) {
         set({ lastError: message });
-        const { useSessionStore } = await import('@/stores/session.store');
-        useSessionStore.setState({ error: message });
+                reportSessionError(message);
       }
       return [];
     } finally {

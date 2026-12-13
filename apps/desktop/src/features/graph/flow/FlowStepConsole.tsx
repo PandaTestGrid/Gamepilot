@@ -11,9 +11,9 @@ import {
   type ConsoleFilter,
   type ConsoleLevel,
 } from '@/features/graph/flow/flow-console';
-import { flowStepTitle } from '@/features/graph/flow/flow-step-meta';
-import { RunBusySpinner } from '@/features/graph/flow/RunBusySpinner';
-import { useRunBusy } from '@/lib/useRunBusy';
+import { flowStepTitle } from '@/lib/flow/flow-step-meta';
+import { RunBusySpinner } from '@/layout/shell/RunBusySpinner';
+import { useRunBusy } from '@/lib/hooks/useRunBusy';
 import { cn } from '@/lib/utils';
 import { useDeviceStore } from '@/stores/device.store';
 import { useEventStore } from '@/stores/event.store';

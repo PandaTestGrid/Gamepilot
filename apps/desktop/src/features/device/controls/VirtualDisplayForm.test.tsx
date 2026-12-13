@@ -1,0 +1,41 @@
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { VirtualDisplayForm } from './VirtualDisplayForm';
+import { useDeviceStore } from '@/stores/device.store';
+const { apps, create } = vi.hoisted(() => ({ apps: vi.fn(), create: vi.fn() }));
+vi.mock('@/lib/rpc/android', () => ({ listAndroidApps: apps, createVirtualDisplay: create }));
+beforeEach(() => {
+  vi.resetAllMocks();
+  apps.mockResolvedValue({ apps: [{ packageName: 'com.android.settings', name: '设置' }] });
+  create.mockResolvedValue({ deviceId: 'android:a:virtual:1', uri: 'Android:///?serial=a&virtual=1&new_display=1920x1080/240&start_app=com.android.settings' });
+  useDeviceStore.setState({ devices: [{ id: 'a', uri: 'Android:///?serial=a', name: '手机', kind: 'android', status: 'connected', resolution: [720, 1280], fps: 30 }], activeId: 'a' });
+});
+it('selects installed app, creates a separate session and preserves main screen', async () => {
+  const done = vi.fn();
+  render(<VirtualDisplayForm deviceId="a" onCreated={done} />);
+  await act(async () => { await Promise.resolve(); });
+  expect(apps).toHaveBeenCalledWith('a');
+  expect(screen.getByLabelText('副屏分辨率')).toHaveValue('720x1280');
+  expect(screen.getByRole('button', { name: '创建并启动' })).toBeDisabled();
+  expect(document.querySelector('datalist')).toBeNull();
+  fireEvent.focus(screen.getByLabelText('副屏应用包名'));
+  fireEvent.change(screen.getByLabelText('副屏应用包名'), { target: { value: '设置' } });
+  fireEvent.click(screen.getByRole('button', { name: '设置 · com.android.settings' }));
+  expect(screen.getByLabelText('副屏应用包名')).toHaveValue('com.android.settings');
+  expect(screen.queryByRole('button', { name: '设置 · com.android.settings' })).toBeNull();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '创建并启动' })); await Promise.resolve(); });
+  expect(create).toHaveBeenCalledWith({ deviceId: 'a', width: 720, height: 1280, dpi: 240, packageName: 'com.android.settings' });
+  expect(useDeviceStore.getState().devices.map((device) => device.id)).toEqual(['a', 'android:a:virtual:1']);
+  expect(useDeviceStore.getState().activeId).toBe('android:a:virtual:1');
+  expect(done).toHaveBeenCalledOnce();
+});
+it('keeps the picker open and exposes creation errors', async () => {
+  create.mockRejectedValue(new Error('unsupported Android version'));
+  const done = vi.fn();
+  render(<VirtualDisplayForm deviceId="a" onCreated={done} />);
+  fireEvent.change(screen.getByLabelText('副屏应用包名'), { target: { value: 'com.example.app' } });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '创建并启动' })); await Promise.resolve(); });
+  expect(screen.getByRole('alert')).toHaveTextContent('unsupported Android version');
+  expect(done).not.toHaveBeenCalled();
+  expect(useDeviceStore.getState().activeId).toBe('a');
+});

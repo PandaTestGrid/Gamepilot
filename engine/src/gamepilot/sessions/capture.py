@@ -8,7 +8,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any
 
-from ..core.flow_engine import FlowEngine
+from ..core.flow.flow_engine import FlowEngine
 from ..core.frame import Frame
 from ..core.state_machine import Engine
 from ..protocol import NOTIFY_DEVICE_FAILED, NOTIFY_DEVICE_RECOVERED
@@ -105,13 +105,16 @@ class CaptureService:
             with self.session._frame_ready:
                 self.session._latest_frame = frame
                 self.session._frame_ready.notify()
+            self.session.frame_subscribers.publish(frame)
             recording_id = self.session._recording_id
-            if recording_id is not None:
+            if recording_id is not None and self.session._recordings.select_frame(recording_id):
                 with self.session._record_ready:
-                    if self.session._record_pending is not None:
+                    if self.session._record_pending is not None and self.session._record_pending[1] == recording_id:
+                        # Keep the first selected frame when the disk writer is busy.
                         self.session._record_dropped += 1
-                    self.session._record_pending = (frame, recording_id)
-                    self.session._record_ready.notify()
+                    else:
+                        self.session._record_pending = (frame, recording_id)
+                        self.session._record_ready.notify()
             snapshot = self.session._view_snapshot
             detections = snapshot[3] if snapshot is not None and snapshot[0] is self.session.engine else []
             if self.session._should_push():
@@ -224,7 +227,9 @@ class CaptureService:
             return
         engine = self.session.engine
         if snapshot is None or snapshot[0] is not engine or frame.ts - snapshot[2] > 0.5:
-            detections = []
+            # 执行线程被慢动作挡住 / 预览让路期间判定会暂时为空：显示层保持上一次框，
+            # 直到超过保持窗口再清空（真正丢失目标时才消失，不会每帧闪）。
+            detections = self.session._detection_display.update(engine, [])
         detection_index = snapshot[1] if snapshot is not None and snapshot[0] is engine else None
         detection_ts = snapshot[2] if snapshot is not None and snapshot[0] is engine else None
         state = self.session._view_state

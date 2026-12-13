@@ -1,37 +1,30 @@
 /**
- * 工作流画布左侧模块栏：可拖宽、可收起（与画面栏素材区同一套 Panel 模式）。
+ * 工作流画布左侧模块栏（Palette）：可拖宽、可收起（和右栏/底部同一套 Panel 模式）。
  *
- * 模块栏按像素宽，父栏（画面|画布）变宽时保持像素不变，多出来的宽度给画布。
- * 只有拖模块栏自己右侧的竖线才会改它的宽度。
+ * 模块栏按像素宽，父栏（画面|画布）变宽时保持像素不变，多出来的宽度给画布；
+ * 只有拖模块栏右侧的竖线才改它的宽度。独立窗口里没有拖拽 Provider 时，
+ * `ModulePalette` 会退化成"双击追加"。
+ *
+ * 详情不在这一栏：选中模块时由画布右侧的 `ModuleDetailsRail` 展开。
  */
 import { ChevronLeft, ChevronRight } from 'lucide-react';
-import { type ReactNode, type RefObject, useEffect, useState } from 'react';
-import { Group, Panel, Separator, type PanelImperativeHandle } from 'react-resizable-panels';
+import { type ReactNode, useEffect, useState } from 'react';
+import { Group, Panel, Separator, usePanelRef } from 'react-resizable-panels';
 
 import { ModulePalette } from '@/features/graph/flow/ModulePalette';
-import { GRAPH_PALETTE_LAYOUT } from '@/layout/layout-specs';
-import { useLayoutGroup } from '@/layout/useLayoutGroup';
-import { cn } from '@/lib/utils';
+import { GRAPH_PALETTE_LAYOUT } from '@/layout/shell/layout-specs';
+import { useLayoutGroup } from '@/layout/shell/useLayoutGroup';
 
 const PALETTE_COLLAPSED_PX = 36;
 const PALETTE_MIN_PX = 152;
 const PALETTE_DEFAULT_PX = 168;
 const PALETTE_MAX_PX = 280;
 
-export function ModulePaletteRail({
-  paletteRef,
-  paletteOpen,
-  setPaletteOpen,
-  children,
-}: {
-  paletteRef: RefObject<PanelImperativeHandle | null>;
-  paletteOpen: boolean;
-  setPaletteOpen: (open: boolean) => void;
-  children: ReactNode;
-}): ReactNode {
+export function ModulePaletteRail({ children }: { readonly children: ReactNode }): ReactNode {
   const layout = useLayoutGroup(GRAPH_PALETTE_LAYOUT);
-  /** 宽度尚在 min 以下但面板尚未 snap 收起时，先切磁贴窄栏 UI，避免拖宽过程中仍渲染双列+搜索 */
-  const [paletteCompact, setPaletteCompact] = useState(false);
+  const paletteRef = usePanelRef();
+  const [paletteOpen, setPaletteOpen] = useState(true);
+  const isOpen = paletteOpen;
 
   useEffect(() => {
     const panel = paletteRef.current;
@@ -63,39 +56,36 @@ export function ModulePaletteRail({
         collapsible
         collapsedSize={`${PALETTE_COLLAPSED_PX}px`}
         panelRef={paletteRef}
-        onResize={(size) => {
+        onResize={() => {
           const collapsed = paletteRef.current?.isCollapsed() ?? false;
           if (paletteOpen !== !collapsed) {
             setPaletteOpen(!collapsed);
           }
-          const compact = collapsed || size.inPixels < PALETTE_MIN_PX - 1;
-          setPaletteCompact((prev) => (prev === compact ? prev : compact));
         }}
         style={{ overflow: 'hidden' }}
       >
         <div className="flex h-full min-h-0 w-full min-w-0 flex-col bg-panel">
           <div
-            className={cn(
-              'flex h-[26px] shrink-0 items-center gap-1 border-b border-line px-1 py-0.5',
-              paletteOpen ? '' : 'justify-center',
-            )}
+            className={
+              isOpen
+                ? 'flex h-[26px] shrink-0 items-center gap-1 border-b border-line px-1 py-0.5'
+                : 'flex h-[26px] shrink-0 items-center justify-center border-b border-line px-1 py-0.5'
+            }
           >
             <button
               type="button"
+              data-testid="module-palette-toggle"
               onClick={() => setPaletteOpen(!paletteOpen)}
               title={
-                paletteOpen ? '收起模块栏（也可把右侧竖线拖到底）' : '展开模块栏（拖模块到画布 · 双击追加）'
+                paletteOpen ? '收起模块栏（也可把右侧竖线拖到底）' : '展开模块栏（拖模块到画布）'
               }
-              className="flex items-center gap-0.5 rounded-sm px-1 text-badge text-dim hover:bg-raised hover:text-fg"
+              className="flex shrink-0 items-center gap-0.5 rounded-sm px-1 text-badge text-dim hover:bg-raised hover:text-fg"
             >
-              {paletteOpen ? <ChevronLeft className="size-3" /> : <ChevronRight className="size-3" />}
-              {paletteOpen ? <span>模块</span> : null}
+              {isOpen ? <ChevronLeft className="size-3" /> : <ChevronRight className="size-3" />}
             </button>
+            {isOpen ? <span className="h-4 shrink-0 px-1 text-badge text-dim">模块</span> : null}
           </div>
-          <ModulePalette
-            collapsed={!paletteOpen || paletteCompact}
-            className="min-h-0 w-full flex-1 border-r-0"
-          />
+          <ModulePalette collapsed={!isOpen} className="min-h-0 w-full flex-1 border-r-0" />
         </div>
       </Panel>
       <Separator className="w-px bg-line transition-colors hover:bg-brand" title="拖动改模块栏宽度" />

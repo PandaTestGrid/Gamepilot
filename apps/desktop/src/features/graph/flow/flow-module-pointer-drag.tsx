@@ -4,9 +4,9 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
-import { resolveModuleDropTarget, type ModuleDropTarget } from '@/features/graph/flow/flow-drop-target';
+import { resolveModuleDropTarget, type ModuleDropTarget } from '@/lib/flow/flow-drop-target';
 import { setDraggingModule } from '@/features/graph/flow/module-drag';
-import type { PaletteModule } from '@/features/graph/flow/flow-step-meta';
+import type { PaletteModule } from '@/lib/flow/flow-step-meta';
 import { devLog } from '@/lib/rpc';
 
 const DRAG_THRESHOLD_PX = 4;
@@ -29,12 +29,29 @@ export interface FlowModulePointerDragContextValue {
 
 const FlowModulePointerDragContext = createContext<FlowModulePointerDragContextValue | null>(null);
 
+/** 独立窗口 / 单测里没有 Provider 时，画布仍要能渲染：给一个不会拖拽的哑上下文。 */
+const DISABLED_FLOW_MODULE_DRAG: FlowModulePointerDragContextValue = {
+  hoverStepId: null,
+  dropTarget: null,
+  isDraggingModule: false,
+  beginModulePointerDrag: () => undefined,
+  registerModuleDropHandler: () => undefined,
+};
+
 export function useFlowModulePointerDrag(): FlowModulePointerDragContextValue {
   const value = useContext(FlowModulePointerDragContext);
   if (!value) {
     throw new Error('useFlowModulePointerDrag 必须在 FlowModulePointerDragProvider 内使用');
   }
   return value;
+}
+
+/**
+ * 画布用：拖拽是可选能力 —— 独立窗口 / 只渲染画布的测试没有模块栏，
+ * 这时返回哑上下文而不是抛错（模块栏本身仍用 `useFlowModulePointerDrag` 强校验）。
+ */
+export function useOptionalFlowModulePointerDrag(): FlowModulePointerDragContextValue {
+  return useContext(FlowModulePointerDragContext) ?? DISABLED_FLOW_MODULE_DRAG;
 }
 
 export function FlowModulePointerDragProvider({ children }: { children: ReactNode }): ReactNode {

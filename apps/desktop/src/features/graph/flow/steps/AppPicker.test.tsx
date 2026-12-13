@@ -1,0 +1,32 @@
+import { fireEvent, render, screen } from '@testing-library/react';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { AppPicker } from './AppPicker';
+import { useDeviceStore } from '@/stores/device.store';
+import { listDeviceApps } from '@/lib/rpc/device-apps';
+vi.mock('@/lib/rpc/device-apps', () => ({ listDeviceApps: vi.fn() }));
+beforeEach(() => vi.clearAllMocks());
+it('loads iOS names and Bundle IDs for direct selection', async () => {
+  useDeviceStore.setState({ activeId: 'ios:1', devices: [{ id: 'ios:1', name: 'iPhone', uri: 'ios://test', kind: 'ios', status: 'connected', fps: 8, resolution: null }] });
+  vi.mocked(listDeviceApps).mockResolvedValue({ apps: [{ name: '快捷指令', packageName: 'com.apple.shortcuts' }] });
+  const select = vi.fn();
+  render(<AppPicker onSelect={select} />);
+  fireEvent.click(screen.getByText('选择应用'));
+  expect(await screen.findByText('快捷指令')).toBeInTheDocument();
+  expect(listDeviceApps).toHaveBeenCalledWith('ios:1');
+  fireEvent.change(screen.getByLabelText('搜索应用'), { target: { value: 'com.apple.shortcuts' } });
+  fireEvent.click(screen.getByRole('option', { name: /快捷指令/ }));
+  expect(select).toHaveBeenCalledWith('com.apple.shortcuts', '快捷指令');
+});
+it('loads scrcpy apps on demand and selects the package by localized name', async () => {
+  useDeviceStore.setState({ activeId: 'android:1', devices: [{ id: 'android:1', name: '手机', uri: 'android://test', kind: 'android', status: 'connected', fps: 30, resolution: null }] });
+  vi.mocked(listDeviceApps).mockResolvedValue({ apps: [{ name: '设置', packageName: 'com.android.settings' }, { packageName: 'com.example.game' }] });
+  const select = vi.fn(); render(<AppPicker onSelect={select} />);
+  expect(listDeviceApps).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('选择应用'));
+  expect(await screen.findByText('设置')).toBeInTheDocument();
+  expect(listDeviceApps).toHaveBeenCalledWith('android:1');
+  fireEvent.change(screen.getByLabelText('搜索应用'), { target: { value: '设置' } });
+  expect(screen.queryByText('com.example.game')).toBeNull();
+  fireEvent.click(screen.getByRole('option', { name: /设置/ }));
+  expect(select).toHaveBeenCalledWith('com.android.settings', '设置');
+});

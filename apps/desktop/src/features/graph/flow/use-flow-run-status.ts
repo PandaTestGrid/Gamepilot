@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 
-import { flowStepTitle } from '@/features/graph/flow/flow-step-meta';
-import { useRunBusy } from '@/lib/useRunBusy';
+import { flowStepTitle } from '@/lib/flow/flow-step-meta';
+import { useRunBusy } from '@/lib/hooks/useRunBusy';
 import { activeDevice, useDeviceStore } from '@/stores/device.store';
 import { useEventStore } from '@/stores/event.store';
 import { graphForDevice, useGraphStore } from '@/stores/graph.store';

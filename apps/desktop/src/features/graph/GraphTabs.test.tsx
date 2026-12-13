@@ -4,12 +4,15 @@
  * 这里只管"标签条 → 会话层"这条链路（切目录由 `switchWorkflow` 负责，它自己那套有测试）。
  * 关标签**不删文件**，所以任何一个用例都不该出现删除类调用。
  */
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
+import { useWorkspaceModeStore } from '@/stores/workspace-mode.store';
+import { useMapDocumentsStore as navigationStore } from '@/stores/map-documents.store';
+import { useTrainingProjectSelectionStore as trainingStore } from '@/layout/training/training-project-selection.store';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { GraphTabs } from '@/features/graph/GraphTabs';
-import { GraphPane } from '@/features/graph/GraphPane';
+import { GraphPane } from '@/layout/graph-pane/GraphPane';
 import { useDeviceStore } from '@/stores/device.store';
 import { useLibraryStore } from '@/stores/library.store';
 import { useSessionStore } from '@/stores/session.store';
@@ -250,6 +253,175 @@ describe('状态图标签条', () => {
   });
 });
 
+describe('AI 识别器 = 中间栏的文档标签', () => {
+  beforeEach(() => {
+    useUiStore.setState({
+      openWorkflowTabs: [A],
+      startPageOpen: false,
+      aiEditor: null,
+      aiEditorTabs: [],
+      aiEditorActive: false,
+      leftPaneOpen: true,
+      rightPaneOpen: true,
+    });
+    useSessionStore.setState({
+      currentWorkflow: workflowInfo(A),
+      switchWorkflow: vi.fn(() => Promise.resolve()),
+      switchingWorkflow: false,
+      switchingWorkflowRoot: '',
+      running: {},
+      runningWorkflowRoots: {},
+    });
+    useDeviceStore.setState({ activeId: 'dev-1' });
+  });
+
+  it('打开 AI 识别器：标签条里多一个文档标签，且是选中的', () => {
+    useUiStore.getState().openAiEditor('dev-1', 'ai_3', A);
+    render(<GraphTabs />);
+
+    const aiTab = screen.getByText('AI 识别 · ai_3').closest('[role="tab"]');
+    expect(aiTab).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByText('斗技').closest('[role="tab"]')).toHaveAttribute('aria-selected', 'false');
+    // 工作流标签仍在同一排（文档可以并存）
+    expect(screen.getByText('斗技')).toBeInTheDocument();
+  });
+
+  it('关掉 AI 标签 = 关闭 AI 编辑器（回到工作流）', async () => {
+    const user = userEvent.setup();
+    useUiStore.getState().openAiEditor('dev-1', 'ai_3', A);
+    render(<GraphTabs />);
+
+    await user.click(screen.getByTitle('关闭 AI 识别编辑器（回到工作流）'));
+
+    expect(useUiStore.getState().aiEditor).toBeNull();
+    expect(useUiStore.getState().aiEditorActive).toBe(false);
+  });
+
+  it('新建和编辑各自一个标签：同时开着，互不覆盖', async () => {
+    const user = userEvent.setup();
+    useUiStore.getState().openAiEditor('dev-1', 'ai_3', A);
+    useUiStore.getState().openAiEditor('dev-1', null, A);
+    render(<GraphTabs />);
+
+    expect(screen.getByText('AI 识别 · ai_3')).toBeInTheDocument();
+    expect(screen.getByText('AI 识别 · 新建')).toBeInTheDocument();
+    expect(screen.getByText('AI 识别 · 新建').closest('[role="tab"]')).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    expect(screen.getByText('AI 识别 · ai_3').closest('[role="tab"]')).toHaveAttribute(
+      'aria-selected',
+      'false',
+    );
+
+    // 点编辑那份：切过去，新建那份还在
+    await user.click(screen.getByText('AI 识别 · ai_3'));
+    expect(useUiStore.getState().aiEditor).toEqual({ deviceId: 'dev-1', label: 'ai_3', root: A });
+    expect(screen.getByText('AI 识别 · 新建')).toBeInTheDocument();
+
+    // 关掉编辑那份：新建那份接着显示
+    await user.click(screen.getAllByTitle('关闭 AI 识别编辑器（回到工作流）')[0]!);
+    expect(useUiStore.getState().aiEditor).toEqual({ deviceId: 'dev-1', label: null, root: A });
+    expect(screen.queryByText('AI 识别 · ai_3')).not.toBeInTheDocument();
+    expect(screen.getByText('AI 识别 · 新建').closest('[role="tab"]')).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+  });
+
+  it('点工作流标签 = 切回画布，AI 文档留在标签条里（不关、也不丢编辑现场）', async () => {
+    const user = userEvent.setup();
+    const switchWorkflow = vi.fn(() => Promise.resolve());
+    useSessionStore.setState({ switchWorkflow });
+    useUiStore.getState().openAiEditor('dev-1', 'ai_3', A);
+    render(<GraphTabs />);
+
+    await user.click(screen.getByText('斗技'));
+
+    // 文档还开着：只是退到后台，等用户点回来
+    expect(useUiStore.getState().aiEditor).toEqual({ deviceId: 'dev-1', label: 'ai_3', root: A });
+    expect(useUiStore.getState().aiEditorActive).toBe(false);
+    expect(screen.getByText('斗技').closest('[role="tab"]')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByText('AI 识别 · ai_3').closest('[role="tab"]')).toHaveAttribute(
+      'aria-selected',
+      'false',
+    );
+    // 点的是当前那张：不重复切目录
+    expect(switchWorkflow).not.toHaveBeenCalled();
+  });
+
+  it('点另一张工作流标签：切目录的同时 AI 文档仍然开着', async () => {
+    const user = userEvent.setup();
+    const switchWorkflow = vi.fn(() => Promise.resolve());
+    useUiStore.setState({ openWorkflowTabs: [A, B] });
+    useSessionStore.setState({ switchWorkflow });
+    useUiStore.getState().openAiEditor('dev-1', 'ai_3', A);
+    render(<GraphTabs />);
+
+    await user.click(screen.getByText('百鬼'));
+
+    expect(useUiStore.getState().aiEditor).toEqual({ deviceId: 'dev-1', label: 'ai_3', root: A });
+    expect(useUiStore.getState().aiEditorActive).toBe(false);
+    expect(switchWorkflow).toHaveBeenCalledWith(B);
+  });
+
+  it('点 AI 标签 = 把开着的文档切回前面（不重新打开）', async () => {
+    const user = userEvent.setup();
+    useUiStore.getState().openAiEditor('dev-1', 'ai_3', A);
+    useUiStore.getState().activateWorkflowDocument();
+    render(<GraphTabs />);
+
+    await user.click(screen.getByText('AI 识别 · ai_3'));
+
+    expect(useUiStore.getState().aiEditor).toEqual({ deviceId: 'dev-1', label: 'ai_3', root: A });
+    expect(useUiStore.getState().aiEditorActive).toBe(true);
+    expect(screen.getByText('AI 识别 · ai_3').closest('[role="tab"]')).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    expect(screen.getByText('斗技').closest('[role="tab"]')).toHaveAttribute('aria-selected', 'false');
+  });
+
+  it('从工作区切到其他工作流后，旧 AI 文档不占用新工作流的选中态', () => {
+    useUiStore.setState({ openWorkflowTabs: [A, B] });
+    useUiStore.getState().openAiEditor('dev-1', null, A);
+    useSessionStore.setState({ currentWorkflow: workflowInfo(B) });
+    render(<GraphTabs />);
+
+    expect(screen.getByText('百鬼').closest('[role="tab"]')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByText('AI 识别 · 新建')).not.toBeInTheDocument();
+    expect(useUiStore.getState().aiEditorTabs).toHaveLength(1);
+  });
+
+  it('不同工作流的同名 AI 文档只显示当前工作流的一份', () => {
+    useUiStore.getState().openAiEditor('dev-1', null, B);
+    useUiStore.getState().openAiEditor('dev-1', null, A);
+    render(<GraphTabs />);
+
+    expect(screen.getAllByText('AI 识别 · 新建')).toHaveLength(1);
+    expect(screen.getByText('AI 识别 · 新建').closest('[role="tab"]')).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('已选 AI 文档不在打开列表时仍选中工作流', () => {
+    useUiStore.setState({
+      aiEditor: { deviceId: 'dev-1', label: null, root: A },
+      aiEditorTabs: [],
+      aiEditorActive: true,
+    });
+    render(<GraphTabs />);
+
+    expect(screen.getByText('斗技').closest('[role="tab"]')).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('没有工作流标签、只有 AI 文档时，标签条照样渲染', () => {
+    useUiStore.setState({ openWorkflowTabs: [] });
+    useUiStore.getState().openAiEditor('dev-1', null, A);
+    render(<GraphTabs />);
+
+    expect(screen.getByText('AI 识别 · 新建')).toBeInTheDocument();
+  });
+});
+
 describe('图栏与标签的接线（GraphPane）', () => {
   beforeEach(() => {
     useUiStore.setState({ openWorkflowTabs: [], startPageOpen: false });
@@ -288,7 +460,7 @@ describe('图栏与标签的接线（GraphPane）', () => {
     render(<GraphPane />);
 
     expect(useUiStore.getState().openWorkflowTabs).toEqual([A]);
-    expect(screen.getByText('斗技')).toBeInTheDocument(); // 标签条在面板头的位置
+    expect(screen.getByText('斗技')).toBeInTheDocument(); // 标签条在中间栏面板头
     expect(screen.queryByText('打开工作区')).not.toBeInTheDocument();
   });
 
@@ -301,10 +473,10 @@ describe('图栏与标签的接线（GraphPane）', () => {
     render(<GraphPane />);
 
     const drawer = screen.getByTestId('flow-global-settings-drawer');
-    // 在画布这一格里（和画布并排），不在详情/控制台那一格
-    expect(drawer.closest('[data-panel]')?.id).toBe('canvas');
-    expect(drawer.contains(screen.getByTestId('dock-tab-console'))).toBe(false);
-    expect(screen.getByTestId('flow-canvas-wrap').closest('[data-panel]')?.id).toBe('canvas');
+    // 贴在画布右侧（中间栏里和画布并排），中间栏不再有下方控制台面板
+    expect(drawer).toBeInTheDocument();
+    expect(screen.queryByTestId('dock-tab-console')).toBeNull();
+    expect(screen.getByTestId('flow-canvas-wrap')).toBeInTheDocument();
   });
 
   it('全部关掉 → 画布盖一层开始页；点「最近」里那条还能把它开回来（不是死路）', async () => {
@@ -318,6 +490,7 @@ describe('图栏与标签的接线（GraphPane）', () => {
         return Promise.resolve();
       }),
     });
+    // 标签条在中间栏面板头（GraphPane 内部），关掉后画布盖开始页
     render(<GraphPane />);
 
     await user.click(screen.getByTitle('关闭这个标签（只是关掉界面，文件还在）'));
@@ -329,4 +502,35 @@ describe('图栏与标签的接线（GraphPane）', () => {
     expect(useUiStore.getState().openWorkflowTabs).toEqual([A]);
     expect(screen.queryByText('打开工作区')).not.toBeInTheDocument();
   });
+});
+
+it('opens training beside workflow tabs and retains it when selecting the workflow', async () => {
+  trainingStore.setState({ documents: [{ id: 'one', name: '训练甲' }, { id: 'two', name: '训练乙' }], selectedId: 'one', rows: [{ id: 'one', name: '训练甲', images: 0, boxes: 0 }, { id: 'two', name: '训练乙', images: 0, boxes: 0 }], busy: false });
+  navigationStore.setState({ documents: [{ id: 'default', name: '导航甲', projectId: 'default', draft: false }, { id: 'two', name: '导航乙', projectId: 'default', draft: false }], selectedId: 'default' });
+  useWorkspaceModeStore.setState({ mode: 'training' });
+  setup([A], A);
+  const training = screen.getByRole('tab', { name: /训练甲/ });
+  expect(training).toHaveAttribute('aria-selected', 'true');
+  await userEvent.click(screen.getByRole('tab', { name: /斗技/ }).querySelector('button')!);
+  expect(useWorkspaceModeStore.getState().mode).toBeNull();
+  expect(training).toHaveAttribute('aria-selected', 'false');
+  await userEvent.click(training.querySelector('button')!);
+  expect(useWorkspaceModeStore.getState().mode).toBe('training');
+  const second = screen.getByRole('tab', { name: /训练乙/ });
+  await userEvent.click(second.querySelector('button')!);
+  expect(trainingStore.getState().selectedId).toBe('two');
+  expect(training).toHaveAttribute('aria-selected', 'false');
+  expect(second).toHaveAttribute('aria-selected', 'true');
+  const navigation = screen.getByRole('tab', { name: /导航甲/ });
+  await userEvent.click(navigation.querySelector('button')!);
+  expect(useWorkspaceModeStore.getState().mode).toBe('map');
+  expect(training).toHaveAttribute('aria-selected', 'false');
+  expect(navigation).toHaveAttribute('aria-selected', 'true');
+  const otherNavigation = screen.getByRole('tab', { name: /导航乙/ });
+  await userEvent.click(otherNavigation.querySelector('button')!);
+  expect(navigationStore.getState().selectedId).toBe('two');
+  expect(otherNavigation).toHaveAttribute('aria-selected', 'true');
+  expect(navigation).toHaveAttribute('aria-selected', 'false');
+  act(() => navigationStore.setState({ documents: [], selectedId: null }));
+  act(() => { trainingStore.setState({ documents: [], selectedId: null }); useWorkspaceModeStore.setState({ mode: null }); });
 });

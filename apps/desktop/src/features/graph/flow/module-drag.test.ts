@@ -7,7 +7,7 @@ import {
   setDraggingModule,
   writeModuleDragData,
 } from '@/features/graph/flow/module-drag';
-import type { PaletteModule } from '@/features/graph/flow/flow-step-meta';
+import type { PaletteModule } from '@/lib/flow/flow-step-meta';
 import { moduleDragPayload } from '@/features/graph/flow/module-palette-drag';
 
 const sample: PaletteModule = {

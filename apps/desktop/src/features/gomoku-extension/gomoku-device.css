@@ -1,0 +1,219 @@
+/* 五子棋棋盘面板：状态条、虚拟棋盘、校准叠层。主题变量与平台其它面板一致。 */
+.gomoku-device {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+}
+
+.gomoku-device-stage {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  overflow: hidden;
+  background: transparent;
+}
+
+.gomoku-device-canvas {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.gomoku-device-canvas img,
+.gomoku-device-canvas svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.gomoku-device-canvas img {
+  opacity: 0.55;
+  user-select: none;
+  pointer-events: none;
+}
+
+.gomoku-device-canvas svg.is-picking {
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.gomoku-frame {
+  fill: none;
+  stroke: var(--brand, #19d3ff);
+  stroke-opacity: 0.6;
+  stroke-width: 1;
+}
+
+.gomoku-dot {
+  fill: var(--brand, #19d3ff);
+  fill-opacity: 0.75;
+}
+
+.gomoku-assistant .gomoku-left {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.gomoku-assistant .gomoku-left > .gomoku-device {
+  flex: 1;
+  min-height: 0;
+}
+
+.gomoku-assistant .gomoku-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-repeat: no-repeat;
+}
+
+.gomoku-assistant .gomoku-bg.is-wallpaper {
+  background-position: center;
+  background-size: cover;
+  opacity: 0.22;
+}
+
+.gomoku-assistant .gomoku-bg.is-illustration {
+  inset: auto 0 0 auto;
+  width: min(46%, 360px);
+  height: min(62%, 540px);
+  background-position: right bottom;
+  background-size: contain;
+  opacity: 0.3;
+}
+
+.gomoku-assistant .gomoku-layout {
+  position: relative;
+  z-index: 1;
+}
+
+.gomoku-grid-body {
+  fill: transparent;
+  cursor: move;
+  pointer-events: all;
+}
+
+.gomoku-grid-handle {
+  fill: #ffd400;
+  fill-opacity: 0.85;
+  stroke: #000;
+  stroke-width: 1px;
+  cursor: nwse-resize;
+  pointer-events: all;
+}
+
+.gomoku-stage-actions {
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: 4px;
+}
+
+.gomoku-pill {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+  color: var(--fg-dim);
+  font-size: var(--text-body);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gomoku-pill i {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--state-idle);
+}
+
+.gomoku-pill.is-ok {
+  color: var(--fg);
+}
+
+.gomoku-pill.is-ok i {
+  background: var(--state-confirmed);
+}
+
+.gomoku-pill.is-warn {
+  color: var(--state-pending);
+}
+
+.gomoku-pill.is-warn i {
+  background: var(--state-pending);
+}
+
+.gomoku-stage-actions [data-testid='calibrate-attention'] {
+  color: var(--state-pending);
+  background: color-mix(in oklab, var(--state-pending) 14%, transparent);
+}
+
+/* 虚拟棋盘：透明全息风 */
+.gomoku-line {
+  fill: none;
+  stroke: #2de2c8;
+  stroke-opacity: 0.8;
+  stroke-linecap: round;
+}
+
+.gomoku-bracket {
+  fill: none;
+  stroke: #8affdf;
+  stroke-linecap: square;
+  stroke-linejoin: miter;
+}
+
+.gomoku-star {
+  fill: #2de2c8;
+  fill-opacity: 0.85;
+}
+
+.gomoku-coord text {
+  fill: #2de2c8;
+  fill-opacity: 0.5;
+  font-family: 'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans SC', sans-serif;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.gomoku-stone {
+  pointer-events: none;
+}
+
+.gomoku-last {
+  fill: #ff6b6b;
+}
+
+.gomoku-candidate circle {
+  fill: rgb(255 209 102 / 0.14);
+  stroke: #ffd166;
+}
+
+.gomoku-candidate:not(.is-best) circle {
+  stroke-opacity: 0.7;
+  fill: none;
+}
+
+.gomoku-candidate text {
+  fill: #ffd166;
+  font-family: 'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans SC', sans-serif;
+  font-weight: 800;
+  pointer-events: none;
+}
+
+.gomoku-candidate:not(.is-best) text {
+  fill-opacity: 0.8;
+}

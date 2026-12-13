@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { toGraphData } from '@/lib/graph-adapter';
+import { toGraphData } from '@/lib/flow/graph-adapter';
 import type { GraphPayload } from '@/lib/rpc';
 import { WORKFLOW_SCOPE, useGraphStore } from '@/stores/graph.store';
 import { useSessionStore } from '@/stores/session.store';

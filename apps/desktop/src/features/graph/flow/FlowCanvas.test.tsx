@@ -1,7 +1,7 @@
 import { ReactFlowProvider } from '@xyflow/react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import * as workflowHooks from '@/lib/useLiveWorkflow';
+import * as workflowHooks from '@/lib/hooks/useLiveWorkflow';
 import { useEventStore } from '@/stores/event.store';
 
 import { FlowCanvas } from '@/features/graph/flow/FlowCanvas';
@@ -9,6 +9,7 @@ import { FlowModulePointerDragProvider } from '@/features/graph/flow/flow-module
 import { useDeviceStore } from '@/stores/device.store';
 import { useGraphStore } from '@/stores/graph.store';
 import { useSessionStore } from '@/stores/session.store';
+import { useUiStore } from '@/stores/ui.store';
 import type { GraphData } from '@/types';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(() => Promise.resolve({})) }));
@@ -104,8 +105,16 @@ describe('FlowCanvas 渲染冒烟', () => {
   it('运行中普通事件批次不唤起画布，停止后仍恢复最新失败节点', async () => {
     useDeviceStore.setState({ activeId: 'dev-perf' });
     useSessionStore.setState({
-      currentWorkflow: { root: '/perf', graphPath: '/perf/graph.json', nodes: 0, edges: 0, recognizers: 0, templates: 0 },
-      running: { 'dev-perf': true }, runningWorkflowRoots: { 'dev-perf': ['/perf'] },
+      currentWorkflow: {
+        root: '/perf',
+        graphPath: '/perf/graph.json',
+        nodes: 0,
+        edges: 0,
+        recognizers: 0,
+        templates: 0,
+      },
+      running: { 'dev-perf': true },
+      runningWorkflowRoots: { 'dev-perf': ['/perf'] },
     });
     useEventStore.setState({ events: {} });
     const renders = vi.spyOn(workflowHooks, 'useCurrentWorkflowLive');
@@ -120,13 +129,31 @@ describe('FlowCanvas 渲染冒烟', () => {
     renders.mockClear();
     act(() => {
       for (let batch = 0; batch < 20; batch++) {
-        useEventStore.getState().appendEngineEvent({ deviceId: 'dev-perf', seq: batch, ts: 1, type: 'step_started', node: 't', edge: null, message: '' });
+        useEventStore.getState().appendEngineEvent({
+          deviceId: 'dev-perf',
+          seq: batch,
+          ts: 1,
+          type: 'step_started',
+          node: 't',
+          edge: null,
+          message: '',
+        });
       }
     });
     expect(renders).not.toHaveBeenCalled();
     act(() => useSessionStore.setState({ running: {}, runningWorkflowRoots: {} }));
     renders.mockClear();
-    act(() => useEventStore.getState().appendEngineEvent({ deviceId: 'dev-perf', seq: 21, ts: 1, type: 'step_failed', node: 't', edge: null, message: 'failed' }));
+    act(() =>
+      useEventStore.getState().appendEngineEvent({
+        deviceId: 'dev-perf',
+        seq: 21,
+        ts: 1,
+        type: 'step_failed',
+        node: 't',
+        edge: null,
+        message: 'failed',
+      }),
+    );
     expect(renders).toHaveBeenCalled();
     renders.mockRestore();
   });
@@ -352,5 +379,21 @@ describe('FlowCanvas 渲染冒烟', () => {
     fireEvent.contextMenu(document.querySelector('[data-flow-step-id="a"]')!);
     expect(await screen.findByText('删除此模块')).toBeInTheDocument();
     expect(screen.getByText('删除并保留缺口')).toBeInTheDocument();
+  });
+
+  it('点击节点只选中（详情在右栏），不会把下方控制台/日志弹起来', () => {
+    useUiStore.setState({ flowDockOpen: false, flowDockTab: 'console' });
+    render(
+      <ReactFlowProvider>
+        <FlowModulePointerDragProvider>
+          <FlowCanvas graph={graphOf([{ id: 'a', type: 'delay', params: { ms: 100 } }])} />
+        </FlowModulePointerDragProvider>
+      </ReactFlowProvider>,
+    );
+
+    fireEvent.click(document.querySelector('[data-flow-step-id="a"]')!);
+
+    expect(useGraphStore.getState().selectedNodeId).toBe('a');
+    expect(useUiStore.getState()).toMatchObject({ dockOpen: false });
   });
 });

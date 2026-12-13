@@ -5,13 +5,12 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, Any
 
-import cv2
-
 from ..core.actions import Action
 from ..core.conditions import ALWAYS_LABEL
-from ..core.flow_model import validate_flow
-from ..core.flow_record import action_to_flow_step
+from ..core.flow.flow_model import validate_flow
+from ..core.flow.flow_record import action_to_flow_step
 from ..core.graph import GRAPH_WRITE_LOCK, Edge, Graph, Node
+from ..core.image_codec import write_image_file
 
 if TYPE_CHECKING:
     from .device import DeviceSession
@@ -160,8 +159,10 @@ class GraphEditingService:
         label = f"{node_id}_screen"
         filename = f"{label}.png"
         path = f"{self.session.project.templates_dir}/{filename}"
-        if not cv2.imwrite(path, crop):
-            raise RuntimeError(f"模板图写入失败：{path}")
+        try:
+            write_image_file(path, crop)
+        except OSError as error:
+            raise RuntimeError(f"模板图写入失败：{path}（{error}）") from error
         self.session.graph.add_recognizer(
             label,
             {

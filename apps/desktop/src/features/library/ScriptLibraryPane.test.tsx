@@ -65,6 +65,7 @@ describe('工作区区域（右栏 Tab 内容）', () => {
       workspaces: WORKSPACES,
       recommendedWorkspace: '/repo/workspaces/默认',
       error: null,
+      errorContext: '读不到工作区',
     });
     useSessionStore.setState({ currentWorkflow: { root: CURRENT } as never, error: null });
     useEngineStore.setState({ status: 'ready', missingMethods: [] });
@@ -75,6 +76,19 @@ describe('工作区区域（右栏 Tab 内容）', () => {
     render(<WorkspaceLibraryPane />);
 
     expect(screen.getByText(/读不到工作区：引擎未启动/)).toBeInTheDocument();
+    expect(screen.getByText('重试')).toBeInTheDocument();
+  });
+
+  it('操作失败不冒充"读不到工作区"：错误行写明是哪个操作失败（例如删除时文件被占用）', () => {
+    useLibraryStore.setState({
+      workflows: [],
+      error: '引擎返回错误: [WinError 32] 另一个程序正在使用此文件，进程无法访问: trace.jsonl',
+      errorContext: '删除工作流失败',
+    });
+    render(<WorkspaceLibraryPane />);
+
+    expect(screen.getByText(/删除工作流失败：/)).toBeInTheDocument();
+    expect(screen.queryByText(/读不到工作区：/)).not.toBeInTheDocument();
     expect(screen.getByText('重试')).toBeInTheDocument();
   });
 

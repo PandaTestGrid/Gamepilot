@@ -1,22 +1,26 @@
 /**
- * 工作流画布区：模块栏 + 流程图（多标签快照）。
+ * 工作流画布区：中间栏的文档内容（画布 / 左右分屏）。
+ *
+ * 左侧模块栏（Palette）+ 画布 + 右侧模块详情（选中模块时展开）。拖拽上下文由
+ * 更上层的 `PaneColumns` 提供，这样左栏的模块列表和这里画布的落点判定才在同一套 context 里。
  */
-import { type ReactNode, useMemo, useState } from 'react';
-import { Group, Panel, Separator, usePanelRef } from 'react-resizable-panels';
+import { type ReactNode, useMemo } from 'react';
+import { Group, Panel, Separator } from 'react-resizable-panels';
 
 import { FlowCanvas } from '@/features/graph/flow/FlowCanvas';
-import { FlowModulePointerDragProvider } from '@/features/graph/flow/flow-module-pointer-drag';
+import { ModuleDetailsRail } from '@/features/graph/flow/ModuleDetailsRail';
 import { ModulePaletteRail } from '@/features/graph/flow/ModulePaletteRail';
-import { taskName } from '@/features/graph/task-name';
-import { GRAPH_SPLIT_LAYOUT, defaultPanelShare } from '@/layout/layout-specs';
-import { useLayoutGroup } from '@/layout/useLayoutGroup';
+import { taskName } from '@/lib/workflow/task-name';
+import { GRAPH_SPLIT_LAYOUT, defaultPanelShare } from '@/layout/shell/layout-specs';
+import { useLayoutGroup } from '@/layout/shell/useLayoutGroup';
 import { cn } from '@/lib/utils';
-import { FLOW_EDIT_LOCKED_HINT } from '@/lib/flow-edit-lock';
-import { useLiveWorkflow } from '@/lib/useLiveWorkflow';
+import { FLOW_EDIT_LOCKED_HINT } from '@/lib/flow/flow-edit-lock';
+import { useLiveWorkflow } from '@/lib/hooks/useLiveWorkflow';
 import { useDeviceStore } from '@/stores/device.store';
 import { graphForWorkflowRoot, useGraphStore } from '@/stores/graph.store';
 import { useSessionStore } from '@/stores/session.store';
 import { useUiStore } from '@/stores/ui.store';
+
 function WorkflowColumn({
   workflowRoot,
   readOnly,
@@ -95,8 +99,6 @@ export function WorkflowWorkspace({
   const workflowSplitOpen = useUiStore((state) => state.workflowSplitOpen);
   const openWorkflowTabs = useUiStore((state) => state.openWorkflowTabs);
   const splitLayout = useLayoutGroup(GRAPH_SPLIT_LAYOUT);
-  const paletteRef = usePanelRef();
-  const [paletteOpen, setPaletteOpen] = useState(true);
 
   const primaryRoot = workflowRoot;
   const peerRoot = useMemo(() => {
@@ -118,8 +120,8 @@ export function WorkflowWorkspace({
   }
 
   return (
-    <FlowModulePointerDragProvider>
-      <ModulePaletteRail paletteRef={paletteRef} paletteOpen={paletteOpen} setPaletteOpen={setPaletteOpen}>
+    <ModulePaletteRail>
+      <ModuleDetailsRail>
         <div className="flex h-full min-h-0 w-full">
           <div className="min-w-0 flex-1">
             {workflowSplitOpen && peerRoot ? (
@@ -157,7 +159,7 @@ export function WorkflowWorkspace({
             )}
           </div>
         </div>
-      </ModulePaletteRail>
-    </FlowModulePointerDragProvider>
+      </ModuleDetailsRail>
+    </ModulePaletteRail>
   );
 }

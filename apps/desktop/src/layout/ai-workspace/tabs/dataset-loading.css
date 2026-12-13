@@ -1,0 +1,49 @@
+.dataset-loading-progress {
+  display: block;
+  width: 100%;
+  height: 4px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 2px;
+  appearance: none;
+  background: var(--bg-active);
+  color: var(--brand);
+}
+
+.dataset-loading-progress::-webkit-progress-bar {
+  border-radius: 2px;
+  background: var(--bg-active);
+}
+
+.dataset-loading-progress::-webkit-progress-value,
+.dataset-loading-progress::-moz-progress-bar {
+  border-radius: 2px;
+  background: var(--brand);
+  transition: inline-size 120ms linear;
+}
+
+.dataset-loading-pending {
+  width: 28%;
+  animation: dataset-pending 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.dataset-step-dot {
+  animation: dataset-step 1.2s ease-in-out infinite;
+}
+
+@keyframes dataset-pending {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(360%); }
+}
+
+@keyframes dataset-step {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dataset-loading-pending { animation: none; width: 100%; opacity: 0.4; }
+  .dataset-step-dot { animation: none; }
+  .dataset-loading-progress::-webkit-progress-value,
+  .dataset-loading-progress::-moz-progress-bar { transition: none; }
+}

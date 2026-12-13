@@ -16,7 +16,7 @@ import cv2
 import numpy as np
 import pytest
 
-from gamepilot.core.flow_engine import FlowEngine
+from gamepilot.core.flow.flow_engine import FlowEngine
 from gamepilot.core.frame import Frame
 from gamepilot.core.geometry import Rect
 from gamepilot.core.graph import Graph

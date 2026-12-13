@@ -3,12 +3,12 @@
  *
  * 参照 IDE 欢迎页：三张卡 + 「最近」「历史」。**没有 SSH** —— 这是本机工作台。
  */
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { GraphStartPage } from '@/features/graph/GraphStartPage';
-import type * as WorkflowIo from '@/features/library/workflow-io';
+import type * as WorkflowIo from '@/lib/workflow/workflow-io';
 import { useLibraryStore } from '@/stores/library.store';
 import { useUiStore } from '@/stores/ui.store';
 
@@ -21,10 +21,10 @@ const pickWorkflowJsonFileNamed = vi.fn((): Promise<{ name: string; text: string
   Promise.resolve(null),
 );
 
-vi.mock('@/features/library/native-dialog', () => ({
+vi.mock('@/lib/window/native-dialog', () => ({
   pickDirectoryResult: () => pickDirectoryResult(),
 }));
-vi.mock('@/features/library/workflow-io', async (importOriginal) => {
+vi.mock('@/lib/workflow/workflow-io', async (importOriginal) => {
   const actual = await importOriginal<typeof WorkflowIo>();
   return { ...actual, pickWorkflowJsonFileNamed: () => pickWorkflowJsonFileNamed() };
 });
@@ -65,27 +65,46 @@ describe('中间开始页', () => {
     const onOpen = vi.fn();
     useLibraryStore.setState({
       workflows: [
-        { name: '挑战', root: `${WS}\\挑战`, nodes: 1, edges: 0, recognizers: 1, templates: 1, modified: 10 },
+        { name: '流程', root: `${WS}\\流程`, nodes: 1, edges: 0, recognizers: 1, templates: 1, modified: 10 },
       ],
     });
     render(<GraphStartPage onOpen={onOpen} />);
 
     expect(screen.getByText('games')).toBeInTheDocument();
     await user.click(screen.getByText('games'));
-    expect(onOpen).toHaveBeenCalledWith(`${WS}\\挑战`);
+    expect(onOpen).toHaveBeenCalledWith(`${WS}\\流程`);
   });
 
   it('历史里的条目点一下就打开（同一工作区内不重复登记）', async () => {
     const user = userEvent.setup();
     const onOpen = vi.fn();
-    useUiStore.setState({ workflowHistory: [{ root: `${WS}\\挑战`, at: Date.now() }] });
+    useUiStore.setState({ workflowHistory: [{ root: `${WS}\\流程`, at: Date.now() }] });
     render(<GraphStartPage onOpen={onOpen} />);
 
-    await user.click(screen.getByText('挑战'));
-    expect(onOpen).toHaveBeenCalledWith(`${WS}\\挑战`);
+    await user.click(screen.getByText('流程'));
+    expect(onOpen).toHaveBeenCalledWith(`${WS}\\流程`);
   });
 
-  it('导入 graph.json：先选文件，再起名，最后建工作流并写图', async () => {
+  it('新建工作流可以选类型：默认流程，选「行为树」后把 type 透传给 createWorkflow', async () => {
+    const user = userEvent.setup();
+    const createWorkflow = vi.fn((): Promise<boolean> => Promise.resolve(true));
+    useLibraryStore.setState({ createWorkflow });
+    render(<GraphStartPage onOpen={vi.fn()} />);
+
+    await user.click(screen.getByText('新建工作流'));
+
+    // 三选一，默认流程（界面只有类型名，没有说明段落）
+    const group = await screen.findByRole('radiogroup', { name: '类型' });
+    expect(within(group).getByTestId('workflow-type-flow')).toHaveAttribute('aria-checked', 'true');
+    await user.click(within(group).getByTestId('workflow-type-policy'));
+
+    await user.type(await screen.findByPlaceholderText('例如 斗技'), '行为树甲');
+    await user.click(screen.getByRole('button', { name: '新建' }));
+
+    await waitFor(() => expect(createWorkflow).toHaveBeenCalledWith('行为树甲', '', 'policy'));
+  });
+
+  it('导入工作流 JSON：先选文件，再起名，最后建工作流并写图', async () => {
     const user = userEvent.setup();
     const importWorkflow = vi.fn((_name: string, _graph: unknown) => Promise.resolve(true));
     useLibraryStore.setState({ importWorkflow });

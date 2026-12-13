@@ -8,7 +8,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { REQUIRED_ENGINE_METHODS } from '@/lib/engine-methods';
+import { REQUIRED_ENGINE_METHODS } from '@/lib/engine/engine-methods';
 import { useDeviceStore } from '@/stores/device.store';
 import { useEngineStore } from '@/stores/engine.store';
 import { PROTOCOL_VERSION } from '@/lib/rpc';

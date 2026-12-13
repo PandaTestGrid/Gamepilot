@@ -5,7 +5,7 @@
  * 一旦合并派生节点时丢掉 `existing.measured`，节点会被设成 `visibility: hidden`，
  * 在乐观更新 + 落盘回包的连续两次更新中会导致 ResizeObserver 不再重触发、画布节点全部消失。
  */
-import type { FlowStepNodeType } from '@/features/graph/flow/flow-layout';
+import type { FlowStepNodeType } from '@/lib/flow/flow-layout';
 
 function preservedDimensions(
   existing: FlowStepNodeType | undefined,

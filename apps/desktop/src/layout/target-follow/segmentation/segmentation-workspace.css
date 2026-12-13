@@ -1,0 +1,20 @@
+/* Preserve the original preview rail: configuration above three stacked views. */
+.segmentation-workspace {
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+.segmentation-workspace > aside {
+  flex-shrink: 0;
+}
+.segmentation-workspace > .segmentation-results {
+  flex-shrink: 0;
+  overflow: visible;
+}
+.segmentation-comparisons {
+  display: flex;
+  flex-direction: column;
+}
+.segmentation-preview-image {
+  aspect-ratio: 16 / 9;
+}

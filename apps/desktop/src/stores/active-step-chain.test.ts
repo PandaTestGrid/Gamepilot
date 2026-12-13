@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { toGraphData } from '@/lib/graph-adapter';
+import { toGraphData } from '@/lib/flow/graph-adapter';
 import type { DeviceInfoPayload, FramePayload, GraphPayload } from '@/lib/rpc';
 import { mergeScan, toRuntimeDevice, useDeviceStore } from '@/stores/device.store';
 import { SCRIPT_SCOPE, useGraphStore } from '@/stores/graph.store';

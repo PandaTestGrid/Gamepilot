@@ -1,4 +1,6 @@
 import {
+  AppWindow,
+  Cpu,
   CalendarClock,
   Clock,
   GitBranch,
@@ -37,6 +39,10 @@ export function FlowStepIcon({ type, ...props }: { type: string } & LucideProps)
       return <MoveHorizontal {...props} />;
     case 'key':
       return <Keyboard {...props} />;
+    case 'app':
+      return <AppWindow {...props} />;
+    case 'inference':
+      return <Cpu {...props} />;
     case 'text':
     case 'setvar':
       return <Type {...props} />;

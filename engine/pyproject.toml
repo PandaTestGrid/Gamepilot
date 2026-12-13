@@ -3,10 +3,12 @@ name = "gamepilot-engine"
 version = "0.0.1"
 description = "GamePilot 引擎：感知 + 决策 + 执行 + 事件（不含任何 UI 逻辑）"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.13"
 license = { text = "MIT" }
 dependencies = [
   "numpy>=1.26",
+  # AI 会话走 OpenAI 兼容 HTTP（流式 SSE）
+  "requests>=2.31",
   # 5.x 在 Py3.13/Windows 上曾出现只装 dist-info、无 cv2 的坏包；先钉在 4.x
   "opencv-python-headless>=4.9,<5",
   "pillow>=10",
@@ -34,6 +36,12 @@ wgc = ["windows-capture>=2.0.1; sys_platform == 'win32'"]
 [project.scripts]
 gamepilot-engine = "gamepilot.rpc.stdio:main"
 
+[tool.uv]
+# rapidocr / windows-capture 依赖的 opencv-python 本身没有上限，5.x 一旦装上就会盖住
+# headless 4.x：实测导航拼接（Stitcher 特征匹配）直接退化成 UNALIGNED。
+# 与主依赖里 headless `<5` 的钉法保持一致。
+constraint-dependencies = ["opencv-python<5"]
+
 [dependency-groups]
 dev = [
   "pytest>=8.0",
@@ -60,7 +68,7 @@ packages = ["src/gamepilot"]
 # --------------------------------------------------------------------------- #
 [tool.ruff]
 line-length = 120
-target-version = "py311"
+target-version = "py313"
 src = ["src", "tests"]
 # 打包临时目录（PyInstaller 构建 venv / 产物）不是源码，别扫
 extend-exclude = ["packaging/.build", "packaging/dist"]
@@ -78,7 +86,7 @@ ignore = [
 known-first-party = ["gamepilot"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["S101"]
+"tests/**" = ["S101"]
 
 [tool.ruff.format]
 quote-style = "double"
@@ -87,7 +95,7 @@ quote-style = "double"
 # mypy：src 严格，tests 放宽
 # --------------------------------------------------------------------------- #
 [tool.mypy]
-python_version = "3.11"
+python_version = "3.13"
 strict = true
 files = ["src", "tests"]
 warn_unused_ignores = true
@@ -132,3 +140,4 @@ filterwarnings = ["error"]
 
 [tool.coverage.run]
 source = ["gamepilot"]
+

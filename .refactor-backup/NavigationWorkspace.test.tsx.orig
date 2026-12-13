@@ -1,0 +1,1474 @@
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { NavigationWorkspace } from './MapWorkspace';
+import { useDeviceStore } from '@/stores/device.store';
+import { useNavigationStore } from '@/stores/navigation.store';
+import { useNavigationProjectSelectionStore } from '@/stores/navigation-project-selection.store';
+import { useSessionStore } from '@/stores/session.store';
+import type { PerceptionProfile } from '@/lib/rpc/nav-perception';
+import { PROCESSING, SUMMARY, MAP, LOADED, ROI, EMPTY_PROFILE, PROFILE, OBSERVATION } from './map-workspace.test-fixtures';
+
+vi.mock('@/features/device/screen/ScreenPane', () => ({ ScreenPane: (props: { bottomPane?: unknown }) => <div data-testid="navigation-screen-pane" data-has-bottom-pane={Boolean(props.bottomPane)} /> }));
+
+vi.mock('./walkability/WalkabilityWorkspace', () => ({ WalkabilityWorkspace: ({ onClose }: { onClose: () => void }) => <section aria-label="通行蒙版编辑器"><h2>通行区域</h2><button onClick={onClose}>完成</button></section> }));
+
+vi.mock('@/lib/rpc/nav-project', () => ({ listNavProjects: () => Promise.resolve({ projects: [{ id: 'default', name: '默认项目' }] }), createNavProject: vi.fn() }));
+const imageApi = vi.hoisted(() => ({ render: vi.fn() }));
+vi.mock('@/lib/rpc/nav-image', () => ({ renderNavImage: imageApi.render, exportNavImage: vi.fn() }));
+const followStop = vi.hoisted(() => vi.fn());
+const followProbe = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/rpc/nav-follow', () => ({ stopNavFollow: followStop, probeNavFollow: followProbe }));
+const dialog = vi.hoisted(() => ({ pickFile: vi.fn() }));
+
+vi.mock('../perception/frozen-frame', () => ({ freezeCapturedFrame: (shot: { width: number; height: number }) => Promise.resolve({ ...shot, image: 'data:image/png;base64,FROZEN' }) }));
+
+vi.mock('@/lib/window/native-dialog', () => ({ pickFileResult: dialog.pickFile }));
+
+const nav = vi.hoisted(() => ({
+  list: vi.fn(),
+  load: vi.fn(),
+  save: vi.fn(),
+  preview: vi.fn(),
+  remove: vi.fn(),
+  capture: vi.fn(),
+  scanStart: vi.fn(),
+  scanStatus: vi.fn(),
+  scanStop: vi.fn(),
+  scanCancel: vi.fn(),
+  scanPause: vi.fn(),
+  routePlan: vi.fn(),
+  pose: vi.fn(),
+  pixel: vi.fn(),
+  facing: vi.fn(),
+  create: vi.fn(),
+  importMap: vi.fn(),
+  sampleColor: vi.fn(),
+  preset: vi.fn(),
+}));
+
+const perception = vi.hoisted(() => ({ load: vi.fn(), save: vi.fn(), observe: vi.fn() }));
+vi.mock('@/lib/rpc/nav-perception', () => ({ loadNavPerception: perception.load, saveNavPerception: perception.save, observeNavPerception: perception.observe }));
+
+vi.mock('@/lib/rpc/nav', () => ({
+  DEFAULT_NAV_FACING: { color: null, radius: 0.2, offset: 0, clockwise: true, tolerance: 60, roi: null, anchor: null },
+  DEFAULT_NAV_PROCESSING: {
+    grayscale: false,
+    threshold: 0,
+    invert: false,
+    denoise: false,
+    bwRed: 0,
+    bwYellow: 0,
+    bwGreen: 0,
+    bwCyan: 0,
+    bwBlue: 0,
+    bwMagenta: 0,
+    levelBlack: 0,
+    levelWhite: 255,
+    levelGamma: 1,
+    levelOutBlack: 0,
+    levelOutWhite: 255,
+  },
+  listNavMaps: nav.list,
+  loadNavMap: nav.load,
+  saveNavMap: nav.save,
+  previewNavMap: nav.preview,
+  deleteNavMap: nav.remove,
+  captureNavFrame: nav.capture,
+  navScanStart: nav.scanStart,
+  navScanStatus: nav.scanStatus,
+  navScanStop: nav.scanStop,
+  navScanCancel: nav.scanCancel,
+  navScanPause: nav.scanPause,
+  planNavRoute: nav.routePlan,
+  locateNavPose: nav.pose,
+  readNavPixel: nav.pixel,
+  detectNavFacing: nav.facing,
+  createNavMap: nav.create,
+  importNavMap: nav.importMap,
+  sampleNavFacingColor: nav.sampleColor,
+  navMapPreset: nav.preset,
+}));
+
+const requestRoiPick = useNavigationStore.getState().requestRoiPick;
+const perceptionPanel = () => {
+  const panel = document.querySelector<HTMLElement>('[data-panel="目标感知"]')!;
+  if (panel && !panel.closest('[hidden]')) return panel;
+  const configure = screen.queryByRole('button', { name: '配置朝向感知' });
+  if (configure) fireEvent.click(configure);
+  const overlay = screen.queryByRole('region', { name: '朝向感知配置' });
+  if (overlay) fireEvent.pointerEnter(overlay);
+  return document.querySelector<HTMLElement>('[data-panel="目标感知"]')!;
+};
+function loadedWithProfile(profile: PerceptionProfile = PROFILE): void { perception.load.mockResolvedValue({ profile }); }
+
+async function openPreparation(action: '采集地图' | '截图或导入' | '图像处理'): Promise<void> {
+  if (action === '图像处理') {
+    fireEvent.click(await screen.findByRole('button', { name: '处理' }));
+  } else {
+    if (screen.queryByRole('group', { name: '图片操作' })) {
+      await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '目标跟随' })); await Promise.resolve(); });
+      await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '路线寻路' })); await Promise.resolve(); });
+    }
+    fireEvent.click(await screen.findByRole('button', { name: '截图' }));
+    if (action === '采集地图') fireEvent.click(await screen.findByRole('button', { name: action }));
+  }
+  await waitFor(() => {
+    if (action === '采集地图') expect(screen.getByRole('region', { name: '采集属性' })).toBeVisible();
+    else if (action === '图像处理') expect(screen.getByRole('group', { name: '图片操作' })).toBeVisible();
+    else expect(screen.getByRole('button', { name: '拍摄当前画面' })).toBeVisible();
+  });
+}
+async function openProcessing(_user: ReturnType<typeof userEvent.setup>): Promise<void> { await openPreparation('图像处理'); }
+
+beforeEach(() => {
+  useNavigationProjectSelectionStore.setState({ ...useNavigationProjectSelectionStore.getInitialState(), projectId: 'default', pending: false, guard: null, disabledReason: undefined });
+  useNavigationStore.getState().cancelRoiPick();
+  localStorage.removeItem('gamepilot.navigation.tabs.v1.default');
+  localStorage.removeItem('gamepilot.navigation.dock.v1.presets-v1');
+  localStorage.removeItem('gamepilot.navigation.dock.v1.simple-dock-v1');
+  localStorage.removeItem('gamepilot.navigation.dock.v1.simple-depth-v1');
+  imageApi.render.mockResolvedValue({ image: 'data:image/png;base64,IMAGE', width: 1000, height: 800 });
+  vi.clearAllMocks();
+  vi.stubGlobal('PointerEvent', MouseEvent);
+  perception.load.mockImplementation((id: string) => Promise.resolve({ profile: { ...EMPTY_PROFILE, mapId: id } }));
+  perception.save.mockImplementation((_id: string, revision: number, profile: PerceptionProfile) => Promise.resolve({ profile: { ...profile, revision: revision + 1 } }));
+  perception.observe.mockResolvedValue(OBSERVATION);
+  nav.list.mockResolvedValue({ maps: [SUMMARY] });
+  nav.load.mockResolvedValue(LOADED);
+  nav.save.mockResolvedValue({ map: MAP });
+  nav.preview.mockResolvedValue({
+    preview: 'data:image/png;base64,BBBB',
+    previewWidth: 1000,
+    previewHeight: 800,
+  });
+  nav.capture.mockResolvedValue({
+    image: 'data:image/jpeg;base64,ROI',
+    width: 200,
+    height: 200,
+  });
+  nav.scanStart.mockResolvedValue({ scanId: 'scan-1' });
+  nav.scanStatus.mockResolvedValue({
+    scanId: 'scan-1',
+    active: true,
+    frames: 12,
+    placed: 10,
+    width: 640,
+    height: 480,
+    preview: 'data:image/png;base64,SCAN',
+    previewWidth: 320,
+    previewHeight: 240,
+    elapsedMs: 3000,
+    error: null,
+  });
+  nav.scanStop.mockResolvedValue({
+    map: { ...MAP, id: 'm3', name: '扫描图' },
+    preview: 'data:image/png;base64,SCAN',
+    previewWidth: 640,
+    previewHeight: 480,
+  });
+  nav.scanCancel.mockResolvedValue({ ok: true });
+  nav.pixel.mockResolvedValue({ x: 10, y: 10, rgb: [200, 120, 30], hex: '#c8781e', gray: 134 });
+  dialog.pickFile.mockResolvedValue({ kind: 'cancelled' });
+  nav.sampleColor.mockResolvedValue([255, 200, 0]);
+  useDeviceStore.setState({ activeId: 'dev-1' });
+  useSessionStore.setState({ ready: { 'dev-1': true }, frames: { 'dev-1': { imageUrl: 'data:image/png;base64,STREAM', index: 1, resolution: [1000, 800], node: null, pending: null, tick: 1, fps: 30, captureMs: 1, detections: [], ts: Date.now() / 1000 } } });
+  // 画面框选在单测里直接给一个 ROI，不跑画面栏的鼠标拖拽
+  useNavigationStore.setState({ requestRoiPick: vi.fn(() => Promise.resolve(ROI)) });
+});
+
+async function createDraft(name = '新大陆'): Promise<void> {
+  fireEvent.click(screen.getByRole('button', { name: '新建地图' }));
+  fireEvent.change(screen.getByRole('textbox', { name: '地图名称' }), { target: { value: name } });
+  fireEvent.click(screen.getByRole('button', { name: '创建地图' }));
+  await screen.findByRole('region', { name: '新地图草稿' });
+}
+
+describe('自动寻路工作区', () => {
+  it('keeps explicit project documents independent of global selection and each other', async () => {
+    const view = render(<><div data-testid="project-a"><NavigationWorkspace projectId="a" embedded onClose={() => undefined} /></div><div data-testid="project-b"><NavigationWorkspace projectId="b" embedded active={false} onClose={() => undefined} /></div></>);
+    await waitFor(() => expect(nav.list).toHaveBeenCalledWith('a'));
+    await waitFor(() => expect(nav.list).toHaveBeenCalledWith('b'));
+    const first = within(screen.getByTestId('project-a'));
+    const second = within(screen.getByTestId('project-b'));
+    fireEvent.change(await first.findByLabelText('安全边距'), { target: { value: '4' } });
+    expect(second.getByLabelText('安全边距')).toHaveValue(0);
+    await act(async () => { await useNavigationProjectSelectionStore.getState().requestProject('c', '丙'); });
+    expect(first.getByLabelText('安全边距')).toHaveValue(4);
+    expect(nav.list).not.toHaveBeenCalledWith('c');
+    expect(useNavigationProjectSelectionStore.getState().guard).toBeNull();
+    view.unmount();
+  });
+  it('嵌入主壳时复用外部项目选择且不挂载重复设备画面', async () => {
+    useNavigationProjectSelectionStore.setState({ projectId: 'game' });
+    render(<NavigationWorkspace embedded onClose={() => undefined} />);
+    await screen.findByTestId('navigation-map');
+    expect(nav.list).toHaveBeenCalledWith('game');
+    expect(screen.queryByTestId('navigation-screen-pane')).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: '地图项目' })).not.toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: '当前地图选择' })).toBeVisible();
+    await act(async () => { await useNavigationProjectSelectionStore.getState().requestProject('next'); });
+    await waitFor(() => expect(nav.list).toHaveBeenCalledWith('next'));
+  });
+  it('flushes an explicit document before close and retains it after save failure', async () => {
+    await useNavigationProjectSelectionStore.getState().requestProject('a', '甲');
+    render(<NavigationWorkspace projectId="a" embedded onClose={() => undefined} />);
+    await screen.findByTestId('navigation-map');
+    fireEvent.click(screen.getByRole('button', { name: '路点' }));
+    const map = screen.getByTestId('navigation-map');
+    fireEvent.pointerDown(map, { button: 0, clientX: 120, clientY: 80, pointerId: 1 });
+    fireEvent.pointerUp(map, { button: 0, clientX: 120, clientY: 80, pointerId: 1 });
+    nav.save.mockRejectedValueOnce(new Error('落盘失败'));
+    await act(async () => { expect(await useNavigationProjectSelectionStore.getState().closeDocument('a')).toBe(false); });
+    expect(useNavigationProjectSelectionStore.getState().documents).toEqual([{ id: 'a', name: '甲' }]);
+    expect(nav.save).toHaveBeenCalled();
+    expect((nav.save.mock.calls[0] as [string, { waypoints: unknown[] }])[0]).toBe('m1');
+    expect((nav.save.mock.calls[0] as [string, { waypoints: unknown[] }])[1].waypoints).toHaveLength(1);
+    await act(async () => { expect(await useNavigationProjectSelectionStore.getState().closeDocument('a')).toBe(true); });
+    expect(useNavigationProjectSelectionStore.getState().documents).toEqual([]);
+  });
+
+  it('默认独立模式保留项目选择与设备画面', async () => {
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByTestId('navigation-map');
+    expect(screen.getByTestId('navigation-screen-pane')).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: '地图项目' })).toBeVisible();
+  });
+  it('移除小地图定位与比例校准入口，保留地图路线及独立朝向感知', async () => {
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByTestId('navigation-map');
+    expect(screen.getByRole('tab', { name: '路线配置' })).toBeVisible();
+    for (const name of ['框选寻路小地图', '测试定位（不移动）', '实时定位（不移动）', '校准比例', '开始寻路']) expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('地图像素 / 小地图像素')).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '行走属性' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '编辑通行区域' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '配置朝向感知' }));
+    expect(await screen.findByRole('button', { name: '设置角色箭头' })).toBeVisible();
+    expect(followProbe).not.toHaveBeenCalled();
+    expect(nav.pose).not.toHaveBeenCalled();
+    expect(followStop).not.toHaveBeenCalled();
+  });
+  it('names before detaching the old map and restores it on cancel or map selection', async () => {
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '当前地图选择' })).toHaveValue('m1'));
+    const image = screen.getByRole('img', { name: '导航地图' }).getAttribute('src');
+    fireEvent.click(screen.getByRole('button', { name: '新建地图' }));
+    expect(screen.getByRole('img', { name: '导航地图' })).toBeVisible();
+    fireEvent.keyDown(screen.getByRole('textbox', { name: '地图名称' }), { key: 'Escape' });
+    expect(screen.getByRole('img', { name: '导航地图' })).toHaveAttribute('src', image);
+    await createDraft();
+    expect(screen.queryByTestId('navigation-map')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '编辑通行区域' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '开始寻路' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '路点' })).toBeDisabled();
+    expect(screen.getByRole('combobox', { name: '当前地图选择' })).toHaveValue('');
+    expect(nav.create).not.toHaveBeenCalled();
+    expect(nav.save).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '取消新建' }));
+    expect(await screen.findByRole('img', { name: '导航地图' })).toHaveAttribute('src', image);
+    await createDraft();
+    fireEvent.change(screen.getByRole('combobox', { name: '当前地图选择' }), { target: { value: 'm1' } });
+    expect(await screen.findByTestId('navigation-map')).toBeVisible();
+    expect(screen.queryByRole('region', { name: '新地图草稿' })).not.toBeInTheDocument();
+  });
+
+  it.each(['import', 'screenshot'] as const)('creates a named draft from %s then shows the real map', async source => {
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '当前地图选择' })).toHaveValue('m1'));
+    await createDraft();
+    const next = { ...MAP, id: 'new-map', name: '新大陆' };
+    nav.list.mockResolvedValue({ maps: [SUMMARY, { ...SUMMARY, id: next.id, name: next.name }] });
+    nav.load.mockResolvedValue({ ...LOADED, map: next });
+    nav.create.mockResolvedValue({ map: next }); nav.importMap.mockResolvedValue({ map: next });
+    dialog.pickFile.mockResolvedValue({ kind: 'picked', path: 'C:/map.png' });
+    fireEvent.click(within(screen.getByRole('region', { name: '新地图草稿' })).getByRole('button', { name: source === 'import' ? '导入图片' : '拍摄当前画面' }));
+    await waitFor(() => expect(source === 'import' ? nav.importMap : nav.create).toHaveBeenCalledWith('新大陆', source === 'import' ? 'C:/map.png' : 'data:image/jpeg;base64,ROI', 'default'));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '当前地图选择' })).toHaveValue('new-map'));
+    expect(screen.getByTestId('navigation-map')).toBeVisible();
+    expect(screen.queryByRole('region', { name: '新地图草稿' })).not.toBeInTheDocument();
+  });
+
+  it('keeps the draft on cancelled import or creation failure without touching the old map', async () => {
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '当前地图选择' })).toHaveValue('m1'));
+    await createDraft();
+    fireEvent.click(within(screen.getByRole('region', { name: '新地图草稿' })).getByRole('button', { name: '导入图片' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '取消新建' })).toBeEnabled());
+    expect(nav.importMap).not.toHaveBeenCalled();
+    nav.create.mockRejectedValueOnce(new Error('无法创建地图'));
+    fireEvent.click(within(screen.getByRole('region', { name: '新地图草稿' })).getByRole('button', { name: '拍摄当前画面' }));
+    await waitFor(() => expect(screen.getByText('无法创建地图')).toBeVisible());
+    expect(screen.getByRole('region', { name: '新地图草稿' })).toHaveTextContent('新大陆');
+    expect(screen.queryByTestId('navigation-map')).not.toBeInTheDocument();
+    expect(nav.save).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '取消新建' }));
+    expect(await screen.findByTestId('navigation-map')).toBeVisible();
+  });
+
+  it('uses the draft name for scan saving without continuing the old map', async () => {
+    const user = userEvent.setup();
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '当前地图选择' })).toHaveValue('m1'));
+    await createDraft();
+    fireEvent.click(within(screen.getByRole('region', { name: '新地图草稿' })).getByRole('button', { name: '采集地图' }));
+    await user.selectOptions(screen.getByRole('combobox', { name: '采集模式' }), 'world-map');
+    expect(screen.queryByRole('button', { name: '基于当前地图继续采集' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '开始采集' }));
+    await waitFor(() => expect(nav.scanStart).toHaveBeenCalledWith('dev-1', expect.anything(), 'world-map', 'default', .5, .25, undefined));
+    nav.list.mockResolvedValue({ maps: [SUMMARY, { ...SUMMARY, id: 'm3' }] });
+    nav.load.mockResolvedValue({ ...LOADED, map: { ...MAP, id: 'm3' } });
+    await user.click(screen.getByRole('button', { name: '结束并保存' }));
+    await waitFor(() => expect(nav.scanStop).toHaveBeenCalledWith('scan-1', '新大陆'));
+    await waitFor(() => expect(screen.getByTestId('navigation-map')).toBeVisible());
+    expect(screen.queryByRole('region', { name: '新地图草稿' })).not.toBeInTheDocument();
+  });
+  it('places task and map controls in the top header right, device and map side by side centrally, and config right', async () => {
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '当前地图选择' })).toHaveValue('m1'));
+    const taskControls = screen.getByTestId('navigation-task-column');
+    const center = screen.getByTestId('navigation-main-surface');
+    const right = screen.getByRole('complementary', { name: '当前步骤工作面' });
+    expect(taskControls).toHaveClass('ml-auto', 'flex', 'items-center');
+    expect(taskControls.closest('[data-dock-panel]')).toBeNull();
+    expect(within(center).queryByRole('tab', { name: '导航' })).not.toBeInTheDocument();
+    expect(within(taskControls).getByRole('tab', { name: '路线寻路' })).toHaveAttribute('aria-selected', 'true');
+    expect(within(taskControls).getByRole('combobox', { name: '当前地图选择' })).toBeVisible();
+    expect(within(taskControls).getByRole('button', { name: '新建地图' })).toBeVisible();
+    expect(within(center).getByRole('button', { name: '编辑通行区域' })).toBeVisible();
+    expect(taskControls).not.toContainElement(screen.getByRole('complementary', { name: '工具' }));
+    expect(center).toContainElement(screen.getByRole('button', { name: '路点' }));
+    expect(within(center).getByLabelText('地图底栏')).toHaveClass('absolute', 'pointer-events-none');
+    expect(within(center).getByTestId('navigation-map')).toBeVisible();
+    expect(within(center).getByRole('tab', { name: '设备画面' })).toBeVisible();
+    expect(within(center).getByRole('tab', { name: '地图' })).toBeVisible();
+    expect(within(center).getByRole('tab', { name: '路线配置' })).toBeVisible();
+    const device = within(center).getByTestId('navigation-target-screen');
+    expect(device).toBeVisible();
+    expect(within(device).getByTestId('navigation-screen-pane')).toBeVisible();
+    expect(center).toContainElement(device);
+    expect(center.querySelectorAll('.dv-sash').length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByRole('group', { name: '路线主画面' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '设备画面' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '地图画布' })).not.toBeInTheDocument();
+    expect(center).toContainElement(right);
+    expect(right).toHaveClass('bg-canvas');
+    expect(screen.getByText('路点属性', { selector: 'summary' })).toHaveClass('h-5', 'bg-raised');
+    expect(center).not.toContainElement(taskControls);
+    expect(taskControls.parentElement).toContainElement(screen.getByRole('combobox', { name: '地图项目' }));
+    expect(screen.queryByText('2D')).not.toBeInTheDocument();
+    expect(screen.getAllByTestId('navigation-screen-pane')).toHaveLength(1);
+  });
+  it('edits walkable regions in a focused map and restores device and properties on completion', async () => {
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '当前地图选择' })).toHaveValue('m1'));
+    expect(screen.queryByRole('button', { name: '编辑地图' })).not.toBeInTheDocument();
+    const device = screen.getByTestId('navigation-screen-pane');
+    const properties = screen.getByRole('complementary', { name: '当前步骤工作面' });
+    const tasks = screen.getByTestId('navigation-task-column');
+    const canvas = screen.getByTestId('navigation-map');
+    const originalImage = screen.getByRole('img', { name: '导航地图' });
+    fireEvent.click(screen.getByRole('button', { name: '编辑通行区域' }));
+    expect(await screen.findByRole('heading', { name: '通行区域' })).toBeVisible();
+    expect(screen.getByTestId('navigation-map')).toBe(canvas);
+    expect(screen.getByRole('img', { name: '导航地图' })).toBe(originalImage);
+    expect(within(canvas).getByRole('heading', { name: '通行区域' })).toBeVisible();
+    expect(screen.getByRole('tab', { name: '设备画面' })).toBeVisible();
+    expect(screen.getByRole('tab', { name: '路线配置' })).toBeVisible();
+    expect(device).toBeVisible();
+    expect(properties).toBeVisible();
+    expect(properties).not.toHaveAttribute('inert');
+    expect(within(properties).queryByRole('button', { name: '开始寻路' })).not.toBeInTheDocument();
+    expect(within(properties).queryByRole('button', { name: '配置朝向感知' })).not.toBeInTheDocument();
+    expect(within(screen.getByRole('region', { name: '地图' })).queryByRole('button', { name: '配置朝向感知' })).not.toBeInTheDocument();
+    expect(tasks).toBeVisible();
+    expect(screen.getByRole('combobox', { name: '地图项目' })).toBeVisible();
+    expect(screen.getByRole('combobox', { name: '当前地图选择' })).toBeVisible();
+    for (const name of ['地图素材', '定位配置', '路线编辑', '运行控制']) expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
+    expect(device.isConnected).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '完成' }));
+    expect(screen.getByRole('tab', { name: '设备画面' })).toBeVisible();
+    expect(screen.getByRole('tab', { name: '路线配置' })).toBeVisible();
+    expect(screen.getByTestId('navigation-screen-pane')).toBe(device);
+    expect(device).toBeVisible();
+    expect(properties).toBeVisible();
+    expect(tasks).toBeVisible();
+  });
+
+  it('opens screenshot and import controls over the map instead of in properties', async () => {
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '当前地图选择' })).toHaveValue('m1'));
+    fireEvent.click(screen.getByRole('button', { name: '截图' }));
+    const tools = screen.getByRole('region', { name: '地图创建工具' });
+    expect(within(tools).getByRole('button', { name: '拍摄当前画面' })).toBeVisible();
+    expect(within(tools).getByRole('button', { name: '导入图片' })).toBeVisible();
+    expect(screen.getByRole('complementary', { name: '当前步骤工作面' })).not.toContainElement(tools);
+    expect(screen.getByTestId('navigation-main-surface')).toContainElement(tools);
+  });
+  it('uses draggable panel tabs without a fixed-layout selector', async () => {
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '当前地图选择' })).toHaveValue('m1'));
+    expect(screen.queryByRole('combobox', { name: '视图布局' })).not.toBeInTheDocument();
+    const center = screen.getByTestId('navigation-main-surface');
+    expect(within(center).getByRole('tab', { name: '设备画面' })).toHaveAttribute('draggable', 'false');
+    expect(within(center).getByTestId('navigation-map')).toBeVisible();
+    expect(screen.getAllByTestId('navigation-screen-pane')).toHaveLength(1);
+  });
+  it('keeps the shared device screen mounted while switching between route and target tasks', async () => {
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '当前地图选择' })).toHaveValue('m1'));
+    const deviceScreen = screen.getByTestId('navigation-screen-pane');
+    const map = screen.getByTestId('navigation-map');
+    expect(deviceScreen).toBeVisible();
+    expect(map).toBeVisible();
+    await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '目标跟随' })); await Promise.resolve(); });
+    expect(screen.getAllByTestId('navigation-screen-pane')).toEqual([deviceScreen]);
+    expect(deviceScreen).toBeVisible();
+    expect(map).not.toBeVisible();
+    await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '路线寻路' })); await Promise.resolve(); });
+    expect(screen.getAllByTestId('navigation-screen-pane')).toEqual([deviceScreen]);
+    expect(deviceScreen).toBeVisible();
+    expect(map).toBeVisible();
+  });
+  it.each(['cancel', 'commit'] as const)('keeps one central device screen and the map visible throughout route capture ROI %s', async (outcome) => {
+    useNavigationStore.setState({ requestRoiPick });
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '当前地图选择' })).toHaveValue('m1'));
+    const center = screen.getByTestId('navigation-main-surface');
+    const map = within(center).getByTestId('navigation-map');
+    const deviceScreen = within(center).getByTestId('navigation-screen-pane');
+    expect(map).toBeVisible();
+    expect(deviceScreen).toBeVisible();
+    expect(screen.getAllByTestId('navigation-screen-pane')).toEqual([deviceScreen]);
+
+    await openPreparation('采集地图');
+    fireEvent.click(within(screen.getByTestId('capture-panel')).getByRole('button', { name: '框选区域' }));
+    expect(useNavigationStore.getState().roiPickActive).toBe(true);
+    expect(screen.getAllByTestId('navigation-screen-pane')).toHaveLength(1);
+    expect(within(center).getByTestId('navigation-screen-pane')).toBe(deviceScreen);
+    expect(deviceScreen).toBeVisible();
+    expect(map).toBeVisible();
+    expect(map.parentElement?.querySelector('[data-testid="navigation-screen-pane"]')).toBeNull();
+
+    await act(async () => {
+      if (outcome === 'cancel') useNavigationStore.getState().cancelRoiPick();
+      else useNavigationStore.getState().commitRoi(ROI);
+      await Promise.resolve();
+    });
+    expect(useNavigationStore.getState().roiPickActive).toBe(false);
+    expect(screen.getAllByTestId('navigation-screen-pane')).toEqual([deviceScreen]);
+    expect(deviceScreen).toBeVisible();
+    expect(map).toBeVisible();
+    if (outcome === 'commit') await waitFor(() => expect(nav.capture).toHaveBeenCalledWith('dev-1', ROI));
+    else expect(nav.capture).not.toHaveBeenCalled();
+  });
+  it('mounts one target screen centrally without materials and keeps config and depth host separate', async () => {
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByRole('combobox', { name: '地图项目' });
+    await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '目标跟随' })); await Promise.resolve(); });
+    const center = screen.getByTestId('navigation-main-surface');
+    const right = screen.getByTestId('navigation-target-config-column');
+    expect(screen.getAllByTestId('navigation-screen-pane')).toHaveLength(1);
+    expect(within(center).getByTestId('navigation-screen-pane')).toHaveAttribute('data-has-bottom-pane', 'false');
+    expect(within(center).getByRole('tab', { name: '深度预览' })).toBeVisible();
+    const depthPanel = within(center).getByTestId('navigation-depth-panel');
+    expect(depthPanel).toBeVisible();
+    expect(within(depthPanel).getByRole('button', { name: '开始深度预览' })).toBeVisible();
+    const depthSettings = within(depthPanel).getByRole('group', { name: '深度配置' });
+    for (const name of ['障碍阈值', '前方检测区', '角色屏蔽区']) expect(within(depthSettings).getByRole('button', { name })).toBeVisible();
+    expect(within(depthPanel).queryByRole('button', { name: '开启深度预览' })).not.toBeInTheDocument();
+    expect(right).not.toContainElement(depthPanel);
+    const devicePanel = within(center).getByTestId('navigation-target-screen');
+    expect(devicePanel).not.toContainElement(depthPanel);
+    expect(within(devicePanel).queryByRole('region', { name: '深度预览面板' })).not.toBeInTheDocument();
+    expect(within(depthPanel).getByRole('region', { name: '深度预览面板' })).toBeVisible();
+    expect(within(right).getByRole('checkbox', { name: '跟随时使用避障' })).toBeVisible();
+    expect(within(right).getByRole('complementary', { name: '目标跟随配置' })).toBeVisible();
+    expect(right).toHaveClass('w-full', 'flex-1');
+    expect(center).toContainElement(within(right).getByRole('complementary', { name: '目标跟随配置' }));
+    expect(screen.queryByRole('combobox', { name: '当前地图选择' })).not.toBeInTheDocument();
+    await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '路线寻路' })); await Promise.resolve(); });
+    expect(screen.getAllByTestId('navigation-screen-pane')).toHaveLength(1);
+    expect(within(center).getByTestId('navigation-screen-pane')).toBeVisible();
+    expect(within(center).getByTestId('navigation-map')).toBeVisible();
+    expect(screen.getByRole('combobox', { name: '当前地图选择' })).toBeVisible();
+  });
+  it('starts in a small preview and expands only on request while retaining the live ROI', async () => {
+    const user = userEvent.setup();
+    let resolve!: (value: Awaited<ReturnType<typeof nav.scanStatus>>) => void;
+    nav.scanStatus.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByRole('combobox', { name: '地图项目' });
+    await openPreparation('采集地图');
+    await user.selectOptions(screen.getByRole('combobox', { name: '采集模式' }), 'world-map');
+    await screen.findByRole('img', { name: '实时选区画面' });
+    await user.click(screen.getByRole('button', { name: '开始采集' }));
+    expect(screen.queryByRole('region', { name: '采集大图预览' })).not.toBeInTheDocument();
+    const floating = screen.getByRole('region', { name: '采集属性' });
+    expect(floating).toHaveClass('w-64');
+    expect(within(floating).getByTestId('recording-header')).toHaveClass('absolute', 'opacity-0', 'pointer-events-none', 'group-focus-within/recording:opacity-100');
+    expect(within(floating).queryByRole('group', { name: '地图来源' })).not.toBeInTheDocument();
+    await user.click(within(floating).getByRole('button', { name: '放大采集预览' }));
+    expect(screen.getByRole('region', { name: '采集大图预览' })).toBeVisible();
+    expect(screen.queryByRole('img', { name: '采集大图' })).not.toBeInTheDocument();
+    expect(screen.getByRole('img', { name: '实时选区画面' })).toHaveAttribute('src', 'data:image/png;base64,STREAM');
+    expect(screen.queryByTestId('minimap-preview')).not.toBeInTheDocument();
+    await act(async () => { resolve({ scanId: 'scan-1', active: true, frames: 1, placed: 1, width: 400, height: 200, preview: 'data:image/png;base64,LIVE', previewWidth: 400, previewHeight: 200, elapsedMs: 1, error: null }); await Promise.resolve(); });
+    expect(screen.getByRole('img', { name: '采集大图' })).toHaveAttribute('src', 'data:image/png;base64,LIVE');
+    expect(screen.queryByRole('button', { name: '关闭采集预览' })).not.toBeInTheDocument();
+    await act(async () => { await new Promise((done) => setTimeout(done, 350)); });
+    expect(screen.getByRole('region', { name: '采集大图预览' })).toBeVisible();
+    expect(screen.getByRole('img', { name: '采集拼接预览' })).toBeVisible();
+  });
+  it('survives engine disconnect/reconnect and fresh resolution arrays on every frame', async () => {
+    nav.load.mockResolvedValue({ ...LOADED, map: { ...MAP, minimapRoi: ROI } });
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      render(<NavigationWorkspace onClose={() => undefined} />);
+      await waitFor(() => expect(screen.getByRole('combobox', { name: '当前地图选择' })).toHaveValue('m1'));
+      await openPreparation('采集地图');
+      expect(within(screen.getByTestId('capture-panel')).getByRole('button', { name: '开始采集' })).toBeDisabled();
+      expect(nav.capture).not.toHaveBeenCalled();
+      act(() => {
+        useDeviceStore.setState({ activeId: '' });
+        useSessionStore.setState({ ready: {}, frames: {} });
+      });
+      expect(screen.getAllByText('设备未连接').length).toBeGreaterThan(0);
+      act(() => { useDeviceStore.setState({ activeId: 'dev-1' }); });
+      act(() => { useSessionStore.setState({ ready: { 'dev-1': true }, frames: { 'dev-1': { imageUrl: 'data:image/png;base64,STREAM', index: 1, resolution: [1000, 800], node: null, pending: null, tick: 1, fps: 30, captureMs: 1, detections: [], ts: Date.now() / 1000 } } }); });
+      for (let index = 0; index < 10; index++) {
+        act(() => { useSessionStore.setState({ frames: { 'dev-1': {
+          imageUrl: `data:image/png;base64,FRAME${index}`, index, resolution: [1600, 904],
+          node: null, pending: null, tick: index, fps: 10, captureMs: 1, detections: [], ts: index,
+        } } }); });
+      }
+      expect(screen.getByTestId('navigation-workspace')).toBeVisible();
+      expect(screen.queryByText('设备未连接')).not.toBeInTheDocument();
+      expect(errors.mock.calls.flat().map(String).join('\n')).not.toMatch(/maximum update depth|infinite loop/i);
+    } finally { errors.mockRestore(); }
+  });
+  it('大地图预设裁出地图选区，可直接截取保存', async () => {
+    const user = userEvent.setup();
+    nav.create.mockResolvedValue({ map: { ...MAP, id: 'world-map' } });
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByRole('combobox', { name: '地图项目' });
+    await openPreparation('采集地图');
+    await user.selectOptions(screen.getByRole('combobox', { name: '采集模式' }), 'world-map');
+    await waitFor(() => expect(nav.capture).toHaveBeenCalledWith('dev-1', [0.02, 0.12, 0.78, 0.66], 'world-map'));
+    nav.list.mockResolvedValue({ maps: [SUMMARY, { ...SUMMARY, id: 'world-map' }] });
+    await user.click(screen.getByRole('button', { name: '截取并保存' }));
+    await waitFor(() => expect(nav.create).toHaveBeenCalledWith('地图 2', 'data:image/jpeg;base64,ROI', 'default'));
+    await waitFor(() => expect(nav.load).toHaveBeenCalledWith('world-map'));
+  });
+
+  it('floats recording below the map tools without replacing runtime and can hide an active scan safely', async () => {
+    const user = userEvent.setup();
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '当前地图选择' })).toHaveValue('m1'));
+    const config = screen.getByRole('complementary', { name: '当前步骤工作面' });
+    const runtime = within(screen.getByRole('region', { name: '地图' })).getByRole('button', { name: '配置朝向感知' });
+    const record = screen.getByRole('button', { name: '录制地图' });
+    expect(record.parentElement).toHaveClass('flex', 'flex-row', 'flex-nowrap');
+    await user.click(record);
+    const floating = screen.getByRole('region', { name: '采集属性' });
+    const capture = within(floating).getByTestId('capture-panel');
+    expect(floating).toHaveClass('absolute', 'right-2', 'top-12', 'w-80', 'max-w-[calc(100%-16px)]');
+    expect(floating.querySelector('[data-panel="采集"]')).toHaveClass('overflow-y-auto', 'overscroll-contain');
+    expect(config).not.toContainElement(floating);
+    expect(floating.closest('[data-dock-panel]')).toHaveAttribute('data-dock-panel', 'map');
+    expect(runtime).toBeVisible();
+    expect(screen.getAllByTestId('capture-panel')).toEqual([capture]);
+    const pointerEvent = new MouseEvent('pointerdown', { bubbles: true });
+    const wheelEvent = new WheelEvent('wheel', { bubbles: true });
+    const pointerStop = vi.spyOn(pointerEvent, 'stopPropagation');
+    const wheelStop = vi.spyOn(wheelEvent, 'stopPropagation');
+    fireEvent(floating, pointerEvent);
+    fireEvent(floating, wheelEvent);
+    expect(pointerStop).toHaveBeenCalled();
+    expect(wheelStop).toHaveBeenCalled();
+    await user.selectOptions(within(floating).getByRole('combobox', { name: '采集模式' }), 'world-map');
+    await user.click(within(floating).getByRole('button', { name: '开始采集' }));
+    expect(runtime).toBeVisible();
+    expect(within(runtime).queryByRole('button', { name: '开始寻路' })).not.toBeInTheDocument();
+    expect(runtime).toBeDisabled();
+    await user.click(within(floating).getByRole('button', { name: '关闭录制地图' }));
+    expect(floating).not.toBeVisible();
+    expect(nav.scanCancel).not.toHaveBeenCalled();
+    expect(nav.scanStop).not.toHaveBeenCalled();
+    expect(record).toHaveAttribute('aria-expanded', 'false');
+    await user.click(record);
+    expect(floating).toBeVisible();
+    expect(screen.getAllByTestId('capture-panel')).toEqual([capture]);
+    expect(within(config).queryByRole('button', { name: '配置朝向感知' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '配置朝向感知' })).toBe(runtime);
+    await user.click(within(floating).getByRole('button', { name: '结束并保存' }));
+  });
+
+  it('continues the selected saved map and saves under a new name', async () => {
+    const user = userEvent.setup();
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '当前地图选择' })).toHaveValue('m1'));
+    const config = screen.getByRole('complementary', { name: '当前步骤工作面' });
+    expect(within(screen.getByRole('complementary', { name: '工具' })).queryByRole('button', { name: '采集' })).not.toBeInTheDocument();
+    expect(within(config).queryByRole('button', { name: '录制地图' })).not.toBeInTheDocument();
+    const edit = screen.getByRole('button', { name: '编辑通行区域' });
+    const record = screen.getByRole('button', { name: '录制地图' });
+    const direction = screen.getByRole('button', { name: '配置朝向感知' });
+    expect(edit.nextElementSibling).toBe(direction);
+    expect(direction.nextElementSibling).toBe(record);
+    expect(direction.parentElement).toBe(edit.parentElement);
+    expect(direction.closest('[data-dock-panel]')).toHaveAttribute('data-dock-panel', 'map');
+    expect(screen.getAllByRole('button', { name: '配置朝向感知' })).toHaveLength(1);
+    expect(within(config).queryByRole('button', { name: '配置朝向感知' })).not.toBeInTheDocument();
+    await user.click(record);
+    expect(screen.queryByRole('dialog', { name: '新建地图' })).not.toBeInTheDocument();
+    expect(screen.getByTestId('navigation-map')).toBeVisible();
+    expect(screen.getByRole('region', { name: '采集属性' })).toBeVisible();
+    await user.selectOptions(screen.getByRole('combobox', { name: '采集模式' }), 'world-map');
+    await user.click(screen.getByRole('button', { name: '基于当前地图继续采集' }));
+    await waitFor(() => expect(nav.scanStart).toHaveBeenCalledWith('dev-1', [0.02, 0.12, 0.78, 0.66], 'world-map', 'default', .5, .25, 'm1'));
+    await user.click(screen.getByRole('button', { name: '结束并保存' }));
+    await waitFor(() => expect(nav.scanStop).toHaveBeenCalledWith('scan-1', '蒙德 续采'));
+  });
+
+  it('大地图连续采集使用预设，采集期间锁定模式', async () => {
+    const user = userEvent.setup();
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByRole('combobox', { name: '地图项目' });
+    await openPreparation('采集地图');
+    await user.selectOptions(screen.getByRole('combobox', { name: '采集模式' }), 'world-map');
+    await user.click(screen.getByRole('button', { name: '开始采集' }));
+    await waitFor(() => expect(nav.scanStart).toHaveBeenCalledWith('dev-1', [0.02, 0.12, 0.78, 0.66], 'world-map', 'default', .5, .25, undefined));
+    expect(screen.queryByRole('combobox', { name: '采集模式' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: '地图来源' })).not.toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: '当前地图选择' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '编辑通行区域' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '新建地图' })).toBeDisabled();
+    expect(screen.getByRole('tab', { name: '目标跟随' })).toBeDisabled();
+    expect(nav.scanStop).not.toHaveBeenCalled();
+    expect(nav.scanCancel).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: '结束并保存' }));
+    await waitFor(() => expect(nav.scanStop).toHaveBeenCalledWith('scan-1', '地图 2'));
+  });
+
+  it('大地图允许手动覆盖选区，切回手动不沿用预设', async () => {
+    const user = userEvent.setup();
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByRole('combobox', { name: '地图项目' });
+    await openPreparation('采集地图');
+    await user.selectOptions(screen.getByRole('combobox', { name: '采集模式' }), 'world-map');
+    await user.click(screen.getByRole('button', { name: '重新框选' }));
+    await user.click(screen.getByRole('button', { name: '开始采集' }));
+    await waitFor(() => expect(nav.scanStart).toHaveBeenCalledWith('dev-1', ROI, 'world-map', 'default', .5, .25, undefined));
+    await user.click(within(screen.getByTestId('capture-panel')).getByRole('button', { name: '取消' }));
+    expect(nav.scanCancel).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: '确认丢弃' }));
+    await waitFor(() => expect(nav.scanCancel).toHaveBeenCalledWith('scan-1'));
+    await openPreparation('采集地图');
+    await user.selectOptions(screen.getByRole('combobox', { name: '采集模式' }), 'manual');
+    expect(screen.getByRole('button', { name: '开始采集' })).toBeDisabled();
+    expect(nav.save).not.toHaveBeenCalled();
+  });
+
+  it('采集预览展开后不显示多余工具栏', async () => {
+    const user = userEvent.setup();
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByRole('combobox', { name: '地图项目' });
+    await openPreparation('采集地图');
+    await user.selectOptions(screen.getByRole('combobox', { name: '采集模式' }), 'world-map');
+    await screen.findByRole('img', { name: '实时选区画面' });
+    await user.click(screen.getByRole('button', { name: '放大采集预览' }));
+    expect(screen.getByRole('region', { name: '采集大图预览' })).toBeVisible();
+    expect(screen.queryByTestId('navigation-map')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '关闭采集预览' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '缩小采集预览' })).not.toBeInTheDocument();
+    expect(screen.queryByText('拼接地图')).not.toBeInTheDocument();
+  });
+
+  it('采集中退出先确认，返回采集不会丢数据', async () => {
+    const user = userEvent.setup();
+    const close = vi.fn();
+    render(<NavigationWorkspace onClose={close} />);
+    await screen.findByRole('combobox', { name: '地图项目' });
+    await openPreparation('采集地图');
+    await user.selectOptions(screen.getByRole('combobox', { name: '采集模式' }), 'world-map');
+    await user.click(screen.getByRole('button', { name: '开始采集' }));
+    await screen.findByRole('button', { name: '暂停' });
+    await user.click(screen.getByRole('button', { name: '返回工作流' }));
+    expect(screen.getByRole('group', { name: '退出采集确认' })).toBeVisible();
+    expect(close).not.toHaveBeenCalled();
+    expect(nav.scanCancel).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: '返回采集' }));
+    expect(screen.queryByRole('group', { name: '退出采集确认' })).not.toBeInTheDocument();
+  });
+
+  it('规划路线后显示格数，定位后显示坐标', async () => {
+    const user = userEvent.setup();
+    nav.load.mockResolvedValue({ ...LOADED, map: { ...MAP, waypoints: [
+      { id: 'a', name: '起点', x: 1, y: 1 },
+      { id: 'b', name: '终点', x: 9, y: 9 },
+    ] } });
+    nav.routePlan.mockResolvedValue({ mapId: 'm1', route: [[1, 1], [5, 5], [9, 9]], length: 3 });
+    nav.pose.mockResolvedValue({ mapId: 'm1', found: true, x: 123.4, y: 56.7, score: 0.9 });
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByRole('combobox', { name: '地图项目' });
+
+    await user.click(screen.getByRole('button', { name: '路点' }));
+    await user.click(screen.getByRole('button', { name: '规划路线' }));
+    expect(await screen.findByTestId('nav-route-length')).toHaveTextContent('3 格');
+
+    expect(within(screen.getByRole('region', { name: '路点属性' })).queryByRole('button', { name: '定位' })).not.toBeInTheDocument();
+    expect(nav.pose).not.toHaveBeenCalled();
+    await openPreparation('采集地图');
+    expect(screen.getByRole('button', { name: '规划路线' })).toBeVisible();
+  });
+
+  it('规划失败时显示引擎的中文错误', async () => {
+    const user = userEvent.setup();
+    nav.load.mockResolvedValue({ ...LOADED, map: { ...MAP, waypoints: [
+      { id: 'a', name: '起点', x: 1, y: 1 },
+      { id: 'b', name: '终点', x: 9, y: 9 },
+    ] } });
+    nav.routePlan.mockRejectedValue(new Error('两点之间没有可走路线'));
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByRole('combobox', { name: '地图项目' });
+    await user.click(screen.getByRole('button', { name: '路点' }));
+    await user.click(screen.getByRole('button', { name: '规划路线' }));
+    expect(await within(screen.getByRole('region', { name: '路点属性' })).findByRole('alert')).toHaveTextContent('两点之间没有可走路线');
+    await openPreparation('采集地图');
+    expect(screen.getByText('两点之间没有可走路线')).toBeVisible();
+  });
+
+
+  it('keeps runtime and perception in the sidebar and recording on the map', async () => {
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '当前地图选择' })).toHaveValue('m1'));
+    const upper = screen.getByTestId('navigation-upper-pane');
+    expect(screen.queryByTestId('navigation-lower-pane')).not.toBeInTheDocument();
+    expect(upper.querySelector('[data-panel="采集"]')).toBeNull();
+    expect(upper.querySelector('[data-panel="路点"]')).not.toBeNull();
+    expect(screen.queryByRole('region', { name: '朝向感知配置' })).not.toBeInTheDocument();
+    const sidebar = screen.getByRole('complementary', { name: '当前步骤工作面' });
+    const scroll = screen.getByTestId('navigation-sidebar-scroll');
+    expect(scroll).toHaveClass('overflow-y-auto');
+    expect(upper.parentElement).toBe(scroll);
+    expect([...sidebar.querySelectorAll('[data-panel]')].map((panel) => panel.getAttribute('data-panel'))).toEqual(['路点']);
+    expect(upper).not.toHaveClass('overflow-y-auto');
+    for (const panel of [...upper.querySelectorAll('[data-panel]')]) {
+      expect(panel).not.toHaveClass('rounded-sm');
+      expect(panel).not.toHaveClass('border');
+    }
+  });
+  it('打开后列出地图并载入第一张，地图/处理/路点三块都在', async () => {
+    render(<NavigationWorkspace onClose={() => undefined} />);
+
+    expect(await screen.findByRole('combobox', { name: '地图项目' })).toBeVisible();
+    expect(nav.load).toHaveBeenCalledWith('m1');
+    fireEvent.click(screen.getByRole('button', { name: '路点' }));
+    expect(screen.getByTestId('navigation-waypoints')).toBeVisible();
+    await openPreparation('图像处理');
+    expect(screen.getByRole('group', { name: '图片操作' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: '编辑副本' })).not.toBeInTheDocument();
+  });
+
+  it('没有地图时仍通过加号弹出新建面板，右栏不再常驻', async () => {
+    nav.list.mockResolvedValue({ maps: [] });
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByRole('combobox', { name: '地图项目' });
+    await openPreparation('采集地图');
+    expect(screen.getByTestId('capture-panel')).toBeVisible();
+    expect(screen.getByTestId('navigation-capture')).toBeVisible();
+    expect(screen.queryByRole('button', { name: '拍摄当前画面' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '新建地图' }));
+    expect(screen.getByRole('dialog', { name: '新建地图' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '创建地图' }));
+    expect(await screen.findByRole('region', { name: '新地图草稿' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '拍摄当前画面' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '导入图片' })).toBeVisible();
+    fireEvent.click(within(screen.getByRole('region', { name: '新地图草稿' })).getByRole('button', { name: '采集地图' }));
+    expect(screen.queryByTestId('navigation-processing')).not.toBeInTheDocument();
+    expect(screen.queryByText('还没有地图')).toBeNull();
+    expect(screen.queryByTestId('navigation-lower-pane')).not.toBeInTheDocument();
+    const tools = within(screen.getByRole('complementary', { name: '工具' }));
+    expect(tools.queryByRole('button', { name: '朝向' })).not.toBeInTheDocument();
+    expect(tools.getByRole('button', { name: '路点' })).toBeDisabled();
+  });
+
+
+  it('地图上下文用选择器，不再提供地图标签导航', async () => {
+    const user = userEvent.setup();
+    const second = { ...SUMMARY, id: 'm2', name: '璃月' };
+    nav.list.mockResolvedValue({ maps: [SUMMARY, second] });
+    nav.load.mockImplementation((id: string) =>
+      Promise.resolve(id === 'm2' ? { ...LOADED, map: { ...MAP, id: 'm2', name: '璃月' } } : LOADED),
+    );
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByRole('combobox', { name: '当前地图选择' });
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '当前地图选择' }).querySelector('option[value="m2"]')).toBeTruthy());
+    expect(screen.queryByRole('tablist', { name: '地图' })).not.toBeInTheDocument();
+    await user.selectOptions(screen.getByRole('combobox', { name: '当前地图选择' }), 'm2');
+    await waitFor(() => expect(nav.load).toHaveBeenCalledWith('m2'));
+    expect(screen.getByRole('combobox', { name: '当前地图选择' })).toHaveValue('m2');
+  });
+
+
+
+
+  it('手动采集选区只更新采集预览，不写入定位小地图区域', async () => {
+    const user = userEvent.setup();
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByRole('combobox', { name: '地图项目' });
+
+    await openPreparation('采集地图');
+    await user.click(within(screen.getByTestId('capture-panel')).getByRole('button', { name: '框选区域' }));
+    await waitFor(() => expect(nav.capture).toHaveBeenCalledWith('dev-1', ROI));
+    expect(screen.getByRole('button', { name: '开始采集' })).toBeEnabled();
+    expect(nav.save).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '选择' }));
+    await screen.findByRole('button', { name: '配置朝向感知' });
+    expect(screen.getByRole('button', { name: '配置朝向感知' })).toBeVisible();
+  });
+
+
+  it('取色器只保留左侧一个入口，取色不改朝向配置', async () => {
+    const user = userEvent.setup();
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByRole('combobox', { name: '地图项目' });
+
+    expect(screen.getAllByRole('button', { name: '取色器' })).toHaveLength(1);
+    expect(screen.queryByRole('complementary', { name: '画布工具' })).not.toBeInTheDocument();
+    await user.click(within(screen.getByRole('complementary', { name: '工具' })).getByRole('button', { name: '取色器' }));
+    const sampler = screen.getByRole('region', { name: '取色器属性' });
+    expect(sampler).toBeVisible();
+    expect(screen.getByTestId('navigation-main-surface')).toContainElement(sampler);
+    expect(screen.getByRole('complementary', { name: '当前步骤工作面' })).not.toContainElement(sampler);
+    const map = screen.getByTestId('navigation-map');
+    fireEvent.pointerDown(map, { button: 0, clientX: 60, clientY: 40, pointerId: 1 });
+    fireEvent.pointerUp(map, { button: 0, clientX: 60, clientY: 40, pointerId: 1 });
+
+    await waitFor(() => expect(nav.pixel).toHaveBeenCalled());
+    expect(nav.save).not.toHaveBeenCalled();
+  });
+
+  it('画布工具栏只保留画布操作，地图准备统一打开处理与采集', async () => {
+    const user = userEvent.setup();
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByRole('combobox', { name: '地图项目' });
+
+    const rail = screen.getByRole('complementary', { name: '工具' });
+    expect(within(rail).getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual(['选择', '路点', '取色器', '处理', '截图', '显示路点']);
+    const editWalkability = screen.getByRole('button', { name: '编辑通行区域' });
+    expect(editWalkability).toHaveTextContent('编辑通行区域');
+    expect(editWalkability).toHaveClass('rounded-full', 'size-5', 'w-auto');
+    expect(editWalkability.parentElement).toHaveClass('right-2', 'top-2', 'rounded-full', 'bg-panel/75');
+
+    // 默认不弹处理面板；右栏卡片里也没有它
+    expect(screen.queryByTestId('floating-处理')).toBeNull();
+    expect(screen.queryByTestId('navigation-processing')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '路点' }));
+    expect(screen.getByTestId('navigation-waypoints')).toBeVisible();
+    await openPreparation('采集地图');
+    expect(screen.getByTestId('capture-panel')).toBeVisible();
+
+    expect(screen.queryByRole('complementary', { name: '画布工具' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('tablist', { name: '导航配置' })).not.toBeInTheDocument();
+    await openProcessing(user);
+    expect(screen.getByRole('group', { name: '图片操作' })).toBeVisible();
+    await openPreparation('采集地图');
+    expect(screen.getByRole('region', { name: '采集属性' })).toBeVisible();
+    expect(screen.queryByRole('group', { name: '图片操作' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('navigation-processing')).not.toBeInTheDocument();
+  });
+  it('取色器取原图像素，可直接设为二值化阈值', async () => {
+    const user = userEvent.setup();
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByRole('combobox', { name: '地图项目' });
+
+    const railBox = screen.getByRole('complementary', { name: '工具' });
+    await user.click(within(railBox).getByRole('button', { name: '取色器' }));
+    expect(screen.getByTestId('navigation-map')).toHaveAttribute('data-tool', 'color');
+    const sampler = screen.getByRole('region', { name: '取色器属性' });
+    expect(sampler).toBeVisible();
+    expect(screen.getByTestId('navigation-main-surface')).toContainElement(sampler);
+    expect(screen.getByRole('complementary', { name: '当前步骤工作面' })).not.toContainElement(sampler);
+
+    const map = screen.getByTestId('navigation-map');
+    fireEvent.pointerDown(map, { button: 0, clientX: 60, clientY: 40, pointerId: 1 });
+    fireEvent.pointerUp(map, { button: 0, clientX: 60, clientY: 40, pointerId: 1 });
+
+    await waitFor(() => expect(nav.pixel).toHaveBeenCalled());
+    // 取色后自动打开浮动取色器，读数立刻可见
+    expect(await screen.findByText('#c8781e')).toBeVisible();
+
+    await user.click(screen.getByRole('button', { name: '设为阈值' }));
+    await waitFor(() =>
+      expect(nav.save).toHaveBeenCalledWith(
+        'm1',
+        expect.objectContaining({
+          processing: { ...PROCESSING, threshold: 134 },
+        }),
+      ),
+    );
+  });
+
+  it('点「路点」后在地图上单击就加一个路点，并防抖保存', async () => {
+    const user = userEvent.setup();
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByRole('combobox', { name: '地图项目' });
+
+    await user.click(screen.getByRole('button', { name: '路点' }));
+    const map = screen.getByTestId('navigation-map');
+    fireEvent.pointerDown(map, { button: 0, clientX: 120, clientY: 80, pointerId: 1 });
+    fireEvent.pointerUp(map, { button: 0, clientX: 120, clientY: 80, pointerId: 1 });
+
+    await user.click(screen.getByRole('button', { name: '路点' }));
+    expect(screen.getByRole('textbox', { name: '路点名称 1' })).toHaveValue('路点 1');
+    expect(screen.getByTestId('navigation-map')).toHaveAttribute('data-tool', 'waypoint');
+    await waitFor(() => expect(nav.save).toHaveBeenCalled(), { timeout: 2000 });
+    expect(nav.save).toHaveBeenCalledWith(
+      'm1',
+      expect.objectContaining({
+        waypoints: [expect.objectContaining({ name: '路点 1' })],
+      }),
+    );
+  });
+
+  it('ignores old image drafts and never restores them over capture', async () => {
+    const user = userEvent.setup();
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '当前地图选择' })).toHaveValue('m1'));
+    expect(screen.getByRole('complementary', { name: '工具' })).toBeVisible();
+    await openPreparation('采集地图');
+    expect(screen.getByRole('region', { name: '采集属性' })).toBeVisible();
+    expect(screen.queryByRole('group', { name: '图片操作' })).not.toBeInTheDocument();
+
+    await openPreparation('图像处理');
+    await waitFor(() => expect(screen.getByRole('button', { name: '旋转90°' })).toBeEnabled());
+    expect(screen.queryByRole('checkbox', { name: '二值化' })).not.toBeInTheDocument();
+    expect(screen.getByRole('group', { name: '图片操作' })).toBeVisible();
+
+    await openPreparation('采集地图');
+    expect(screen.getByRole('region', { name: '采集属性' })).toBeVisible();
+    expect(screen.queryByRole('group', { name: '图片操作' })).not.toBeInTheDocument();
+    await openProcessing(user);
+    await waitFor(() => expect(screen.getByRole('button', { name: '旋转90°' })).toBeEnabled());
+    expect(screen.queryByRole('checkbox', { name: '二值化' })).not.toBeInTheDocument();
+    expect(nav.save).not.toHaveBeenCalled();
+  });
+
+  it('processes the same mounted map from the existing toolbar without a second page or canvas', async () => {
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByRole('combobox', { name: '地图项目' });
+    const canvas = screen.getByTestId('navigation-map');
+    const toolbar = screen.getByRole('complementary', { name: '工具' });
+    await openProcessing(userEvent.setup());
+    expect(screen.getByTestId('navigation-map')).toBe(canvas);
+    expect(canvas).toBeVisible();
+    expect(screen.getByRole('complementary', { name: '工具' })).toBe(toolbar);
+    expect(toolbar).toContainElement(screen.getByRole('button', { name: '旋转90°' }));
+    expect(toolbar).toContainElement(screen.getByRole('button', { name: 'OCR' }));
+    const imageActions = screen.getByRole('group', { name: '图片操作' });
+    expect(toolbar).toContainElement(imageActions);
+    expect(imageActions).toContainElement(screen.getByRole('button', { name: '下载' }));
+    expect(screen.queryByRole('complementary', { name: '图片属性' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '图片工具详情' })).not.toBeInTheDocument();
+    for (const name of ['亮度', '对比度']) expect(screen.queryByRole('spinbutton', { name })).not.toBeInTheDocument();
+    for (const name of ['灰度', '二值化']) expect(screen.queryByRole('checkbox', { name })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '另存地图' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: /导出格式|图片格式/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('img', { name: '副本预览' })).not.toBeInTheDocument();
+    expect(screen.getByLabelText('地图底栏')).toBeVisible();
+    await waitFor(() => expect(screen.getByRole('button', { name: '旋转90°' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: '旋转90°' }));
+    await waitFor(() => expect(imageApi.render).toHaveBeenLastCalledWith('m1', { rotate: 90 }));
+    await waitFor(() => expect(screen.getByRole('img', { name: '导航地图' })).toHaveAttribute('src', 'data:image/png;base64,IMAGE'));
+    expect(screen.getByTestId('navigation-map')).toBe(canvas);
+    fireEvent.click(screen.getByRole('button', { name: '处理' }));
+    expect(screen.queryByRole('group', { name: '图片操作' })).not.toBeInTheDocument();
+    expect(screen.getByRole('img', { name: '导航地图' })).toHaveAttribute('src', 'data:image/png;base64,IMAGE');
+    fireEvent.click(screen.getByRole('button', { name: '处理' }));
+    expect(screen.queryByRole('checkbox', { name: '灰度' })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: '撤销' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }));
+    await waitFor(() => expect(imageApi.render).toHaveBeenLastCalledWith('m1', {}));
+    expect(screen.getByTestId('navigation-map')).toBe(canvas);
+    expect(nav.save).not.toHaveBeenCalled();
+  });
+  it('failed pending save keeps the current map selected and does not delete data', async () => {
+    nav.list.mockResolvedValue({ maps: [SUMMARY, { ...SUMMARY, id: 'm2', name: '璃月' }] });
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '当前地图选择' })).toHaveValue('m1'));
+    fireEvent.click(screen.getByRole('button', { name: '路点' }));
+    const map = screen.getByTestId('navigation-map');
+    fireEvent.pointerDown(map, { button: 0, clientX: 120, clientY: 80, pointerId: 1 });
+    fireEvent.pointerUp(map, { button: 0, clientX: 120, clientY: 80, pointerId: 1 });
+    nav.save.mockRejectedValueOnce(new Error('保存失败'));
+    fireEvent.change(screen.getByRole('combobox', { name: '当前地图选择' }), { target: { value: 'm2' } });
+    await waitFor(() => expect(screen.getAllByRole('alert').some(alert => alert.textContent?.includes('保存失败'))).toBe(true));
+    expect(screen.getByRole('combobox', { name: '当前地图选择' })).toHaveValue('m1');
+    expect(nav.load).not.toHaveBeenCalledWith('m2');
+    expect(nav.remove).not.toHaveBeenCalled();
+  });
+
+  it('keeps stored maps available without destructive close or delete controls', async () => {
+    const view = render(<NavigationWorkspace onClose={() => undefined} />);
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '当前地图选择' })).toHaveValue('m1'));
+    expect(screen.queryByRole('button', { name: '删除地图' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '关闭地图 蒙德' })).not.toBeInTheDocument();
+    await openPreparation('截图或导入');
+    expect(screen.getByRole('region', { name: '地图创建工具' })).toBeVisible();
+    expect(screen.getByRole('combobox', { name: '当前地图选择' })).toHaveValue('m1');
+    view.unmount();
+    expect(nav.remove).not.toHaveBeenCalled();
+  });
+
+  it('小地图采集：框选 → 采集 → 结束保存后打开新地图', async () => {
+    const user = userEvent.setup();
+    const scannedMap = { ...MAP, id: 'm3', name: '扫描图' };
+    nav.list.mockResolvedValueOnce({ maps: [SUMMARY] });
+    nav.list.mockResolvedValue({ maps: [{ ...SUMMARY, id: 'm3', name: '扫描图' }, SUMMARY] });
+    nav.load.mockImplementation((id: string) =>
+      Promise.resolve(id === 'm3' ? { ...LOADED, map: scannedMap } : LOADED),
+    );
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByRole('combobox', { name: '地图项目' });
+
+    // 采集区域常驻右上角，不需要切换页面或页签
+    await openPreparation('采集地图');
+    expect(screen.getByTestId('capture-panel')).toBeVisible();
+    await openPreparation('采集地图');
+    await user.click(within(screen.getByTestId('capture-panel')).getByRole('button', { name: '框选区域' }));
+
+    await waitFor(() => expect(nav.capture).toHaveBeenCalledWith('dev-1', ROI));
+    expect(await screen.findByRole('img', { name: '实时选区画面' })).toBeVisible();
+
+    await user.click(screen.getByRole('button', { name: '开始采集' }));
+    await waitFor(() => expect(nav.scanStart).toHaveBeenCalledWith('dev-1', ROI, 'manual', 'default', .5, .25, undefined));
+    expect(screen.queryByRole('img', { name: '采集大图' })).not.toBeInTheDocument();
+    expect(await screen.findByRole('img', { name: '采集拼接预览' })).toBeVisible();
+    expect(await screen.findByText('10 帧 · 3s')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '结束并保存' }));
+    await waitFor(() => expect(nav.scanStop).toHaveBeenCalledWith('scan-1', '地图 2'));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '当前地图选择' })).toHaveValue('m3'));
+  });
+
+  it('drops temporary edits on tool exit without draft RPCs or discard dialogs', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    render(<NavigationWorkspace onClose={() => undefined} />); await screen.findByRole('combobox', { name: '地图项目' });
+    expect(screen.queryByRole('button', { name: '旋转90°' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: '地图网格' })).not.toBeInTheDocument();
+    await openPreparation('图像处理');
+    await screen.findByRole('group', { name: '图片操作' });
+    await waitFor(() => expect(screen.getByRole('button', { name: '旋转90°' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: '旋转90°' }));
+    await waitFor(() => expect(imageApi.render).toHaveBeenLastCalledWith('m1', { rotate: 90 }));
+    await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '目标跟随' })); await Promise.resolve(); });
+    await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '路线寻路' })); await Promise.resolve(); });
+    expect(confirm).not.toHaveBeenCalled(); expect(screen.getByTestId('navigation-map')).toBeVisible();
+    await openPreparation('图像处理');
+    await waitFor(() => expect(imageApi.render).toHaveBeenLastCalledWith('m1', {}));
+    expect(screen.getByRole('button', { name: '撤销' })).toBeDisabled();
+    confirm.mockRestore();
+  });
+  it('defaults to runtime and opens bounded waypoint details without hiding runtime', async () => {
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByTestId('navigation-map');
+    expect(screen.queryByRole('navigation', { name: '地图工作区' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '采集属性' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '开始寻路' })).not.toBeInTheDocument();
+    const runtime = screen.getByRole('button', { name: '配置朝向感知' });
+    expect(screen.getByRole('button', { name: '规划路线' })).not.toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '路点' }));
+    expect(screen.getByTestId('navigation-map')).toHaveAttribute('data-tool', 'waypoint');
+    expect(screen.getByRole('button', { name: '规划路线' })).toBeVisible();
+    expect(runtime).toBeVisible();
+    expect(screen.getByTestId('navigation-waypoints').closest('[data-panel="路点"]')).toHaveClass('max-h-72', 'overflow-y-auto');
+    fireEvent.click(screen.getByText('路点属性', { selector: 'summary' }));
+    expect(screen.getByRole('button', { name: '规划路线' })).not.toBeVisible();
+    expect(runtime).toBeVisible();
+  });
+
+  it('new map names before opening a blank draft and processing hides external config', async () => {
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByTestId('navigation-map');
+    await createDraft();
+    expect(screen.queryByRole('region', { name: '地图创建工具' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('navigation-map')).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '采集属性' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '录制地图' }));
+    expect(screen.getByRole('region', { name: '采集属性' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '取消新建' }));
+    expect(screen.getByRole('button', { name: '配置朝向感知' })).toBeVisible();
+    const sidebar = screen.getByRole('complementary', { name: '当前步骤工作面' });
+    await openPreparation('图像处理');
+    expect(sidebar).not.toBeVisible();
+    expect(sidebar).toHaveAttribute('inert');
+    await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '目标跟随' })); await Promise.resolve(); });
+    await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '路线寻路' })); await Promise.resolve(); });
+    expect(screen.getByTestId('navigation-map')).toBeVisible();
+    expect(screen.queryByRole('group', { name: '图片操作' })).not.toBeInTheDocument();
+  });
+  it('switches execution tabs in place and exposes distinct target and heading configuration', async () => {
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByRole('combobox', { name: '地图项目' });
+      expect(screen.getByRole('tab', { name: '路线寻路' })).toHaveAttribute('aria-selected', 'true');
+    await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '目标跟随' })); await Promise.resolve(); });
+    expect(screen.getByRole('button', { name: '框选目标标记' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '设置角色箭头' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: '框选视角拖动区域' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('移动跟随'));
+    fireEvent.change(screen.getByRole('spinbutton', { name: '目标跟随时限' }), { target: { value: '90' } });
+    expect(screen.queryByRole('button', { name: '去配置路线' })).not.toBeInTheDocument();
+    await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '路线寻路' })); await Promise.resolve(); });
+    expect(screen.getByRole('button', { name: '新建地图' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: '框选目标标记' })).not.toBeInTheDocument();
+    await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '目标跟随' })); await Promise.resolve(); });
+    expect(screen.getByRole('spinbutton', { name: '目标跟随时限' })).toHaveValue(90);
+    expect(screen.queryByRole('group', { name: '寻路模式' })).not.toBeInTheDocument();
+    expect(within(screen.getByTestId('navigation-depth-panel')).getByRole('button', { name: '开始深度预览' })).toBeVisible();
+  });
+  it('keeps target mode free of map navigation and restores the route step', async () => {
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByRole('combobox', { name: '地图项目' });
+    fireEvent.click(screen.getByRole('button', { name: '选择' }));
+    await screen.findByRole('button', { name: '配置朝向感知' });
+    await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '目标跟随' })); await Promise.resolve(); });
+    expect(screen.queryByRole('navigation', { name: '地图工作区' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('complementary', { name: '工具' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('complementary', { name: '当前步骤工作面' })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: '框选目标标记' })).toHaveLength(1);
+    await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '路线寻路' })); await Promise.resolve(); });
+    expect(screen.getByRole('button', { name: '配置朝向感知' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '配置朝向感知' })).toBeVisible();
+  });
+  it('opens existing heading reference controls inside target following', async () => {
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByRole('combobox', { name: '地图项目' });
+    await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '目标跟随' })); await Promise.resolve(); });
+    const panel = screen.getByRole('region', { name: '方向感知' });
+    expect(within(panel).getByRole('button', { name: '设置角色箭头' })).toBeVisible();
+    expect(within(panel).queryByRole('checkbox', { name: '连续识别' })).not.toBeInTheDocument();
+  });
+  it('renders direction alignment safely without a map or selected target', async () => {
+    nav.list.mockResolvedValue({ maps: [] });
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByRole('combobox', { name: '地图项目' });
+    expect(screen.queryByRole('button', { name: '测试方向对齐' })).not.toBeInTheDocument();
+    await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '目标跟随' })); await Promise.resolve(); });
+    expect(within(screen.getByRole('complementary', { name: '目标跟随配置' })).getByRole('button', { name: '目标居中' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: '选取对齐目标' })).not.toBeInTheDocument();
+    expect(screen.queryByText('界面发生错误')).not.toBeInTheDocument();
+  });
+  it('enters target execution without creating or selecting a map', async () => {
+    nav.list.mockResolvedValue({ maps: [] });
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByRole('combobox', { name: '地图项目' });
+    await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '目标跟随' })); await Promise.resolve(); });
+    expect(screen.getByRole('button', { name: '框选目标标记' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: '开始寻路' })).not.toBeInTheDocument();
+    expect(nav.create).not.toHaveBeenCalled();
+    expect(screen.queryByRole('group', { name: '寻路模式' })).not.toBeInTheDocument();
+    const depth = within(screen.getByTestId('navigation-depth-panel')).getByRole('region', { name: '深度预览面板' });
+    expect(within(depth).getByRole('button', { name: '开始深度预览' })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('complementary', { name: '目标跟随配置' })).not.toContainElement(depth);
+    expect(screen.getByTestId('navigation-target-screen')).not.toContainElement(depth);
+    await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '路线寻路' })); await Promise.resolve(); });
+    expect(depth).not.toBeVisible();
+  });
+  it('clean image controls switch back to navigation without discard prompt', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    render(<NavigationWorkspace onClose={() => undefined} />); await screen.findByRole('combobox', { name: '地图项目' });
+    await openPreparation('图像处理');
+    await screen.findByRole('group', { name: '图片操作' });
+    await waitFor(() => expect(screen.getByRole('button', { name: '裁剪' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: '裁剪' }));
+    await screen.findByRole('spinbutton', { name: '裁剪X' });
+    await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '目标跟随' })); await Promise.resolve(); });
+    await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '路线寻路' })); await Promise.resolve(); });
+    expect(screen.getByTestId('navigation-map')).toBeVisible(); expect(confirm).not.toHaveBeenCalled(); confirm.mockRestore();
+  });
+  it('单箭头未设置区域和参考前不能检测，不再显示目标管理列表', async () => {
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByRole('combobox', { name: '地图项目' });
+    expect(screen.queryByRole('textbox', { name: '新目标名称' })).toBeNull();
+    expect(screen.queryByRole('radio')).toBeNull();
+    await waitFor(() => { perceptionPanel(); expect(screen.getByRole('button', { name: '设置角色箭头' })).toBeEnabled(); });
+    expect(screen.queryByRole('button', { name: '识别一次' })).not.toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: '连续识别' })).toBeDisabled();
+    expect(perception.save).not.toHaveBeenCalled();
+    expect(nav.facing).not.toHaveBeenCalled();
+  });
+
+  it('已配置方向只保留指南针，悬停和键盘焦点展开且不重做检测', async () => {
+    loadedWithProfile();
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByTestId('navigation-map');
+    perceptionPanel();
+    fireEvent.click(await screen.findByRole('button', { name: '识别一次' }));
+    await screen.findByText('已识别 · 画面朝向 90.0°');
+    const overlay = screen.getByRole('region', { name: '朝向感知配置' });
+    fireEvent.pointerLeave(overlay);
+    expect(screen.getByRole('img', { name: '朝向指南针' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: '识别一次' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: '配置朝向感知' })).not.toBeInTheDocument();
+    expect(screen.getByTestId('compass-needle')).toHaveAttribute('transform', 'rotate(90 72 72)');
+    fireEvent.pointerEnter(overlay);
+    expect(screen.getByRole('button', { name: '识别一次' })).toBeVisible();
+    fireEvent.pointerLeave(overlay);
+    const compact = screen.getByLabelText('展开朝向配置');
+    fireEvent.focus(compact);
+    const test = screen.getByRole('button', { name: '识别一次' });
+    fireEvent.focus(test);
+    fireEvent.pointerLeave(overlay);
+    expect(test).toBeVisible();
+    fireEvent.keyDown(test, { key: 'Escape' });
+    expect(screen.queryByRole('button', { name: '识别一次' })).not.toBeInTheDocument();
+    expect(compact).toHaveFocus();
+    expect(perception.observe).toHaveBeenCalledTimes(1);
+  });
+  it.each([{ status: 'not_found', label: '未找到箭头' }, { status: 'ambiguous', label: '方向不明确' }, { status: 'unconfigured', label: '' }] as const)('识别变为$status仍保留空指南针，悬停才展开且不额外识别', async ({ status, label }) => {
+    loadedWithProfile();
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByTestId('navigation-map');
+    perceptionPanel();
+    fireEvent.click(await screen.findByRole('button', { name: '识别一次' }));
+    await screen.findByText('已识别 · 画面朝向 90.0°');
+    perception.observe.mockResolvedValueOnce({ ...OBSERVATION, status, selected: null, candidates: [] });
+    fireEvent.click(screen.getByRole('button', { name: '识别一次' }));
+    await waitFor(() => expect(screen.queryByTestId('perception-direction')).not.toBeInTheDocument());
+    const overlay = screen.getByRole('region', { name: '朝向感知配置' });
+    fireEvent.pointerLeave(overlay);
+    const compass = screen.getByRole('img', { name: '朝向指南针' });
+    expect(compass).toBeVisible();
+    expect(compass.querySelector('[data-testid="compass-needle"]')).toBeNull();
+    expect(compass.closest('figure')?.querySelector('figcaption')).toBeNull();
+    expect(screen.queryByRole('button', { name: '识别一次' })).not.toBeInTheDocument();
+    fireEvent.pointerEnter(overlay);
+    expect(screen.getByRole('button', { name: '识别一次' })).toBeVisible();
+    if (label) expect(within(overlay).getByText(label)).toBeVisible();
+    expect(perception.observe).toHaveBeenCalledTimes(2);
+  });
+  it('关闭浮层的未完成标注先确认，拒绝后保留编辑与未保存资料', async () => {
+    loadedWithProfile();
+    vi.mocked(useNavigationStore.getState().requestRoiPick).mockResolvedValueOnce([0.1, 0.1, 0.2, 0.2]);
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByTestId('navigation-map');
+    perceptionPanel();
+    fireEvent.click(await screen.findByRole('button', { name: '重新设置箭头' }));
+    const editor = await screen.findByRole('application', { name: '箭头设置画面' });
+    expect(screen.getAllByTestId('perception-inline-reference')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: '关闭朝向感知' }));
+    const confirmation = within(await screen.findByRole('alertdialog'));
+    fireEvent.click(confirmation.getByRole('button', { name: '取消' }));
+    expect(screen.getByRole('application', { name: '箭头设置画面' })).toBe(editor);
+    expect(perception.save).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '关闭朝向感知' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '放弃标注' }));
+    await waitFor(() => expect(screen.queryByRole('region', { name: '朝向感知配置' })).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: '配置朝向感知' }));
+    expect(await screen.findByText('未保存')).toBeVisible();
+    expect(perception.save).not.toHaveBeenCalled();
+  });
+  it('执行配置打开朝向面板并可返回，不自动框选或调用旧轮廓检测', async () => {
+    const user = userEvent.setup();
+    loadedWithProfile();
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    perceptionPanel();
+    await waitFor(() => { perceptionPanel(); expect(screen.getByRole('button', { name: '识别一次' })).toBeEnabled(); });
+    const overlay = screen.getByRole('region', { name: '朝向感知配置' });
+    expect(overlay).toHaveClass('absolute', 'left-2', 'top-12', 'w-80', 'overflow-hidden');
+    expect(overlay.closest('[data-dock-panel]')).toHaveAttribute('data-dock-panel', 'map');
+    expect(screen.getByRole('complementary', { name: '当前步骤工作面' })).not.toContainElement(perceptionPanel());
+    expect(screen.getByRole('tab', { name: '路线配置' })).toBeVisible();
+    const back = screen.getByRole('button', { name: '关闭朝向感知' });
+    await user.click(back);
+    expect(screen.getByRole('tab', { name: '路线配置' })).toBeVisible();
+    await user.click(screen.getByRole('button', { name: '配置朝向感知' }));
+    expect(perceptionPanel()).toBeVisible();
+    expect(nav.facing).not.toHaveBeenCalled();
+    expect(perception.observe).not.toHaveBeenCalled();
+    expect(useNavigationStore.getState().requestRoiPick).not.toHaveBeenCalled();
+    expect(screen.getByTestId('navigation-map')).toHaveAttribute('data-tool', 'select');
+  });
+
+  it('标注使用冻结中栏画面，取消不写盘且恢复地图', async () => {
+    const user = userEvent.setup();
+    loadedWithProfile();
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    perceptionPanel();
+    await waitFor(() => { perceptionPanel(); expect(screen.getByRole('button', { name: '识别一次' })).toBeEnabled(); });
+    await user.click(screen.getByRole('button', { name: '重新设置箭头' }));
+    const editor = await screen.findByRole('application', { name: '箭头设置画面' });
+    expect(editor.querySelector('image')).toHaveAttribute('href', 'data:image/png;base64,FROZEN');
+    expect(screen.getByTestId('navigation-map')).toBeVisible();
+    expect(within(perceptionPanel()).getByRole('application', { name: '箭头设置画面' })).toBe(editor);
+    expect(screen.getAllByRole('application', { name: '箭头设置画面' })).toHaveLength(1);
+    expect(nav.capture).toHaveBeenCalledExactlyOnceWith('dev-1', ROI);
+    expect(screen.queryByRole('button', { name: '识别一次' })).not.toBeInTheDocument();
+    await user.click(within(screen.getByRole('region', { name: '箭头方向设置' })).getByRole('button', { name: /^取消$/ }));
+    expect(screen.queryByRole('application', { name: '箭头设置画面' })).toBeNull();
+    expect(screen.getByTestId('navigation-map')).toBeVisible();
+    expect(perception.save).not.toHaveBeenCalled();
+    expect(nav.save).not.toHaveBeenCalled();
+  });
+
+  it('保存人工样本绑定冻结帧并显式CAS保存资料，不重抓或改地图', async () => {
+    const user = userEvent.setup();
+    loadedWithProfile();
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    perceptionPanel();
+    await waitFor(() => { perceptionPanel(); expect(screen.getByRole('button', { name: '识别一次' })).toBeEnabled(); });
+    await user.click(screen.getByRole('button', { name: '重新设置箭头' }));
+    const editor = await screen.findByRole('application', { name: '箭头设置画面' });
+    vi.spyOn(editor, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 200, height: 200, right: 200, bottom: 200, x: 0, y: 0, toJSON: () => ({}) });
+    fireEvent.load(editor.querySelector('image')!);
+    const drag = (x: number, y: number, tx: number, ty: number): void => {
+      fireEvent.pointerDown(editor, { clientX: x, clientY: y, pointerId: 1, button: 0 });
+      fireEvent.pointerMove(editor, { clientX: tx, clientY: ty, pointerId: 1, button: 0 });
+      fireEvent.pointerUp(editor, { clientX: tx, clientY: ty, pointerId: 1, button: 0 });
+    };
+    expect(screen.getByRole('button', { name: '方向' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '确认并测试' })).toBeDisabled();
+    expect(editor.querySelector('polygon')).toBeNull();
+    expect(perception.save).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: '矩形' }));
+    drag(40, 40, 120, 120);
+    expect(screen.getByRole('button', { name: '方向' })).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: '方向' }));
+    fireEvent.pointerDown(editor, { clientX: 140, clientY: 80, pointerId: 2, button: 0 });
+    await user.click(screen.getByRole('button', { name: '确认并测试' }));
+    expect(screen.queryByRole('application', { name: '箭头设置画面' })).toBeNull();
+    expect(screen.queryByText('样本 2')).toBeNull();
+    await waitFor(() => expect(perception.save).toHaveBeenCalledTimes(1));
+    expect(within(perceptionPanel()).getByRole('button', { name: '识别一次' })).toBeEnabled();
+    const [id, expectedRevision, saved] = perception.save.mock.calls[0] as [string, number, PerceptionProfile];
+    expect(id).toBe('m1');
+    expect(expectedRevision).toBe(3);
+    expect(saved.targets[0]?.samples[0]).toMatchObject({ image: 'data:image/png;base64,FROZEN', width: 200, height: 200, polygon: [[0.2, 0.2], [0.6, 0.2], [0.6, 0.6], [0.2, 0.6]] });
+    expect(saved.targets[0]?.samples[0]?.center[0]).toBeCloseTo(0.4);
+    expect(saved.targets[0]?.samples[0]?.center[1]).toBeCloseTo(0.4);
+    expect(saved.targets[0]?.samples[0]?.tip[0]).toBeCloseTo(0.7);
+    expect(saved.targets[0]?.samples[0]?.tip[1]).toBeCloseTo(0.4);
+    expect(nav.capture).toHaveBeenCalledTimes(1);
+    expect(nav.save).not.toHaveBeenCalled();
+    perceptionPanel();
+    await waitFor(() => { perceptionPanel(); expect(screen.getByRole('button', { name: '识别一次' })).toBeEnabled(); });
+  });
+
+  it('preserves dirty perception when task switching is cancelled and discards only after confirmation', async () => {
+    const user = userEvent.setup();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    try {
+      render(<NavigationWorkspace onClose={() => undefined} />);
+      await waitFor(() => expect(within(perceptionPanel()).getByRole('button', { name: '设置角色箭头' })).toBeEnabled());
+      await user.click(within(perceptionPanel()).getByRole('button', { name: '设置角色箭头' }));
+      await screen.findByRole('application', { name: '箭头设置画面' });
+      await user.click(within(screen.getByRole('region', { name: '箭头方向设置' })).getByRole('button', { name: /^取消$/ }));
+      expect(within(perceptionPanel()).getByText('未保存')).toBeVisible();
+      const loads = perception.load.mock.calls.length;
+      await user.click(screen.getByRole('tab', { name: '目标跟随' }));
+      const dialog = await screen.findByRole('alertdialog');
+       expect(dialog).toHaveTextContent('当前目标配置尚未保存，切换任务将丢弃修改。');
+       expect(confirm).not.toHaveBeenCalled();
+       await user.click(within(dialog).getByRole('button', { name: '取消' }));
+      expect(screen.getByRole('tab', { name: '路线寻路' })).toHaveAttribute('aria-selected', 'true');
+      expect(within(perceptionPanel()).getByText('未保存')).toBeVisible();
+      expect(perception.load).toHaveBeenCalledTimes(loads);
+      expect(perception.save).not.toHaveBeenCalled();
+      await user.click(screen.getByRole('tab', { name: '目标跟随' }));
+      await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '放弃修改并继续' }));
+      await waitFor(() => expect(screen.getByRole('tab', { name: '目标跟随' })).toHaveAttribute('aria-selected', 'true'));
+      await waitFor(() => expect(perception.load).toHaveBeenLastCalledWith({ deviceId: 'dev-1' }));
+      expect(perception.save).not.toHaveBeenCalled();
+    } finally { confirm.mockRestore(); }
+  });
+
+  it('目标区域独立保存到感知资料，不改采集ROI或旧朝向配置', async () => {
+    const user = userEvent.setup();
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await waitFor(() => expect(within(perceptionPanel()).getByRole('button', { name: '设置角色箭头' })).toBeEnabled());
+    await user.click(within(perceptionPanel()).getByRole('button', { name: '设置角色箭头' }));
+    expect(await within(perceptionPanel()).findByRole('application', { name: '箭头设置画面' })).toBeVisible();
+    expect(nav.capture).toHaveBeenCalledWith('dev-1', ROI);
+    expect(perception.save).not.toHaveBeenCalled();
+    expect(nav.save).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('minimap-roi-preview')).toBeNull();
+  });
+
+  it('检测使用已保存资料并显示同帧快照和人工样本方向，不走nav.facing', async () => {
+    const user = userEvent.setup();
+    loadedWithProfile();
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    perceptionPanel();
+    await waitFor(() => { perceptionPanel(); expect(screen.getByRole('button', { name: '识别一次' })).toBeEnabled(); });
+    await user.click(screen.getByRole('button', { name: '识别一次' }));
+    expect(await within(perceptionPanel()).findByText('已识别 · 画面朝向 90.0°')).toBeVisible();
+    expect(perception.observe).toHaveBeenCalledWith('m1', { deviceId: 'dev-1' });
+    expect(within(perceptionPanel()).getByRole('img', { name: '检测快照' }).querySelector('image')).toHaveAttribute('href', OBSERVATION.image);
+    expect(within(perceptionPanel()).getByTestId('perception-direction')).toHaveAttribute('x2', '140');
+    expect(nav.facing).not.toHaveBeenCalled();
+    expect(screen.queryByRole('spinbutton', { name: '手动角度数值' })).toBeNull();
+  });
+
+  it.each([['ambiguous', '方向不明确'], ['not_found', '未找到箭头']] as const)('检测%s不显示旧成功角度', async (status, label) => {
+    const user = userEvent.setup();
+    loadedWithProfile();
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    perceptionPanel();
+    await waitFor(() => { perceptionPanel(); expect(screen.getByRole('button', { name: '识别一次' })).toBeEnabled(); });
+    await user.click(screen.getByRole('button', { name: '识别一次' }));
+    await within(perceptionPanel()).findByText('已识别 · 画面朝向 90.0°');
+    perception.observe.mockResolvedValue({ ...OBSERVATION, status, selected: null, candidates: [] });
+    await user.click(screen.getByRole('button', { name: '识别一次' }));
+    expect(await within(perceptionPanel()).findByText(label)).toBeVisible();
+    expect(within(perceptionPanel()).queryByText(/画面朝向/)).toBeNull();
+    expect(within(perceptionPanel()).queryByTestId('perception-direction')).toBeNull();
+    expect(within(perceptionPanel()).getByRole('img', { name: '检测快照' })).toBeVisible();
+  });
+
+  it('loads, saves and observes target heading by device without a map', async () => {
+    nav.list.mockResolvedValue({ maps: [] });
+    const profile: PerceptionProfile = { ...PROFILE, mapId: null, deviceId: 'dev-1', roi: [0.1, 0.1, 0.2, 0.2] };
+    perception.load.mockResolvedValue({ profile });
+    perception.observe.mockResolvedValue({ ...OBSERVATION, mapId: null, deviceId: 'dev-1' });
+    const user = userEvent.setup();
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await user.click(screen.getByRole('tab', { name: '目标跟随' }));
+    await user.click(screen.getByText('配置方向感知'));
+    const panel = within(screen.getByRole('region', { name: '方向感知' }));
+    await waitFor(() => expect(panel.getByRole('button', { name: '重新测试' })).toBeEnabled());
+    expect(perception.load).toHaveBeenLastCalledWith({ deviceId: 'dev-1' });
+    await user.click(panel.getByRole('button', { name: '重新测试' }));
+    expect(await panel.findByText('已识别 · 画面朝向 90.0°')).toBeVisible();
+    expect(perception.observe).toHaveBeenCalledWith({ deviceId: 'dev-1' }, { deviceId: 'dev-1' });
+    await user.click(panel.getByRole('button', { name: '重新设置箭头' }));
+    expect(await panel.findByRole('application', { name: '箭头设置画面' })).toBeVisible();
+    expect(panel.queryByRole('button', { name: '重新测试' })).not.toBeInTheDocument();
+    expect(perception.save).not.toHaveBeenCalled();
+    expect(panel.queryByText(/画面朝向/)).not.toBeInTheDocument();
+    expect(perception.observe).toHaveBeenCalledTimes(1);
+    expect(nav.load).not.toHaveBeenCalled();
+    expect(nav.create).not.toHaveBeenCalled();
+    expect(nav.save).not.toHaveBeenCalled();
+    expect(nav.facing).not.toHaveBeenCalled();
+  });
+
+  it('截图工具：拍摄当前画面直接建一张地图并打开', async () => {
+    const user = userEvent.setup();
+    const shot = { ...MAP, id: 'm9', name: '地图 9' };
+    nav.list.mockResolvedValueOnce({ maps: [SUMMARY] });
+    nav.list.mockResolvedValue({ maps: [{ ...SUMMARY, id: 'm9', name: '地图 9' }, SUMMARY] });
+    nav.load.mockImplementation((id: string) => Promise.resolve(id === 'm9' ? { ...LOADED, map: shot } : LOADED));
+    nav.create.mockResolvedValue({ map: shot });
+    render(<NavigationWorkspace onClose={() => undefined} />);
+    await screen.findByRole('combobox', { name: '地图项目' });
+
+    await openPreparation('截图或导入');
+    await user.click(screen.getByRole('button', { name: '拍摄当前画面' }));
+
+    await waitFor(() => expect(nav.capture).toHaveBeenCalledWith('dev-1'));
+    await waitFor(() => expect(nav.create).toHaveBeenCalledWith('地图 2', 'data:image/jpeg;base64,ROI', 'default'));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '当前地图选择' })).toHaveValue('m9'));
+  });
+});

@@ -6,19 +6,14 @@
  * 一眼分清是引擎没起来、设备没连上，还是某个面板自己写错了参数。
  *
  * 只做只读排查，不提供"随手改图"的命令（写操作都在界面上有对应的、会校验的入口）。
+ * 指令历史与执行在 `stores/console.store.ts`，和底部状态行的命令输入框共用。
  */
-import { type ReactNode, useRef, useState } from 'react';
+import { type ReactNode, useState } from 'react';
 
-import { GhostButton } from '@/layout/PanelShell';
-import { devLog, rpc } from '@/lib/rpc';
+import { GhostButton } from '@/layout/shell/PanelShell';
 import { cn } from '@/lib/utils';
+import { useConsoleStore } from '@/stores/console.store';
 import { useDeviceStore } from '@/stores/device.store';
-
-interface ConsoleLine {
-  readonly id: number;
-  readonly kind: 'input' | 'ok' | 'error';
-  readonly text: string;
-}
 
 const QUICK: Array<{ method: string; label: string; needsDevice?: boolean }> = [
   { method: 'engine.ping', label: 'engine.ping' },
@@ -32,45 +27,8 @@ export function ConsolePane(): ReactNode {
   const activeId = useDeviceStore((state) => state.activeId);
   const [method, setMethod] = useState('engine.ping');
   const [params, setParams] = useState('{}');
-  const [lines, setLines] = useState<readonly ConsoleLine[]>([]);
-  const nextId = useRef(1);
-
-  const push = (kind: ConsoleLine['kind'], text: string): void => {
-    setLines((current) => [...current.slice(-99), { id: nextId.current++, kind, text }]);
-  };
-
-  const send = async (name: string, raw: string): Promise<void> => {
-    let parsed: Record<string, unknown> = {};
-    if (raw.trim()) {
-      try {
-        parsed = JSON.parse(raw) as Record<string, unknown>;
-      } catch (error) {
-        push('error', `参数不是合法 JSON: ${String(error)}`);
-        return;
-      }
-    }
-    if (
-      'deviceId' in parsed === false &&
-      name !== 'engine.ping' &&
-      name !== 'device.list' &&
-      name !== 'project.get'
-    ) {
-      // 大多数方法都要 deviceId：不填就补当前设备，省得每次手打
-      if (activeId) {
-        parsed = { deviceId: activeId, ...parsed };
-      }
-    }
-    push('input', `${name} ${JSON.stringify(parsed)}`);
-    try {
-      const result = await rpc<unknown>(name, parsed);
-      push('ok', JSON.stringify(result, null, 2));
-      devLog(`控制台: ${name} 成功`);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      push('error', message);
-      devLog(`控制台: ${name} 失败 ${message}`);
-    }
-  };
+  const lines = useConsoleStore((state) => state.lines);
+  const run = useConsoleStore((state) => state.run);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -83,7 +41,7 @@ export function ConsolePane(): ReactNode {
             title={item.needsDevice && !activeId ? '先连接一台设备' : `发送 ${item.method}`}
             onClick={() => {
               setMethod(item.method);
-              void send(item.method, item.needsDevice ? '{}' : '{}');
+              void run(item.method, '{}');
             }}
           >
             {item.label}
@@ -91,7 +49,7 @@ export function ConsolePane(): ReactNode {
         ))}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto px-2 py-1 font-mono">
+      <div className="min-h-0 flex-1 overflow-auto px-2 py-1 font-mono" data-testid="console-lines">
         {lines.length === 0 && (
           <div className="py-6 text-center text-badge text-faint">
             发一条 RPC 看看返回值 · 参数留空 = 用当前设备（{activeId || '未连接设备'}）
@@ -129,13 +87,13 @@ export function ConsolePane(): ReactNode {
           className="h-5 min-w-0 flex-1 rounded-sm border border-line bg-canvas px-1 text-badge text-fg"
           onKeyDown={(event) => {
             if (event.key === 'Enter') {
-              void send(method, params);
+              void run(method, params);
             }
           }}
         />
         <button
           type="button"
-          onClick={() => void send(method, params)}
+          onClick={() => void run(method, params)}
           className="h-5 shrink-0 rounded-sm bg-brand px-2 text-badge font-medium text-[#0b0d12] hover:opacity-90"
         >
           发送

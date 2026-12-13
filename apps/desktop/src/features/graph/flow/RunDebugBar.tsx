@@ -8,7 +8,7 @@
 import { Pause, Play, SkipForward, Square } from 'lucide-react';
 import { type ReactNode } from 'react';
 
-import { flowStepTitle } from '@/features/graph/flow/flow-step-meta';
+import { flowStepTitle } from '@/lib/flow/flow-step-meta';
 import { activeDevice, useDeviceStore } from '@/stores/device.store';
 import { graphForDevice, useGraphStore } from '@/stores/graph.store';
 import { useSessionStore } from '@/stores/session.store';

@@ -11,24 +11,23 @@
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import os
-import pickle
-import struct
 import subprocess
 import sys
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, Any
+from typing import Any
 
 import cv2
 import numpy as np
 
+from . import worker_ipc
 from .frame import Frame
 from .geometry import Rect
+from .worker_process import spawn_worker, stop_worker
 
 logger = logging.getLogger("gamepilot.ocr")
 
@@ -74,13 +73,12 @@ class OcrBox:
 ProgressCallback = Callable[[dict[str, Any]], None]
 
 
-def _limit_runtime_threads() -> None:
-    os.environ.setdefault("OMP_NUM_THREADS", "1")
-    os.environ.setdefault("MKL_NUM_THREADS", "1")
-    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
-    os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
-    with contextlib.suppress(Exception):
-        cv2.setNumThreads(1)
+# ---------- 兼容别名（子进程基础已迁到 core/worker_ipc.py） ----------
+# 测试与历史调用点依赖 `core.ocr` 上的这些名字（见 tests/test_ocr.py），保留同名别名。
+_limit_runtime_threads = worker_ipc.limit_runtime_threads
+_ipc_write = worker_ipc.write_message
+_ipc_read_blocking = worker_ipc.read_message_blocking
+_ipc_read = worker_ipc.read_message
 
 
 def _make_rapidocr(model_dir: Path) -> Any:
@@ -98,50 +96,6 @@ def _make_rapidocr(model_dir: Path) -> Any:
         inter_op_num_threads=OCR_INTER_THREADS,
         max_side_len=MAX_OCR_FULL_SIDE,
     )
-
-
-def _ipc_write(stream: IO[bytes], obj: Any) -> None:
-    data = pickle.dumps(obj, protocol=4)
-    stream.write(struct.pack(">I", len(data)))
-    stream.write(data)
-    stream.flush()
-
-
-def _ipc_read_blocking(stream: IO[bytes]) -> Any:
-    header = stream.read(4)
-    if not header or len(header) < 4:
-        raise EOFError("OCR 子进程已关闭")
-    (size,) = struct.unpack(">I", header)
-    if size > 64 * 1024 * 1024:
-        # 帧头不可能这么大：几乎只有一种成因 —— 对面往 stdout 写了非 IPC 的东西（协议不同步）。
-        # 把前几个字节当文本带出来，比只报"消息过大"好查得多（打包版 OCR 加载失败就是这么查出来的）。
-        head = header.decode("utf-8", "replace")
-        raise RuntimeError(f"OCR 消息过大（帧头 {size} 字节，stdout 上先出现了 {head!r}：协议不同步？）")
-    buf = stream.read(size)
-    if len(buf) < size:
-        raise EOFError("OCR 消息不完整")
-    return pickle.loads(buf)
-
-
-def _ipc_read(stream: IO[bytes], timeout: float) -> Any:
-    holder: list[Any] = []
-    errors: list[BaseException] = []
-    done = threading.Event()
-
-    def run() -> None:
-        try:
-            holder.append(_ipc_read_blocking(stream))
-        except BaseException as exc:
-            errors.append(exc)
-        finally:
-            done.set()
-
-    threading.Thread(target=run, name="ocr-ipc-read", daemon=True).start()
-    if not done.wait(timeout):
-        raise TimeoutError("OCR 子进程响应超时")
-    if errors:
-        raise errors[0]
-    return holder[0]
 
 
 def _worker_command() -> list[str]:
@@ -343,19 +297,7 @@ class OcrManager:
         proc = self._worker
         self._worker = None
         self._worker_ready.clear()
-        if proc is None:
-            return
-        for pipe in (proc.stdin, proc.stdout):
-            if pipe is not None:
-                with contextlib.suppress(Exception):
-                    pipe.close()
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=2.0)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=1.0)
+        stop_worker(proc)
 
     def _spawn_worker(self) -> None:
         model_dir = resolve_model_dir()
@@ -368,16 +310,7 @@ class OcrManager:
             if self._worker_alive() and self._worker_ready.is_set():
                 return
             self._stop_worker()
-            creationflags = 0x08000000 if os.name == "nt" else 0
-            proc = subprocess.Popen(
-                _worker_command(),
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=None,
-                env=os.environ.copy(),
-                close_fds=True,
-                creationflags=creationflags,
-            )
+            proc = spawn_worker(_worker_command(), env=os.environ.copy(), stderr=None)
             self._worker = proc
             self._worker_error = None
         stdout = proc.stdout

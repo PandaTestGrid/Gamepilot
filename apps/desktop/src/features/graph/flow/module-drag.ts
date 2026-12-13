@@ -6,7 +6,7 @@ import {
   moduleDragPayload,
   parseModuleDragPayload,
 } from '@/features/graph/flow/module-palette-drag';
-import type { PaletteModule } from '@/features/graph/flow/flow-step-meta';
+import type { PaletteModule } from '@/lib/flow/flow-step-meta';
 
 export {
   FLOW_MODULE_MIME,

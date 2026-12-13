@@ -1,0 +1,28 @@
+vi.mock('@/features/device/screen/screen-portal-host', () => ({ useScreenPortalHost: () => document.body }));
+import { fireEvent, render, screen } from '@testing-library/react';
+import { expect, it, vi } from 'vitest';
+import { useSessionStore } from '@/stores/session.store';
+import { useGameProfileStore } from '@/stores/gameProfile.store';
+import { TargetFollowPane } from './TargetFollowPane';
+const api = vi.hoisted(() => ({ start: vi.fn(), stop: vi.fn() }));
+vi.mock('./config/use-target-follow', () => ({ useTargetFollow: () => ({ ...api, busy: false, snapshot: null, error: '' }) }));
+vi.mock('@/lib/rpc/nav', () => ({ captureNavFrame: () => Promise.resolve({ image: 'data:image/png;base64,REF', width: 800, height: 450 }) }));
+vi.mock('./config/TargetReferencePicker', () => ({ TargetReferencePicker: ({ onSelect }: { onSelect: (roi: readonly [number,number,number,number]) => void }) => <button onClick={() => onSelect([.2,.2,.1,.1])}>确认目标标记</button> }));
+it('centers the marker using camera only even with movement disabled and uncalibrated', async () => {
+  useSessionStore.setState({ ready: { d: true } });
+  useGameProfileStore.setState({ activeId: 'p', profiles: [{ id: 'p', name: '映射', packageName: '', note: '', joystick: { enabled: false, centerX: .2, centerY: .7, radius: .1 }, camera: { centerX: .8, centerY: .4 } }] });
+  render(<TargetFollowPane deviceId="d" />);
+  fireEvent.click(screen.getByRole('button', { name: '框选目标标记' }));
+  fireEvent.click(await screen.findByRole('button', { name: '确认目标标记' }));
+  fireEvent.click(screen.getByText('移动跟随'));
+  expect(screen.getByRole('checkbox', { name: '已确认画面前向与摇杆方向' })).not.toBeChecked();
+  expect(screen.getByRole('button', { name: '目标居中' })).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: '目标居中' }));
+  expect(screen.queryByRole('button', { name: '选取对齐目标' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '确认测试' })).not.toBeInTheDocument();
+  expect(api.start).toHaveBeenCalledWith(expect.objectContaining({ targetRoi: [.2,.2,.1,.1], referenceImage: 'data:image/png;base64,REF', centerOnly: true, continuousCenter: false, maxSeconds: 10 }));
+  expect(api.start.mock.calls[0]?.[0]).toHaveProperty('keyboardMapping.id', 'p');
+  expect(api.start.mock.calls[0]?.[0]).not.toHaveProperty('camera');
+  expect(api.start.mock.calls[0]?.[0]).not.toHaveProperty('joystick');
+  expect(api.start.mock.calls[0]?.[0]).not.toHaveProperty('perceptionMapId');
+});

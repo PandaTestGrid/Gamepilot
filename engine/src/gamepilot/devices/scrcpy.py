@@ -1,16 +1,16 @@
-"""scrcpy 投屏通道（客户端实现，协议对齐 scrcpy 3.3.4 的 server）。
+"""scrcpy 投屏通道（客户端实现，协议对齐 scrcpy 5.0.1 的 server）。
 
-adb screencap PNG 太慢；本模块走 H.264 视频流 + 控制 socket（对齐 scrcpy 3.3.4）。
+adb screencap PNG 太慢；本模块走 H.264 视频流 + 控制 socket（对齐 scrcpy 5.0.1）。
 
-协议要点（源码依据：scrcpy v3.3.4 server/DesktopConnection.java、device/Streamer.java、
+协议要点（源码依据：scrcpy v5.0.1 server/DesktopConnection.java、device/Streamer.java、
 app/src/control_msg.c）：
 
 1. socket 名：`scrcpy`（scid=-1）或 `scrcpy_%08x`；`tunnel_forward=true` 时**服务端**建 LocalServerSocket，
    客户端按 **video → audio → control** 的顺序去 connect；
 2. 服务端在第一个 socket 上先写 1 个 dummy 字节（`send_dummy_byte`）；
-3. 视频 socket 上先发 64 字节设备名（`send_device_meta`），
-   再发 12 字节视频头：codec id / width / height（`send_codec_meta`）；
-4. 之后每包 12 字节帧头：8 字节 `pts|flags`（bit63=config、bit62=keyframe）+ 4 字节 size；
+3. 视频 socket 上先发 64 字节设备名，再发 4 字节 codec id；
+4. v5 每条记录 12 字节头：bit63=session 时为 flags(u32)/width(u32)/height(u32)，无 payload；
+   其它记录为 pts|flags(u64) + size(u32) + payload，bit62=config、bit61=keyframe；
 5. 控制 socket 上是定长二进制报文；触摸报文 32 字节：
    `type(1) action(1) pointerId(8) x(4) y(4) w(2) h(2) pressure(2) actionButton(4) buttons(4)`。
 """
@@ -18,7 +18,10 @@ app/src/control_msg.c）：
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import io
 import logging
+import math
 import os
 import random
 import re
@@ -27,12 +30,17 @@ import struct
 import subprocess
 import threading
 import time
+import zipfile
+from collections import Counter
 from typing import Any
 
 import numpy as np
 
 from ..core.bezier_trajectory import play_swipe_path, play_tap, resolve_swipe_points
+from .android_virtual_display import package_name
 from .base import normalize_touch_point, validate_touch_identity, validate_touch_owner
+from .proc import run_capture
+from .scrcpy_clipboard import ClipboardReader
 
 
 def _env_int(name: str, default: int) -> int:
@@ -66,7 +74,9 @@ def _env_float(name: str, default: float) -> float:
 logger = logging.getLogger("gamepilot.devices.scrcpy")
 
 # 与 vendor/scrcpy-server 的版本严格对应（协议随版本变化）
-SCRCPY_VERSION = "3.3.4"
+SCRCPY_VERSION = "5.0.1"
+# 官方 v5.0.1 server 的 SHA-256（与 packaging/fetch_release_assets.py 的固定值一致）。
+SCRCPY_SERVER_SHA256 = "764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536"
 SOCKET_NAME = "scrcpy"
 
 # 设备上 scrcpy server 的 Java 主类：用来从 `ps` 输出里认出残留进程
@@ -85,17 +95,59 @@ _FORWARD_RE = re.compile(r"^(?P<serial>\S+)\s+tcp:(?P<port>\d+)\s+localabstract:
 MSG_INJECT_KEYCODE = 0
 MSG_INJECT_TEXT = 1
 MSG_INJECT_TOUCH = 2
+MSG_INJECT_SCROLL = 3
+MSG_SET_CLIPBOARD = 9
+MSG_SET_DISPLAY_POWER = 10
+MSG_START_APP = 16
+# v5.0.1 app/src/control_msg.h / control/ControlMessageReader.java:
+# 最大控制报文 256 KiB，SET_CLIPBOARD 头占 14 字节（长度按 UTF-8 字节计算）。
+CLIPBOARD_TEXT_MAX_LENGTH = (1 << 18) - 14
 ACTION_DOWN = 0
 ACTION_UP = 1
 POINTER_ID_MOUSE = 1  # 与参考实现一致（scrcpy 客户端里鼠标事件用固定 pointer id）
 BUTTON_PRIMARY = 1  # AMOTION_EVENT_BUTTON_PRIMARY
 
-PACKET_FLAG_CONFIG = 1 << 63
-PACKET_FLAG_KEY_FRAME = 1 << 62
+PACKET_FLAG_SESSION = 1 << 63
+PACKET_FLAG_CONFIG = 1 << 62
+PACKET_FLAG_KEY_FRAME = 1 << 61
 
 
-def find_server_jar() -> str | None:
-    """按优先级找 scrcpy-server：环境变量 → 仓库 vendor → 系统安装的 scrcpy。"""
+def _validate_uint32(name: str, value: int) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 0xFFFFFFFF:
+        raise ValueError(f"{name} 必须是 0..4294967295 的整数")
+
+
+def validate_key_event(action: str, keycode: int, repeat: int = 0, metastate: int = 0) -> None:
+    """校验实时键盘输入；控制器与通道共享，不能隐式转换或截断。"""
+    if not isinstance(action, str) or action not in ("down", "up"):
+        raise ValueError("action 必须是 down/up")
+    for name, value in (("keycode", keycode), ("repeat", repeat), ("metastate", metastate)):
+        _validate_uint32(name, value)
+
+
+_SERVER_VERSION_RE = re.compile(rb"(?<![0-9])([0-9]+\.[0-9]+\.[0-9]+)(?![0-9])")
+
+
+def _server_version_from_jar(payload: bytes) -> str | None:
+    """读 scrcpy-server（zip）里 classes.dex 内嵌的 server 版本，仅用于校验与报错。"""
+    try:
+        with zipfile.ZipFile(io.BytesIO(payload)) as bundle:
+            dex = bundle.read("classes.dex")
+    except (KeyError, OSError, zipfile.BadZipFile):
+        return None
+    counts = Counter(_SERVER_VERSION_RE.findall(dex))
+    if not counts:
+        return None
+    # dex 里还有构建工具/Java 版本；官方包里 server 版本出现次数最多。次数并列就不猜。
+    ranked = counts.most_common(2)
+    if len(ranked) == 2 and ranked[0][1] == ranked[1][1]:
+        return None
+    raw = ranked[0][0]
+    return raw.decode("ascii") if isinstance(raw, bytes) else None
+
+
+def _candidate_server_jars() -> list[str]:
+    """按优先级列出 scrcpy-server 可能的位置：环境变量 → 仓库 vendor → 系统安装的 scrcpy。"""
     import shutil
 
     from gamepilot.runtime_paths import vendor_scrcpy_server
@@ -116,10 +168,67 @@ def find_server_jar() -> str | None:
         root = os.environ.get(env_key)
         if root:
             candidates.append(os.path.join(root, "scrcpy", "scrcpy-server"))
+    seen: set[str] = set()
+    ordered: list[str] = []
     for candidate in candidates:
-        if candidate and os.path.isfile(candidate):
-            return candidate
-    return None
+        if candidate and candidate not in seen:
+            seen.add(candidate)
+            ordered.append(candidate)
+    return ordered
+
+
+def _check_server_jar(candidates: list[str]) -> tuple[str | None, list[str]]:
+    """在候选路径里找与客户端协议同版本的 server，返回（可用路径，被拒绝的路径与版本）。"""
+    rejected: list[str] = []
+    for candidate in candidates:
+        if not os.path.isfile(candidate):
+            continue
+        try:
+            with open(candidate, "rb") as handle:
+                payload = handle.read()
+        except OSError:
+            logger.debug("读 scrcpy-server 失败: %s", candidate, exc_info=True)
+            continue
+        if hashlib.sha256(payload).hexdigest() == SCRCPY_SERVER_SHA256:
+            return candidate, rejected
+        version = _server_version_from_jar(payload)
+        if version == SCRCPY_VERSION:
+            logger.debug("scrcpy-server 非官方校验值但版本一致: %s", candidate)
+            return candidate, rejected
+        rejected.append(f"{candidate}（{version or '无法识别版本'}）")
+    return None, rejected
+
+
+def _server_jar_hint() -> str:
+    """server 缺失时给可操作的下一步：开发态补下载，发布态重装。"""
+    try:
+        from gamepilot.runtime_paths import frozen_bundle_root
+
+        frozen = frozen_bundle_root() is not None
+    except Exception:
+        frozen = False
+    if frozen:
+        return "请重新安装 GamePilot（内置 server 缺失或被安全软件拦截）"
+    return "开发态请先执行 `cd engine && uv run python packaging/fetch_release_assets.py` 下载内置 server"
+
+
+def find_server_jar() -> str:
+    """找与客户端协议版本一致的 scrcpy-server；找不到或版本不符时抛出可操作的错误。
+
+    协议随 server 版本变化。系统里另装的 scrcpy（例如 Homebrew 的 3.3.3）连上后
+    server 会因版本不符直接退出，客户端只能看到「连不上 socket」，真正原因被埋掉，
+    所以这里先校验版本，把不匹配的候选排除并说清楚。
+    """
+    jar, rejected = _check_server_jar(_candidate_server_jars())
+    if jar is not None:
+        return jar
+    if rejected:
+        raise RuntimeError(
+            f"scrcpy-server 版本不匹配：需要 {SCRCPY_VERSION}；找到 "
+            + "、".join(rejected)
+            + f"。{_server_jar_hint()}，或删除系统里的旧版 scrcpy"
+        )
+    raise RuntimeError(f"未找到 scrcpy-server（需要 {SCRCPY_VERSION}）。{_server_jar_hint()}")
 
 
 def _adb_quiet(adb_path: str, serial: str, *args: str, timeout: float = 8.0) -> subprocess.CompletedProcess[str] | None:
@@ -129,15 +238,7 @@ def _adb_quiet(adb_path: str, serial: str, *args: str, timeout: float = 8.0) -> 
         command += ["-s", str(serial)]
     command += [str(arg) for arg in args]
     try:
-        return subprocess.run(
-            command,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-            stdin=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        return run_capture(command, timeout=timeout)
     except Exception:
         logger.debug("adb %s 执行失败（清理残留进程时忽略）", " ".join(args[:2]), exc_info=True)
         return None
@@ -225,6 +326,8 @@ class ScrcpyChannel:
         bit_rate: int = 20_000_000,
         connect_timeout: float = 8.0,
         display_id: int | None = None,
+        new_display: str | None = None,
+        start_app: str | None = None,
     ) -> None:
         self.serial = serial
         self.adb_path = adb_path
@@ -241,6 +344,10 @@ class ScrcpyChannel:
         # 多屏设备的模拟器（MuMu 这类）会把每个标签页放到一块独立的虚拟屏上：
         # `display_id` = 只镜像那一块屏（视频与输入事件都跟着走）。None = 默认屏。
         self.display_id = display_id
+        self.new_display = new_display
+        self.start_app = start_app
+        if new_display is not None and display_id is not None:
+            raise ValueError("new_display 与 display_id 不能同时设置")
 
         self.video_size: tuple[int, int] = (0, 0)
         self.fps = 0.0
@@ -250,6 +357,7 @@ class ScrcpyChannel:
         self._frame_lock = threading.Lock()
         self._frame_event = threading.Event()
         self._control: socket.socket | None = None
+        self._clipboard_reader = ClipboardReader()
         self._control_lock = threading.RLock()
         self._control_error: str | None = None
         self._control_closed = False
@@ -271,9 +379,8 @@ class ScrcpyChannel:
     def start(self) -> None:
         import av  # 延迟导入：没有 PyAV 时由调用方回退到 adb 截图
 
-        # 上一轮引擎异常退出会在设备上留下 server；它们占着编码器，首帧会越来越慢
-        # （见 clean_stale_servers 的说明）。本进程第一次连这台设备时才清，多屏互不误杀。
-        ensure_device_clean(self.serial, self.adb_path)
+        # Never kill another client's server on connect; close() targets this scid only.
+        # Orphans from a previous process must be managed explicitly, not guessed from ps.
         self._port = _free_port()
         self._push_server()
         self._adb("forward", f"tcp:{self._port}", f"localabstract:{self.socket_name}")
@@ -310,12 +417,14 @@ class ScrcpyChannel:
 
         # 64 字节设备名
         _read_exactly(self._video, 64)
-        # 12 字节视频头：codec id + width + height
-        header = _read_exactly(self._video, 12)
-        codec_id, width, height = struct.unpack(">III", header)
-        if codec_id == 0:
-            raise RuntimeError("服务端拒绝了视频流（可能是采集被占用）")
-        self.video_size = (width, height)
+        # v5: codec id only, followed by a session record (not a frame payload).
+        codec_id = struct.unpack(">I", _read_exactly(self._video, 4))[0]
+        if codec_id != 0x68323634:
+            raise RuntimeError(f"不支持的 scrcpy 视频 codec: {codec_id:#x}")
+        self._session_meta(_read_exactly(self._video, 12))
+        width, height = self.video_size
+        if self.start_app:
+            self.start_application(self.start_app)
         logger.info("scrcpy 视频就绪: codec=%s %sx%s", hex(codec_id), width, height)
 
         self._video.settimeout(None)  # 握手完毕：解码线程要长时间阻塞读
@@ -336,6 +445,8 @@ class ScrcpyChannel:
         self._stop.set()
         for sock in (self._video, self._control):
             if sock is not None:
+                with contextlib.suppress(OSError, AttributeError):
+                    sock.shutdown(socket.SHUT_RDWR)  # Wake explicit clipboard receive immediately.
                 with contextlib.suppress(OSError):
                     sock.close()
         if self._decoder_thread is not None:
@@ -426,6 +537,15 @@ class ScrcpyChannel:
                 self._active_touches.clear()
                 self._legacy_touch = None
                 raise
+
+    def start_application(self, package: str) -> None:
+        """Ask the current official server controller to launch on its own display.
+
+        scrcpy 5.0.1 START_APP: type u8, UTF-8 byte length u8, package bytes.
+        No client-side display guessing, adb launch, or connection replacement.
+        """
+        raw = package_name(package).encode("utf-8")
+        self._send_control(bytes((MSG_START_APP, len(raw))) + raw)
 
     def _finger_packet(self, action: int, pointer_id: int, x: float, y: float) -> bytes:
         width, height = self.video_size
@@ -518,6 +638,41 @@ class ScrcpyChannel:
         """归一化坐标点击：HID 式 down / 微移 / up，不是 adb tap。"""
         play_tap(self.touch, (x_norm, y_norm), duration, path)
 
+    def key_event(self, action: str, keycode: int, repeat: int = 0, metastate: int = 0) -> None:
+        """注入单次键盘 down/up，保留自动重复次数和 Android 修饰键状态。"""
+        validate_key_event(action, keycode, repeat, metastate)
+        self._send_control(
+            struct.pack(
+                ">BBIII", MSG_INJECT_KEYCODE, ACTION_DOWN if action == "down" else ACTION_UP, keycode, repeat, metastate
+            )
+        )
+
+    def scroll(self, x: float, y: float, hscroll: float, vscroll: float, buttons: int = 0) -> None:
+        """在归一化坐标处滚动；轴值单位为 Android 滚轮刻度，不是像素。"""
+        x, y = normalize_touch_point(x, y)
+        _validate_uint32("buttons", buttons)
+        for value in (hscroll, vscroll):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise ValueError("滚轮轴值必须是有限数字")
+        width, height = self.video_size
+        if not 0 < width <= 0xFFFF or not 0 < height <= 0xFFFF:
+            raise RuntimeError("视频尺寸未就绪或超出 scrcpy 协议范围")
+        # v5.0.1 app/src/control_msg.c: clamp(axis / 16, -1, 1)。
+        # util/binary.h sc_float_to_i16fp: * 2^15 后向零截断，+1 特判为 0x7fff。
+        axes = [min(32767, int(min(16.0, max(-16.0, value)) * 2048)) for value in (hscroll, vscroll)]
+        self._send_control(
+            struct.pack(
+                ">BIIHHhhI",
+                MSG_INJECT_SCROLL,
+                round(x * (width - 1)),
+                round(y * (height - 1)),
+                width,
+                height,
+                *axes,
+                buttons,
+            )
+        )
+
     def key(self, keycode: int) -> None:
         """注入一个按键（返回 / Home / 任务 / 电源 …）。"""
         if self._control is None:
@@ -527,8 +682,50 @@ class ScrcpyChannel:
             assert len(payload) == 14, len(payload)
             self._send_control(payload)
 
+    def clipboard_copy(self, timeout: float = 2.0) -> str:
+        """Inject COPY and retrieve its reply, never a cached clipboard value."""
+        with self._control_guard():
+            if self._control_closed or self._control is None or self._control_error is not None:
+                raise ConnectionError(self._control_error or "控制通道未就绪")
+            control = self._control
+        return self._clipboard_reader.copy(control, self._send_control, timeout)
+
+    def screen_power(self, on: bool) -> None:
+        """Physical display power, not KEYCODE_POWER (which locks Android).
+
+        v5.0.1 uses a boolean byte, NOT the old Android mode 0/2 wire format.
+        """
+        if type(on) is not bool:
+            raise ValueError("on 必须是布尔值")
+        self._send_control(bytes((MSG_SET_DISPLAY_POWER, int(on))))
+
+    def realtime_text(self, value: str) -> None:
+        """通过设备剪贴板立即请求粘贴完整 Unicode；不走 INJECT_TEXT / ADB fallback。
+
+        scrcpy 5.0.1 SET_CLIPBOARD：type=9、u64 sequence=0（不请求 ACK）、
+        u8 paste=1、u32 UTF-8 字节长度、原始 UTF-8；全部整数为大端。
+        超过 262130 字节或含无效 Unicode 时拒绝发送，绝不截断；空串不做任何操作。
+
+        兼容性限制（官方 Controller.setClipboard）：自动 PASTE 需要 Android >= 7
+        (API 24)，次屏输入需要 Android >= 10；旧版本仅设置剪贴板，不能自动粘贴。
+        通道不查询 Android 版本，因此调用方必须确保满足这些条件。会覆盖设备剪贴板，
+        且目标控件必须获得焦点并支持粘贴（密码框/游戏自绘输入可能不支持）。
+        返回仅表示 socket 发送成功，不表示设备 ACK、剪贴板写入或目标控件已接收；
+        设备剪贴板服务/ROM 权限也可能拒绝操作，本方法不伪造成功确认。
+        协议依据：v5.0.1 app/src/control_msg.{c,h}、
+        server/.../control/{ControlMessageReader,Controller}.java。
+        """
+        if not isinstance(value, str):
+            raise ValueError("value 必须是字符串")
+        if not value:
+            return
+        raw = value.encode("utf-8")  # strict：不能用替换字符悄悄丢失无效 surrogate。
+        if len(raw) > CLIPBOARD_TEXT_MAX_LENGTH:
+            raise ValueError(f"实时文本 UTF-8 长度不能超过 {CLIPBOARD_TEXT_MAX_LENGTH} 字节")
+        self._send_control(struct.pack(">BQBI", MSG_SET_CLIPBOARD, 0, 1, len(raw)) + raw)
+
     def text(self, value: str) -> None:
-        """注入一段文本（INJECT_TEXT：u32 长度 + UTF-8 字节）。"""
+        """旧 INJECT_TEXT 接口（KeyCharacterMap 不支持完整 Unicode；实时文本请用 realtime_text）。"""
         if self._control is None:
             raise RuntimeError("控制通道未就绪")
         raw = value.encode("utf-8")
@@ -589,6 +786,12 @@ class ScrcpyChannel:
             self._send_control(payload)
             self._legacy_touch = None if action == ACTION_UP else (x, y)
 
+    def _session_meta(self, header: bytes) -> None:
+        flags, width, height = struct.unpack(">III", header)
+        if not flags & 0x80000000 or not 0 < width <= 65535 or not 0 < height <= 65535:
+            raise RuntimeError(f"无效 scrcpy session metadata: {flags:#x} {width}x{height}")
+        self.video_size = (width, height)
+
     def _decode_loop(self) -> None:
         assert self._video is not None
         started = time.time()
@@ -599,6 +802,13 @@ class ScrcpyChannel:
                 if header is None:
                     break
                 pts_and_flags, size = struct.unpack(">QI", header)
+                if pts_and_flags & PACKET_FLAG_SESSION:
+                    self._session_meta(header)
+                    # Encoder recreation/rotation starts a new decoding session.
+                    import av
+
+                    self._codec = av.CodecContext.create("h264", "r")
+                    continue
                 if size <= 0:
                     continue
                 payload = self._read_maybe(size)
@@ -662,6 +872,7 @@ class ScrcpyChannel:
             "tunnel_forward=true",
             "audio=false",
             "control=true",
+            "clipboard_autosync=false",  # Explicit GET replies only; no unsolicited/stale clipboard.
             "video=true",
             "video_codec=h264",
             # 0/负数表示不限制：直接不传，避免某些模拟器编码器不接受 0 或过高码率
@@ -671,12 +882,13 @@ class ScrcpyChannel:
             "send_device_meta=true",
             "send_frame_meta=true",
             "send_dummy_byte=true",
-            "send_codec_meta=true",
             "cleanup=false",
             "log_level=info",
         ]
+        if self.new_display is not None:
+            args.extend([f"new_display={self.new_display}", "vd_destroy_content=true", "vd_system_decorations=true"])
         if self.display_id is not None:
-            # 服务端选项名就是 display_id（scrcpy 3.x），客户端 --display-id 映射到它
+            # 服务端选项名就是 display_id，客户端 --display-id 映射到它
             args.append(f"display_id={self.display_id}")
         logger.debug("启动 scrcpy server: %s", " ".join(args))
         self._server = subprocess.Popen(
@@ -696,15 +908,7 @@ class ScrcpyChannel:
         if self.serial:
             command += ["-s", str(self.serial)]
         command += list(args)
-        result = subprocess.run(
-            command,
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-            stdin=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        result = run_capture(command, timeout=30)
         if result.returncode != 0:
             raise RuntimeError(
                 f"adb {' '.join(args[:2])} 失败：{result.stderr.strip()[:250] or result.stdout.strip()[:250]}"

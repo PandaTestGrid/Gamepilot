@@ -1,0 +1,2 @@
+[2026-12-10 15:03:53] Sysmon 目标进程: bundle=com.apple.springboard pid=93759
+[2026-12-10 15:03:54] Sysmon CPU 按 6 核归一化（PerfDog = Xcode / 核心数）

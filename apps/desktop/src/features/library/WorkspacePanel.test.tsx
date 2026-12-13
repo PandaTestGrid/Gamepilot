@@ -17,7 +17,7 @@ import userEvent from '@testing-library/user-event';
 import { type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { pickDirectory } from '@/features/library/native-dialog';
+import { pickDirectory } from '@/lib/window/native-dialog';
 import { WorkspacePanel } from '@/features/library/WorkspacePanel';
 import {
   workflowCreate,
@@ -27,11 +27,13 @@ import {
   workspaceAdd,
   workspaceList,
   workspaceRemove,
+  type WorkflowSummary,
 } from '@/lib/rpc';
 import { useDeviceStore } from '@/stores/device.store';
 import { useEngineStore } from '@/stores/engine.store';
 import { useLibraryStore } from '@/stores/library.store';
 import { useSessionStore } from '@/stores/session.store';
+import { useToastStore } from '@/stores/toast.store';
 
 const { WS_A, WS_B, WS_GONE, RECOMMENDED, WORKFLOWS, WORKSPACES, replies } = vi.hoisted(() => {
   const NOW = Math.floor(Date.now() / 1000);
@@ -49,6 +51,7 @@ const { WS_A, WS_B, WS_GONE, RECOMMENDED, WORKFLOWS, WORKSPACES, replies } = vi.
       recognizers: 4,
       templates: 5,
       modified: NOW - 5,
+      type: 'flow' as const,
     },
     {
       name: '御魂',
@@ -58,6 +61,7 @@ const { WS_A, WS_B, WS_GONE, RECOMMENDED, WORKFLOWS, WORKSPACES, replies } = vi.
       recognizers: 2,
       templates: 2,
       modified: NOW - 600,
+      type: 'policy' as const,
     },
     {
       name: '14234',
@@ -67,8 +71,10 @@ const { WS_A, WS_B, WS_GONE, RECOMMENDED, WORKFLOWS, WORKSPACES, replies } = vi.
       recognizers: 0,
       templates: 0,
       modified: NOW - 2 * 3600,
+      type: 'jev' as const,
     },
     {
+      // 老引擎没有 type：行上的小标签按「流程」兜底
       name: '老流程',
       root: `${WS_A}/老流程`,
       nodes: 1,
@@ -91,6 +97,8 @@ const { WS_A, WS_B, WS_GONE, RECOMMENDED, WORKFLOWS, WORKSPACES, replies } = vi.
       recommended: RECOMMENDED,
       items: WORKSPACES as unknown[],
     },
+    // 每个工作区 `workspace.tree {root}` 的返回（侧栏同时展开多个工作区）
+    trees: { [WS_A]: WORKFLOWS, [WS_B]: [] } as Record<string, readonly WorkflowSummary[]>,
   };
 
   return { WS_A, WS_B, WS_GONE, RECOMMENDED, WORKFLOWS, WORKSPACES, replies };
@@ -103,7 +111,9 @@ vi.mock('@/lib/rpc', async () => {
     ...actual,
     devLog: vi.fn(),
     workspaceList: vi.fn(() => Promise.resolve(replies.list)),
-    workspaceTree: vi.fn(() => Promise.resolve(tree)),
+    workspaceTree: vi.fn((root?: string) =>
+      Promise.resolve({ root: root ?? WS_A, workflows: replies.trees[root ?? WS_A] ?? [] }),
+    ),
     workspaceAdd: vi.fn(() =>
       Promise.resolve({ root: WS_B, name: 'game-b', current: '', tree, items: WORKSPACES }),
     ),
@@ -122,8 +132,13 @@ vi.mock('@/lib/rpc', async () => {
     workflowRename: vi.fn(() => Promise.resolve({ root: `${WS_A}/x`, current: '', items: WORKFLOWS })),
     workflowDuplicate: vi.fn(() => Promise.resolve({ created: `${WS_A}/x`, current: '', items: WORKFLOWS })),
     workflowDelete: vi.fn(() => Promise.resolve({ removed: `${WS_A}/斗技`, current: '', items: WORKFLOWS })),
+    workflowExport: archive.workflowExport,
+    workflowImport: archive.workflowImport,
     projectGet: vi.fn(() =>
       Promise.resolve({ root: '', graphPath: '', nodes: 0, edges: 0, recognizers: 0, templates: 0 }),
+    ),
+    graphGet: vi.fn(() =>
+      Promise.resolve({ version: 1, defaults: {}, recognizers: {}, nodes: [], edges: [] }),
     ),
   };
 });
@@ -142,6 +157,24 @@ vi.mock('@tauri-apps/api/webview', () => ({
   }),
 }));
 
+/** 原生保存/打开文件夹 + 工作流压缩包 RPC：这里只验证按钮接上了，能力本身由各自单测覆盖 */
+const archive = vi.hoisted(() => ({
+  pickSavePath: vi.fn(),
+  revealPath: vi.fn(() => Promise.resolve(true)),
+  pickFileResult: vi.fn(),
+  workflowExport: vi.fn(),
+  workflowImport: vi.fn(),
+}));
+vi.mock('@/lib/window/native-export', () => ({
+  pickSavePath: archive.pickSavePath,
+  revealPath: archive.revealPath,
+}));
+vi.mock('@/lib/window/native-dialog', async () => {
+  const actual = await vi.importActual<Record<string, unknown>>('@/lib/window/native-dialog');
+  // 只替掉「选文件」；「选目录」保持真实（jsdom 里必然 unavailable → 面板走手输兜底，已有用例依赖它）
+  return { ...actual, pickFileResult: archive.pickFileResult };
+});
+
 /** 区域是**常驻内容**（不再是浮层）：直接渲染，没有"打开/关闭"这回事 */
 function Harness(): ReactNode {
   return <WorkspacePanel />;
@@ -152,11 +185,14 @@ const switchWorkflow = vi.fn((): Promise<void> => Promise.resolve());
 describe('工作区区域（右栏 Tab 的本体内容）', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    useToastStore.setState({ toasts: [] });
     replies.list = { active: WS_A, recommended: RECOMMENDED, items: WORKSPACES };
+    replies.trees = { [WS_A]: WORKFLOWS, [WS_B]: [] };
     useEngineStore.setState({ status: 'ready', missingMethods: [] });
     useLibraryStore.setState({
       workspaceRoot: WS_A,
       workflows: WORKFLOWS,
+      workflowLists: { [WS_A]: WORKFLOWS, [WS_B]: [] },
       workspaces: WORKSPACES,
       recommendedWorkspace: RECOMMENDED,
       error: null,
@@ -205,7 +241,20 @@ describe('工作区区域（右栏 Tab 的本体内容）', () => {
     expect(screen.queryByText('项目')).not.toBeInTheDocument();
   });
 
-  it('当前工作流的行带 aria-current（圆点也标成当前），其他行不带', async () => {
+  it('标题不折行：右栏拖窄时「工作区」保持一行，「添加」只留 ＋', () => {
+    render(<Harness />);
+
+    // 标题栏是容器查询的容器：宽度看的是右栏自己，不是窗口
+    const title = screen.getByText('工作区');
+    expect(title.className).toContain('whitespace-nowrap');
+    expect(title.parentElement?.className).toContain('@container');
+    // 「添加」文字在窄容器里隐藏，只剩 ＋ 图标；按钮本身仍在（title 有完整名字）
+    const add = screen.getByTestId('workspace-add');
+    expect(add).toHaveTextContent('添加');
+    expect(within(add).getByText('添加').className).toContain('@max-[200px]:hidden');
+  });
+
+  it('当前工作流的行带 aria-current（类型 logo 标成当前），其他行不带', async () => {
     render(<Harness />);
     await screen.findByText('斗技');
 
@@ -214,10 +263,11 @@ describe('工作区区域（右栏 Tab 的本体内容）', () => {
     expect(currentRows).toHaveLength(1);
     expect(currentRows[0]?.textContent).toContain('斗技');
 
-    // 圆点：当前那条是实心的（data-current=true），其余是暗点
-    const dots = screen.getAllByTestId('workflow-dot');
-    expect(dots.filter((dot) => dot.dataset.current === 'true')).toHaveLength(1);
-    expect(dots.filter((dot) => dot.dataset.current === 'false')).toHaveLength(WORKFLOWS.length - 1);
+    // 当前态跟着文件名前面的类型 logo 走：当前那条 data-current=true 且用品牌色，其余灰
+    const icons = screen.getAllByTestId('workflow-type');
+    expect(icons.filter((icon) => icon.dataset.current === 'true')).toHaveLength(1);
+    expect(icons.filter((icon) => icon.dataset.current === 'false')).toHaveLength(WORKFLOWS.length - 1);
+    expect(icons.find((icon) => icon.dataset.current === 'true')?.className).toContain('text-brand');
   });
 
   it('工作区行只是普通一行：没有当前态标记、也没有计数/装饰', async () => {
@@ -234,16 +284,35 @@ describe('工作区区域（右栏 Tab 的本体内容）', () => {
     expect(rows[1]?.textContent).toBe('game-b');
   });
 
-  it('工作流行只显示"名字 + 相对时间"（不带节点数/边数，那是树里的）', async () => {
+  it('工作流行只显示"类型 logo + 名字 + 相对时间"（不带节点数/边数，那是树里的）', async () => {
     render(<Harness />);
     await screen.findByText('斗技');
 
     const row = screen.getAllByTestId('workspace-workflow-row')[0];
-    expect(row?.textContent).toBe('•斗技刚刚');
+    expect(row?.textContent).toBe('斗技刚刚');
 
     // 树里的 3/2 那种计数不该出现在面板
     expect(screen.queryByText('3/2')).not.toBeInTheDocument();
     expect(screen.queryByText('5/4')).not.toBeInTheDocument();
+  });
+
+  it('类型 logo 在文件名前面（像代码编辑器）；老引擎没有 type 的按「流程」兜底', async () => {
+    render(<Harness />);
+    await screen.findByText('斗技');
+
+    const rows = screen.getAllByTestId('workspace-workflow-row');
+    const icons = screen.getAllByTestId('workflow-type');
+    expect(icons).toHaveLength(WORKFLOWS.length);
+    // 图标就是行首元素，紧接着才是名字按钮（不是名字后面的徽标）
+    for (const [index, row] of rows.entries()) {
+      expect(row.firstElementChild?.firstElementChild).toBe(icons[index]);
+      expect(row.firstElementChild?.children[1]?.tagName).toBe('BUTTON');
+    }
+    // 每种类型有自己的文件图标；老数据没有 type → flow
+    expect(icons.map((icon) => icon.getAttribute('data-type'))).toEqual(['flow', 'policy', 'jev', 'flow']);
+    // 图标本身不显示文字，完整类型名放 title（行很窄）
+    expect(icons[0]?.textContent).toBe('');
+    expect(icons[1]).toHaveAttribute('title', '行为树');
   });
 
   it('添加工作区一步到位：选了/输了文件夹就直接 workspace.add（名字交给引擎取文件夹名）', async () => {
@@ -265,15 +334,17 @@ describe('工作区区域（右栏 Tab 的本体内容）', () => {
   it('从 Finder 拖文件夹进来 = 添加工作区（webview 拖拽事件给真实路径）', async () => {
     render(<Harness />);
     await screen.findByText('game-b');
+    const hitTest = vi.fn((): HTMLElement => screen.getByTestId<HTMLElement>('workspace-list'));
+    Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: hitTest });
 
     act(() => {
-      drop.handler?.({ payload: { type: 'enter', paths: [] } });
+      drop.handler?.({ payload: { type: 'enter', paths: [], position: { x: 10, y: 10 } } });
     });
     expect(screen.getByTestId('workspace-drop-hint')).toBeInTheDocument();
 
     // 逐个登记是异步的：act 结束前把微任务冲干净（否则第二台还没发出去）
     await act(async () => {
-      drop.handler?.({ payload: { type: 'drop', paths: [WS_B, '/Users/me/game-c'] } });
+      drop.handler?.({ payload: { type: 'drop', paths: [WS_B, '/Users/me/game-c'], position: { x: 10, y: 10 } } });
       await Promise.resolve();
     });
 
@@ -344,7 +415,43 @@ describe('工作区区域（右栏 Tab 的本体内容）', () => {
     await user.type(input, '新工作流甲');
     await user.click(screen.getByRole('button', { name: '创建' }));
 
-    await waitFor(() => expect(workflowCreate).toHaveBeenCalledWith('新工作流甲'));
+    await waitFor(() => expect(workflowCreate).toHaveBeenCalledWith('新工作流甲', 'flow'));
+  });
+
+  it('新建工作流可以选类型：默认「状态机」，选「行为树」后 workflow.create 带 type: policy', async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+
+    await screen.findByText('斗技');
+    const rows = screen.getAllByTestId('workspace-row');
+    const first = rows[0];
+    expect(first).toBeDefined();
+    await user.click(within(first as HTMLElement).getByTestId('workspace-new-session'));
+
+    // 三选一：状态机 / 行为树 / AI，默认选中状态机（不加任何说明段落）
+    const group = await screen.findByRole('radiogroup', { name: '类型' });
+    expect(within(group).getByTestId('workflow-type-flow')).toHaveAttribute('aria-checked', 'true');
+    expect(within(group).getByTestId('workflow-type-policy')).toHaveAttribute('aria-checked', 'false');
+    expect(
+      within(group)
+        .getAllByRole('radio')
+        .map((radio) => radio.textContent),
+    ).toEqual(['状态机', '行为树', 'AI']);
+    // 三个选项各带自己的图标（与标签/列表保持一致的类型图标）
+    expect(
+      within(group)
+        .getAllByRole('radio')
+        .map((radio) => radio.querySelector('[data-testid="workflow-type-icon"]')?.getAttribute('data-type')),
+    ).toEqual(['flow', 'policy', 'jev']);
+
+    await user.click(within(group).getByTestId('workflow-type-policy'));
+    expect(within(group).getByTestId('workflow-type-policy')).toHaveAttribute('aria-checked', 'true');
+    expect(within(group).getByTestId('workflow-type-flow')).toHaveAttribute('aria-checked', 'false');
+
+    await user.type(await screen.findByPlaceholderText('例如 斗技'), '行为树甲');
+    await user.click(screen.getByRole('button', { name: '创建' }));
+
+    await waitFor(() => expect(workflowCreate).toHaveBeenCalledWith('行为树甲', 'policy'));
   });
 
   it('当前工作区行尾的 ＋：不重复切工作区，同样先起名再建；取消则什么都不建', async () => {
@@ -385,6 +492,41 @@ describe('工作区区域（右栏 Tab 的本体内容）', () => {
     expect(toggler).toBeDefined();
     await user.click(toggler as HTMLElement);
     expect(screen.getAllByTestId('workspace-workflow-row')).toHaveLength(WORKFLOWS.length);
+  });
+
+  it('每个工作区各自展开/收起：展开一个不会把另一个收起来', async () => {
+    const user = userEvent.setup();
+    replies.trees[WS_B] = [
+      {
+        name: 'b-斗技',
+        root: `${WS_B}/b-斗技`,
+        nodes: 1,
+        edges: 0,
+        recognizers: 0,
+        templates: 0,
+        modified: 0,
+      },
+    ];
+    useLibraryStore.setState({ workflowLists: { [WS_A]: WORKFLOWS, [WS_B]: replies.trees[WS_B] } });
+    render(<Harness />);
+
+    expect(await screen.findByText('斗技')).toBeInTheDocument();
+    const rows = screen.getAllByTestId('workspace-row');
+    const second = rows[1];
+    expect(second).toBeDefined();
+    const disclosure = within(second as HTMLElement).getByTestId('workspace-disclosure');
+    expect(disclosure).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText('b-斗技')).toBeInTheDocument();
+
+    await user.click(disclosure);
+    expect(disclosure).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('b-斗技')).not.toBeInTheDocument();
+    expect(screen.getByText('斗技')).toBeInTheDocument();
+
+    await user.click(disclosure);
+    expect(screen.getByText('b-斗技')).toBeInTheDocument();
+    expect(screen.getByText('斗技')).toBeInTheDocument();
+    expect(workspaceAdd).not.toHaveBeenCalled();
   });
 
   it('搜索：按名字过滤工作区与工作流（本地过滤）', async () => {
@@ -516,7 +658,8 @@ describe('工作区区域（右栏 Tab 的本体内容）', () => {
     expect(within(liveRow as HTMLElement).queryByText('运行中')).not.toBeInTheDocument();
     expect(within(liveRow as HTMLElement).getByTestId('run-live-dot')).toBeInTheDocument();
     expect(within(liveRow as HTMLElement).queryByTestId('run-busy-spinner')).not.toBeInTheDocument();
-    expect(within(liveRow as HTMLElement).queryByTestId('workflow-dot')).not.toBeInTheDocument();
+    // 运行中：行首让位给运行点（类型 logo 收起，右栏不像文件列表那样再挤一个图标）
+    expect(within(liveRow as HTMLElement).queryByTestId('workflow-type')).not.toBeInTheDocument();
   });
 
   it('展开运行中的工作流：点设备名跳转且列表不收起，也可以直接停', async () => {
@@ -615,7 +758,12 @@ describe('工作区区域（右栏 Tab 的本体内容）', () => {
   });
 
   it('有工作区但没有工作流：工作区行照常在，只是没有工作流行（不炸、不重复列表）', async () => {
-    useLibraryStore.setState({ workspaceRoot: WS_A, workflows: [] });
+    replies.trees = { [WS_A]: [], [WS_B]: [] };
+    useLibraryStore.setState({
+      workspaceRoot: WS_A,
+      workflows: [],
+      workflowLists: { [WS_A]: [], [WS_B]: [] },
+    });
     render(<Harness />);
 
     expect(await screen.findByText('我的工作区')).toBeInTheDocument();
@@ -640,25 +788,78 @@ describe('工作区区域（右栏 Tab 的本体内容）', () => {
   });
 
   it('读不回来的工作流在列表里标出来，而不是静默当空图', () => {
+    const broken = [
+      {
+        name: '坏图',
+        root: `${WS_A}/坏图`,
+        nodes: 0,
+        edges: 0,
+        recognizers: 0,
+        templates: 0,
+        modified: 0,
+        error: '边 e1 的 from 节点不存在: n_gone',
+      },
+    ];
     useLibraryStore.setState({
       workspaceRoot: WS_A,
-      workflows: [
-        {
-          name: '坏图',
-          root: `${WS_A}/坏图`,
-          nodes: 0,
-          edges: 0,
-          recognizers: 0,
-          templates: 0,
-          modified: 0,
-          error: '边 e1 的 from 节点不存在: n_gone',
-        },
-      ],
+      workflows: broken,
+      workflowLists: { [WS_A]: broken, [WS_B]: [] },
     });
     render(<Harness />);
 
     const badge = screen.getByTestId('workflow-error');
     expect(badge).toHaveTextContent('读不了');
     expect(badge).toHaveAttribute('title', expect.stringContaining('from 节点不存在'));
+  });
+
+  it('导出工作流：选 .zip 路径后让引擎打包整个目录，toast 报完整路径并可打开所在文件夹', async () => {
+    const user = userEvent.setup();
+    archive.pickSavePath.mockResolvedValue({ kind: 'picked', path: 'S:\\game\\导出\\斗技.zip' });
+    archive.workflowExport.mockResolvedValue({
+      target: 'S:\\game\\导出\\斗技.zip',
+      files: 12,
+      bytes: 4096,
+    });
+    render(<Harness />);
+    const [row] = await screen.findAllByTestId('workspace-workflow-row');
+
+    await user.click(within(row as HTMLElement).getByTitle('导出工作流压缩包（含模板）'));
+
+    await waitFor(() => expect(archive.workflowExport).toHaveBeenCalledTimes(1));
+    expect(archive.pickSavePath).toHaveBeenCalledWith(
+      expect.objectContaining({ suggestedName: '斗技.zip', extensions: ['zip'] }),
+    );
+    // 导出的是这个工作流的**目录**（模板、清单都在里面），不是内存里的 graph JSON
+    expect(archive.workflowExport).toHaveBeenCalledWith(`${WS_A}/斗技`, 'S:\\game\\导出\\斗技.zip');
+
+    // 反馈走右下角 toast，不再在面板里印一行字
+    expect(screen.queryByText(/已导出/)).not.toBeInTheDocument();
+    const [toast] = useToastStore.getState().toasts;
+    expect(toast?.tone).toBe('success');
+    expect(toast?.message).toBe('已导出到 S:\\game\\导出\\斗技.zip');
+
+    toast?.actions?.[0]?.onClick();
+    expect(archive.revealPath).toHaveBeenCalledWith('S:\\game\\导出\\斗技.zip');
+  });
+
+  it('导入工作流：选 .zip 后引擎解压成新工作流、刷新并切过去，toast 报名字', async () => {
+    const user = userEvent.setup();
+    archive.pickFileResult.mockResolvedValue({ kind: 'picked', path: 'S:\\下载\\斗技.zip' });
+    archive.workflowImport.mockResolvedValue({
+      created: `${WS_A}/斗技-导入`,
+      current: `${WS_A}/斗技-导入`,
+      items: WORKFLOWS,
+    });
+    render(<Harness />);
+    const [row] = await screen.findAllByTestId('workspace-workflow-row');
+
+    await user.click(within(row as HTMLElement).getByTitle('导入工作流压缩包（.zip）'));
+
+    await waitFor(() => expect(archive.workflowImport).toHaveBeenCalledWith('S:\\下载\\斗技.zip'));
+    await waitFor(() => expect(switchWorkflow).toHaveBeenCalledWith(`${WS_A}/斗技-导入`));
+
+    const [toast] = useToastStore.getState().toasts;
+    expect(toast?.tone).toBe('success');
+    expect(toast?.message).toBe('已导入「斗技-导入」');
   });
 });

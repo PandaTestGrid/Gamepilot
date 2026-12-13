@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkflowSummary } from '@/lib/rpc';
 import { useEngineStore } from '@/stores/engine.store';
 import { useLibraryStore } from '@/stores/library.store';
+import { workflowCatalogOrNull } from '@/stores/session/library-access';
 import { useSessionStore } from '@/stores/session.store';
 import { useUiStore } from '@/stores/ui.store';
 
@@ -146,18 +147,36 @@ describe('工作区 store（v4）', () => {
     expect(useLibraryStore.getState().loading).toBe(false);
   });
 
-  it('新建工作流：workflow.create 带名字（必填），建完切过去并重拉树', async () => {
+  it('新建工作流：workflow.create 带名字（必填）+ 默认类型流程，建完切过去并重拉树', async () => {
     reply('workflow.create', { created: `${WS}/签到`, current: `${WS}/签到`, items: WORKFLOWS });
     reply('workspace.tree', TREE);
 
     const ok = await useLibraryStore.getState().createWorkflow('签到');
 
     expect(ok).toBe(true);
-    expect(calls('workflow.create')).toEqual([{ name: '签到' }]);
+    // 类型默认是「流程」（flow）：界面不选也要显式告诉引擎，免得老引擎行为不一致
+    expect(calls('workflow.create')).toEqual([{ name: '签到', type: 'flow' }]);
     // 引擎侧已经切好工作流：界面回显（syncCurrentWorkflow）+ 重拉树
     expect(syncCurrentWorkflow).toHaveBeenCalled();
     expect(calls('workspace.tree')).toHaveLength(1);
     expect(useLibraryStore.getState().workflows).toHaveLength(2);
+  });
+
+  it('新建工作流可以指定类型：行为树/流程按契约值透传', async () => {
+    reply('workflow.create', { created: `${WS}/行为树甲`, current: `${WS}/行为树甲`, items: WORKFLOWS });
+    reply('workspace.tree', TREE);
+
+    expect(await useLibraryStore.getState().createWorkflow('行为树甲', undefined, 'policy')).toBe(true);
+    expect(calls('workflow.create')).toEqual([{ name: '行为树甲', type: 'policy' }]);
+
+    replies.clear();
+    reply('workflow.create', { created: `${WS}/Jev甲`, current: `${WS}/Jev甲`, items: WORKFLOWS });
+    reply('workspace.tree', TREE);
+    expect(await useLibraryStore.getState().createWorkflow('Jev甲', undefined, 'jev')).toBe(true);
+    expect(calls('workflow.create')).toEqual([
+      { name: '行为树甲', type: 'policy' },
+      { name: 'Jev甲', type: 'jev' },
+    ]);
   });
 
   it('改名 / 复制 / 删除工作流：走 workflow.*，参数是 { dir, name? } / { dir }', async () => {
@@ -248,6 +267,61 @@ describe('工作区 store（v4）', () => {
     expect(calls('workspace.add')).toEqual([{ dir: '/w/x', name: 'x', create: false }]);
   });
 
+  it('标签来自别的工作区：切到它的工作区（带原名、create:false）再让 session 切工作流', async () => {
+    const workflow = {
+      name: '行为树',
+      root: '/w/game-b/行为树',
+      nodes: 0,
+      edges: 0,
+      recognizers: 0,
+      templates: 0,
+      modified: 0,
+    };
+    const treeB = { root: '/w/game-b', workflows: [workflow] };
+    useLibraryStore.setState({
+      workspaceRoot: WS,
+      workspaces: [
+        { name: '我的工作区', root: WS, active: true, exists: true },
+        { name: '游戏B', root: '/w/game-b', active: false, exists: true },
+      ],
+    });
+    reply('workspace.add', {
+      root: '/w/game-b',
+      name: '游戏B',
+      current: '/w/game-b/行为树',
+      tree: treeB,
+      items: [
+        { name: '我的工作区', root: WS, active: false, exists: true },
+        { name: '游戏B', root: '/w/game-b', active: true, exists: true },
+      ],
+    });
+    reply('workspace.list', {
+      active: '/w/game-b',
+      items: [
+        { name: '我的工作区', root: WS, active: false, exists: true },
+        { name: '游戏B', root: '/w/game-b', active: true, exists: true },
+      ],
+    });
+
+    expect(await workflowCatalogOrNull()?.switchToWorkflowWorkspace('/w/game-b/行为树')).toBe(true);
+    expect(calls('workspace.add')).toEqual([{ dir: '/w/game-b', name: '游戏B', create: false }]);
+    expect(useLibraryStore.getState().workspaceRoot).toBe('/w/game-b');
+  });
+
+  it('父目录不是已登记工作区：switchToWorkflowWorkspace 返回 false（工作流多半已删）', async () => {
+    useLibraryStore.setState({
+      workspaceRoot: WS,
+      workspaces: [{ name: '我的工作区', root: WS, active: true, exists: true }],
+    });
+    reply('workspace.list', {
+      active: WS,
+      items: [{ name: '我的工作区', root: WS, active: true, exists: true }],
+    });
+
+    expect(await workflowCatalogOrNull()?.switchToWorkflowWorkspace('/gone/旧行为树')).toBe(false);
+    expect(calls('workspace.add')).toEqual([]);
+  });
+
   it('移除工作区：deleteFiles 透传；列表空了 workspaceRoot 也归零', async () => {
     reply('workspace.remove', {
       active: null,
@@ -287,6 +361,8 @@ describe('工作区 store（v4）', () => {
     reply('workflow.create', null, '缺少参数 name');
     expect(await useLibraryStore.getState().createWorkflow('')).toBe(false);
     expect(useLibraryStore.getState().error).toBe('缺少参数 name');
+    // 是哪个操作失败就写哪个，不能一律冒充"读不到工作区"
+    expect(useLibraryStore.getState().errorContext).toBe('新建工作流失败');
 
     reply('workspace.add', null, '工作区必须是绝对路径: ./rel');
     expect(await useLibraryStore.getState().addWorkspace('./rel')).toBe(false);

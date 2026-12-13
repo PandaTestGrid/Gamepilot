@@ -7,6 +7,7 @@
  */
 import { create } from 'zustand';
 
+import { messageOf } from '@/lib/errors';
 import {
   type YoloComponentStatus,
   type YoloProgressPayload,
@@ -32,10 +33,6 @@ interface YoloStoreState {
   install: (source?: string) => Promise<void>;
   remove: () => Promise<void>;
   applyProgress: (payload: YoloProgressPayload) => void;
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 export const useYoloStore = create<YoloStoreState>((set, get) => ({

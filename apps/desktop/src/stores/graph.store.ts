@@ -1,460 +1,83 @@
 /**
  * 工作流 store —— **项目一份结构（flow.steps），设备只叠运行态**。
  *
- * - `graph.json` 属于当前工作流目录，与设备无关；
+ * - 工作流的清单在 `workflow.json`、流程内容按类型落盘（流程 `graph.json`），与设备无关；
  * - 画布 / 画面栏读 `graphForDevice(activeId)`：结构来自当前工作流，分数与当前节点来自该设备的 live 层；
  * - 不再在每次 refresh / 改图时给每台设备复制一整份结构（切设备、切工作流时容易看到旧图或互相覆盖）。
+ *
+ * 拆分后的文件职责：
+ *   - `graph/core.ts`        状态形状 + 图数据读写/快照工具
+ *   - `graph/live.ts`        设备 live 合并 + 视图发布（保持对象身份）
+ *   - `graph/persistence.ts` 保存队列 / 脏标记 / 撤销栈 / 节点摆位节流
+ * 本文件保留 store 门面与图数据动作；公开导出与 import 路径不变。
  */
 import { create } from 'zustand';
 
-import { coerceStr } from '@/lib/coerce';
-import { getActiveWorkflowRoot } from '@/lib/workflow-active-root';
-import { toGraphData } from '@/lib/graph-adapter';
+import { getActiveWorkflowRoot } from '@/lib/workflow/workflow-active-root';
+import { toGraphData } from '@/lib/flow/graph-adapter';
 import {
   applyPositions,
   clearStoredPositions,
   loadStoredPositions,
   preservePositions,
-  storePositions,
   storeStepPositions,
-} from '@/lib/node-positions';
-import { preloadTemplates } from '@/stores/template.store';
+} from '@/lib/flow/node-positions';
 import { devLog, graphGet, graphSave, type GraphPayload } from '@/lib/rpc';
-import { normalizeDelayMs } from '@/features/graph/flow/flow-delay-params';
+import { normalizeDelayMs } from '@/lib/flow/flow-delay-params';
 import {
   appendPaletteModule,
   insertPaletteModuleAfter as buildInsertPaletteModuleAfter,
   insertPaletteModuleBefore as buildInsertPaletteModuleBefore,
   storePositionsForInsertedSteps,
   type PaletteInsertOutcome,
-} from '@/features/graph/flow/flow-palette-insert';
-import { disconnectSteps } from '@/features/graph/flow/flow-disconnect';
-import { structureFromCanvasLink, structureFromStepReorder } from '@/features/graph/flow/flow-mutations';
-import { migrateFlowSteps, removeStepsFromChain } from '@/features/graph/flow/flow-structure';
-import { sanitizeCondParamsForSave } from '@/features/graph/flow/flow-cond-params';
-import type { FlowSourceHandleId } from '@/features/graph/flow/flow-step-ports';
-import { type PaletteModule } from '@/features/graph/flow/flow-step-meta';
-import { wrapSelectionInLoop } from '@/features/graph/flow/flow-wrap-loop';
+} from '@/lib/flow/flow-palette-insert';
+import { disconnectSteps } from '@/lib/flow/flow-disconnect';
+import { structureFromCanvasLink, structureFromStepReorder } from '@/lib/flow/flow-mutations';
+import { removeStepsFromChain } from '@/lib/flow/flow-structure';
+import { resizeParallelBranches } from '@/lib/flow/flow-parallel-resize';
+import { wrapSelectionInLoop } from '@/lib/flow/flow-wrap-loop';
+import { FLOW_EDIT_LOCKED_HINT } from '@/lib/flow/flow-edit-lock';
+import { preloadTemplates } from '@/stores/template.store';
+import type { GraphData } from '@/types';
+
 import {
-  captureFlowHistory,
-  FLOW_HISTORY_LIMIT,
-  flowStepsEqual,
-  type FlowHistoryEntry,
-} from '@/features/graph/flow/flow-history';
-import { FLOW_EDIT_LOCKED_HINT, isWorkflowLive } from '@/lib/flow-edit-lock';
-import type { FlowStep, GraphData, RecognizerView } from '@/types';
+  ensureFlowPayload,
+  flowStepsInStore,
+  mergeIncomingPayloadWithLocalFlow,
+  mergeWorkflowSnapshot,
+  normalizeSnapshotKey,
+  placed,
+  rawFor,
+  sameSelection,
+  SCRIPT_SCOPE,
+  scriptGraph,
+  type DeviceLive,
+  type GraphState,
+  type WorkflowSnapshot,
+} from './graph/core';
+import { applyLiveToGraph, liveUnchanged, patchScript, publishScript } from './graph/live';
+import {
+  currentWorkflowIsLive,
+  flushWorkflowToEngineAction,
+  remember,
+  redoFlowAction,
+  resetFlowPersistenceState,
+  saveFlowStepsAction,
+  undoFlowAction,
+} from './graph/persistence';
 
-/** 某台设备上「实时识别 + 运行指针」，不写入 graph.json */
-interface DeviceLive {
-  readonly node: string | null;
-  readonly pending: string | null;
-  readonly detections: ReadonlyArray<{ label: string; score: number; state: string }>;
-  readonly activeStepIds?: readonly string[];
-}
+// 公开导出保持原路径（`@/stores/graph.store`）零改动
+export {
+  DEFAULT_WORKFLOW_FLOW,
+  graphForDevice,
+  graphForWorkflowRoot,
+  rawFor,
+  SCRIPT_SCOPE,
+  WORKFLOW_SCOPE,
+} from './graph/core';
 
-interface WorkflowSnapshot {
-  readonly graph: GraphData;
-  readonly raw?: GraphPayload;
-}
-
-interface GraphState {
-  /** 工作流结构（`graphs[WORKFLOW_SCOPE]`）；设备 key 只在有 live 时出现 */
-  readonly graphs: Readonly<Record<string, GraphData>>;
-  readonly raws: Readonly<Record<string, GraphPayload>>;
-  readonly workflowSnapshots: Readonly<Record<string, WorkflowSnapshot>>;
-  readonly liveByDevice: Readonly<Record<string, DeviceLive>>;
-  readonly selectedNodeId: string | null;
-  readonly selectedNodeIds: readonly string[];
-  readonly ensure: (deviceId: string) => void;
-  readonly refresh: (deviceId?: string) => Promise<void>;
-  /** 换工作流 / 热重载后清掉各设备的运行态缓存（结构由下一次 load 写入） */
-  readonly clearDeviceLive: () => void;
-  readonly updateRecognizerThreshold: (deviceId: string, label: string, threshold: number) => void;
-  /** 兼容引擎仍可能带回 nodes 时的本地摆位（步骤链用 `node-positions` 的 step 键） */
-  readonly moveNode: (deviceId: string, nodeId: string, x: number, y: number) => void;
-  readonly selectNode: (nodeId: string | null) => void;
-  readonly focusNodeRequest: { readonly nodeId: string; readonly seq: number } | null;
-  readonly focusNode: (nodeId: string) => void;
-  readonly setNodeSelection: (nodeIds: readonly string[], primaryId?: string | null) => void;
-  readonly setGraph: (
-    deviceId: string,
-    graph: GraphData,
-    raw?: GraphPayload,
-    options?: {
-      resetPositions?: boolean;
-      /** 默认 true；设备连接/切设备传 false，只更新该设备 live，不覆盖 flow.steps */
-      applyStructure?: boolean;
-      /** 录模板/改名等：本地步骤链更长时不被引擎旧图覆盖 */
-      preferLocalFlowIfLonger?: boolean;
-    },
-  ) => void;
-  readonly setVariables: (
-    deviceId: string,
-    variables: Record<string, { type?: string; value?: string | number | boolean }>,
-  ) => Promise<void>;
-  /** 更新工作流全局默认配置（写入 graph.json -> defaults） */
-  readonly patchDefaults: (patch: Record<string, unknown>) => Promise<void>;
-  readonly updateLive: (
-    deviceId: string,
-    live: {
-      node: string | null;
-      pending: string | null;
-      detections: ReadonlyArray<{ label: string; score: number; state: string }>;
-      activeStepIds?: readonly string[];
-    },
-  ) => void;
-  /** 步骤链（Automa）：整链保存 */
-  /** 把当前画布步骤链写入 graph.json 并让已连接设备热重载（运行前必须一致） */
-  readonly flushWorkflowToEngine: (options?: { force?: boolean }) => Promise<void>;
-  /** 整链保存：画布**先**更新（乐观），磁盘按顺序合并写入；只有最新一次的回包才会覆盖画布 */
-  readonly saveFlowSteps: (
-    steps: readonly FlowStep[],
-    options?: { readonly recordHistory?: boolean },
-  ) => Promise<void>;
-  /** 流程图撤销栈（当前工作流）；切工作流会清空 */
-  readonly flowUndo: readonly FlowHistoryEntry[];
-  readonly flowRedo: readonly FlowHistoryEntry[];
-  readonly flowHistoryRoot: string;
-  readonly undoFlow: () => Promise<boolean>;
-  readonly redoFlow: () => Promise<boolean>;
-  /** 追加到链尾（未接入段，需要连线才会执行） */
-  readonly appendFlowModule: (
-    module: PaletteModule,
-    options?: { position?: { x: number; y: number } },
-  ) => Promise<string | null>;
-  /** 新模块接在某模块的某个出口后面（拖到输出口 / 模块身上松手、右键插入） */
-  readonly insertFlowModuleAfter: (
-    afterStepId: string,
-    module: PaletteModule,
-    options?: { handle?: FlowSourceHandleId },
-  ) => Promise<string | null>;
-  /** 新模块插到某模块之前（拖到输入口松手） */
-  readonly insertFlowModuleBefore: (beforeStepId: string, module: PaletteModule) => Promise<string | null>;
-  readonly updateFlowStep: (
-    stepId: string,
-    patch: { type?: string; params?: Record<string, unknown>; disabled?: boolean },
-  ) => Promise<void>;
-  readonly removeFlowStep: (stepId: string) => Promise<void>;
-  readonly removeFlowSteps: (stepIds: readonly string[]) => Promise<void>;
-  readonly removeFlowStepKeepingGap: (stepId: string) => Promise<void>;
-  readonly updateRecognizerEnabled: (deviceId: string, label: string, enabled: boolean) => Promise<void>;
-  readonly updateRecognizerSearch: (deviceId: string, label: string, search: 'region' | 'full') => Promise<void>;
-  /** 多选连续模块外包 loop/loopend（M2 套循环） */
-  readonly wrapFlowSelectionInLoop: (count?: number) => Promise<string | null>;
-  /** 出口 → 入口连线；成功返回 null，被拒绝返回原因（同时写进 `flowNotice`） */
-  readonly connectFlowSteps: (
-    sourceId: string,
-    targetId: string,
-    sourceHandle?: string | null,
-    targetHandle?: string | null,
-  ) => Promise<string | null>;
-  /** 断开画布上的一条推导连线；成功返回 null，被拒绝返回原因 */
-  readonly disconnectFlowEdge: (
-    sourceId: string,
-    targetId: string,
-    sourceHandle?: string | null,
-    targetHandle?: string | null,
-  ) => Promise<string | null>;
-  readonly moveFlowStepAfter: (
-    stepId: string,
-    afterStepId: string,
-    options?: { readonly handle?: FlowSourceHandleId },
-  ) => Promise<void>;
-  readonly reorderFlowStepBefore: (stepId: string, beforeStepId: string) => Promise<void>;
-  /** 画布上的一次性提示（连线被拒、保存失败…） */
-  readonly flowNotice: { readonly id: number; readonly text: string } | null;
-  readonly reportFlowNotice: (text: string) => void;
-  readonly clearFlowNotice: (id?: number) => void;
-  readonly cacheActiveWorkflowSnapshot: () => void;
-  /** 没有当前工作流时清空画布与选中态，防止残留旧节点 */
-  readonly clearWorkflowGraph: () => void;
-  readonly removeWorkflowSnapshot: (root: string) => void;
-  readonly renameWorkflowSnapshot: (fromRoot: string, toRoot: string) => void;
-  readonly pruneWorkflowSnapshots: (keepRoots: readonly string[]) => void;
-}
-
-/** 项目级 graph 在 store 里的固定 key（与设备 id 无关） */
-export const WORKFLOW_SCOPE = '__script__';
-/** @deprecated 用 `WORKFLOW_SCOPE` */
-export const SCRIPT_SCOPE = WORKFLOW_SCOPE;
-
-export function graphForDevice(
-  state: { graphs: Readonly<Record<string, GraphData>> },
-  deviceId: string,
-): GraphData | undefined {
-  if (deviceId && state.graphs[deviceId]) {
-    return state.graphs[deviceId];
-  }
-  return state.graphs[SCRIPT_SCOPE];
-}
-
-export function rawFor(
-  state: { raws: Readonly<Record<string, GraphPayload>> },
-  _deviceId: string,
-): GraphPayload | undefined {
-  return state.raws[SCRIPT_SCOPE];
-}
-
-function normalizeSnapshotKey(value: string): string {
-  return value
-    .replace(/[\\/]+$/, '')
-    .replace(/\\/g, '/')
-    .toLowerCase();
-}
-
-/** 分屏侧栏：当前工作流走 live 图，其它标签用最近快照（引擎同时只加载一个目录）。 */
-export function graphForWorkflowRoot(
-  state: {
-    graphs: Readonly<Record<string, GraphData>>;
-    workflowSnapshots: Readonly<Record<string, WorkflowSnapshot>>;
-  },
-  workflowRoot: string,
-  deviceId: string,
-): GraphData | undefined {
-  const active = getActiveWorkflowRoot();
-  if (workflowRoot && active && normalizeSnapshotKey(workflowRoot) === normalizeSnapshotKey(active)) {
-    return graphForDevice(state, deviceId);
-  }
-  const direct = state.workflowSnapshots[workflowRoot]?.graph;
-  if (direct) {
-    return direct;
-  }
-  const key = normalizeSnapshotKey(workflowRoot);
-  for (const [k, snap] of Object.entries(state.workflowSnapshots)) {
-    if (normalizeSnapshotKey(k) === key) {
-      return snap.graph;
-    }
-  }
-  return undefined;
-}
-
-function sameSelection(
-  state: { selectedNodeId: string | null; selectedNodeIds: readonly string[] },
-  ids: readonly string[],
-  primary: string | null,
-): boolean {
-  return (
-    state.selectedNodeId === primary &&
-    state.selectedNodeIds.length === ids.length &&
-    state.selectedNodeIds.every((id, index) => id === ids[index])
-  );
-}
-
-function mergeWorkflowSnapshot(
-  state: GraphState,
-  partial: Pick<GraphState, 'graphs' | 'raws'>,
-): Partial<GraphState> {
-  const root = getActiveWorkflowRoot();
-  if (!root) {
-    return partial;
-  }
-  const script = partial.graphs[SCRIPT_SCOPE];
-  if (!script) {
-    return partial;
-  }
-  const raw = partial.raws[SCRIPT_SCOPE];
-  return {
-    ...partial,
-    workflowSnapshots: {
-      ...state.workflowSnapshots,
-      [root]: { graph: script, ...(raw ? { raw } : {}) },
-    },
-  };
-}
-
-/** 旧图没有 flow 时写入的默认触发块（打开即落盘，不再保留 nodes/edges 编辑） */
-export const DEFAULT_WORKFLOW_FLOW: GraphPayload['flow'] = {
-  steps: [{ id: 'trigger', type: 'schedule', params: { at: '09:00' } }],
-};
-
-async function ensureFlowPayload(raw: GraphPayload): Promise<GraphPayload> {
-  if (raw.flow !== undefined) {
-    const nodes = raw.nodes ?? [];
-    const edges = raw.edges ?? [];
-    if (nodes.length > 0 || edges.length > 0) {
-      return graphSave({ ...raw, nodes: [], edges: [] });
-    }
-    return raw;
-  }
-  return graphSave({
-    ...raw,
-    nodes: [],
-    edges: [],
-    flow: DEFAULT_WORKFLOW_FLOW,
-  });
-}
-
-function flowStepsFromRaw(raw: GraphPayload | undefined): FlowStep[] {
-  if (!raw?.flow?.steps) {
-    return [];
-  }
-  return raw.flow.steps.map((item) => {
-    const step = item;
-    return {
-      id: coerceStr(step.id),
-      type: coerceStr(step.type),
-      params:
-        typeof step.params === 'object' && step.params !== null
-          ? (step.params as Record<string, unknown>)
-          : {},
-      disabled: step.disabled === true,
-    };
-  });
-}
-
-/** 画布真源优先：避免 raw 被引擎旧回包写短后，改一步就把整链存成只剩触发器 */
-function flowStepsInStore(state: GraphState): FlowStep[] {
-  const fromScript = scriptGraph(state)?.flow?.steps ?? [];
-  const fromRaw = flowStepsFromRaw(rawFor(state, SCRIPT_SCOPE));
-  const steps = fromScript.length >= fromRaw.length ? fromScript : fromRaw;
-  return [...steps];
-}
-
-/** 引擎回包（录模板/改名）可能只带了磁盘上的短链，保留内存里更长的 flow */
-function mergeIncomingPayloadWithLocalFlow(incoming: GraphPayload, state: GraphState): GraphPayload {
-  const localSteps = flowStepsInStore(state);
-  const incomingSteps = flowStepsFromRaw(incoming);
-  if (localSteps.length <= incomingSteps.length) {
-    return incoming;
-  }
-  return {
-    ...incoming,
-    flow: flowStepsToPayload(localSteps),
-  };
-}
-
-function flowStepsToPayload(steps: readonly FlowStep[]): GraphPayload['flow'] {
-  return {
-    steps: migrateFlowSteps(steps).map((step) => {
-      const params =
-        step.type === 'cond' && step.params ? sanitizeCondParamsForSave(step.params) : step.params;
-      return {
-        id: step.id,
-        type: step.type,
-        ...(params && Object.keys(params).length > 0 ? { params } : {}),
-        ...(step.disabled ? { disabled: true } : {}),
-      };
-    }),
-  };
-}
-
-function scriptGraph(state: GraphState): GraphData | undefined {
-  return state.graphs[SCRIPT_SCOPE];
-}
-
-function liveUnchanged(prev: DeviceLive | undefined, live: DeviceLive): boolean {
-  if (!prev) {
-    return false;
-  }
-  if (prev.node !== live.node || prev.pending !== live.pending) {
-    return false;
-  }
-  if (prev.detections.length !== live.detections.length) {
-    return false;
-  }
-  for (let i = 0; i < prev.detections.length; i += 1) {
-    const a = prev.detections[i];
-    const b = live.detections[i];
-    if (!a || !b || a.label !== b.label || a.state !== b.state) {
-      return false;
-    }
-    if (Math.round(a.score * 1000) !== Math.round(b.score * 1000)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function applyLiveToGraph(base: GraphData, live: DeviceLive | undefined): GraphData {
-  if (!live) {
-    return base;
-  }
-  const hits = new Map(live.detections.map((item) => [item.label, item] as const));
-  const recognizers = base.recognizers.map((item) => {
-    const hit = hits.get(item.label);
-    return hit
-      ? { ...item, score: hit.score, state: hit.state as RecognizerView['state'] }
-      : { ...item, score: 0, state: 'idle' as const };
-  });
-  return {
-    ...base,
-    recognizers,
-    activeNodeId: live.node ?? base.activeNodeId,
-    pendingNodeId: live.pending,
-  };
-}
-
-function rebuildDeviceViews(
-  script: GraphData,
-  liveByDevice: Readonly<Record<string, DeviceLive>>,
-): Readonly<Record<string, GraphData>> {
-  const graphs: Record<string, GraphData> = { [SCRIPT_SCOPE]: script };
-  for (const [deviceId, live] of Object.entries(liveByDevice)) {
-    graphs[deviceId] = applyLiveToGraph(script, live);
-  }
-  return graphs;
-}
-
-function placed(payload: GraphPayload, previousScript: GraphData | undefined): GraphData {
-  const mapped = toGraphData(SCRIPT_SCOPE, payload, undefined);
-  preloadTemplates(mapped.recognizers.map((item) => item.label));
-  const withStored = applyPositions(mapped, loadStoredPositions());
-  return preservePositions(withStored, previousScript);
-}
-
-function publishFlowDraft(
-  state: GraphState,
-  steps: readonly FlowStep[],
-): Pick<GraphState, 'graphs' | 'raws'> | null {
-  const raw = rawFor(state, SCRIPT_SCOPE);
-  const script = scriptGraph(state) ?? (raw ? toGraphData(SCRIPT_SCOPE, raw, undefined) : undefined);
-  if (!script) {
-    return null;
-  }
-  const flowPayload = flowStepsToPayload(steps);
-  const nextScript: GraphData = {
-    ...script,
-    flow: { steps: [...steps] },
-  };
-  const nextRaw = raw ? { ...raw, flow: flowPayload } : undefined;
-  return publishScript(state, nextScript, nextRaw);
-}
-
-/** 画布上有尚未成功写入 graph.json 的步骤链改动（运行前据此决定要不要 flush） */
-let flowDirty = false;
-
-let writeTimer: number | undefined;
-function remember(graph: GraphData): void {
-  if (writeTimer !== undefined) {
-    window.clearTimeout(writeTimer);
-  }
-  writeTimer = window.setTimeout(() => {
-    writeTimer = undefined;
-    storePositions(graph);
-  }, 250);
-}
-
-function publishScript(
-  state: GraphState,
-  script: GraphData,
-  raw?: GraphPayload,
-): Pick<GraphState, 'graphs' | 'raws'> {
-  const graphs = rebuildDeviceViews(script, state.liveByDevice);
-  const raws = raw ? { ...state.raws, [SCRIPT_SCOPE]: raw } : state.raws;
-  return { graphs, raws };
-}
-
-function patchScript(
-  state: GraphState,
-  updater: (script: GraphData) => GraphData,
-  raw?: GraphPayload,
-): Pick<GraphState, 'graphs' | 'raws'> | null {
-  const current = scriptGraph(state);
-  if (!current) {
-    return null;
-  }
-  return publishScript(state, updater(current), raw);
-}
+let flowNoticeSeq = 0;
+let focusNodeSeq = 0;
 
 export const useGraphStore = create<GraphState>()((set, get) => ({
   graphs: {},
@@ -488,13 +111,7 @@ export const useGraphStore = create<GraphState>()((set, get) => ({
   },
 
   clearWorkflowGraph: () => {
-    if (writeTimer !== undefined) {
-      window.clearTimeout(writeTimer);
-      writeTimer = undefined;
-    }
-    pendingFlowSteps = null;
-    pendingFlowRoot = '';
-    flowDirty = false;
+    resetFlowPersistenceState();
     set({
       graphs: {},
       raws: {},
@@ -689,13 +306,49 @@ export const useGraphStore = create<GraphState>()((set, get) => ({
           : placed(payload, existingScript);
         rawForPublish = payload;
       } else if (raw && !applyStructure) {
-        // 设备连上/重连带回的 graph 与项目级 graph.json 同源，但内存里可能有未落盘步骤；
+        // 设备连上/重连带回的 graph 与工作流磁盘内容同源，但内存里可能有未落盘步骤；
         // 只叠该设备的 live，不要用这份回包覆盖 flow.steps。
         script = existingScript ?? placed(raw, undefined);
         rawForPublish = existingScript ? undefined : raw;
       } else if (!options?.resetPositions) {
         const withStored = applyPositions(graph, loadStoredPositions());
         script = preservePositions(withStored, existingScript);
+      }
+
+      // 改名：引擎回包可能只带磁盘上的短链（本地未落盘的步骤引用不会跟着改），
+      // 这里按 renamedRecognizer 把本地 flow.steps 里的 `params.rec` 一起换掉。
+      const renamed = options?.renamedRecognizer;
+      if (renamed) {
+        const renameParams = (
+          params: Readonly<Record<string, unknown>> | undefined,
+        ): Readonly<Record<string, unknown>> | undefined =>
+          params && params.rec === renamed.from ? { ...params, rec: renamed.to } : params;
+        if (script.flow) {
+          script = {
+            ...script,
+            flow: {
+              steps: script.flow.steps.map((step) => {
+                const params = renameParams(step.params);
+                return params === step.params ? step : { ...step, params };
+              }),
+            },
+          };
+        }
+        if (rawForPublish?.flow) {
+          rawForPublish = {
+            ...rawForPublish,
+            flow: {
+              steps: rawForPublish.flow.steps.map((step) => {
+                const params = renameParams(
+                  typeof step.params === 'object' && step.params !== null
+                    ? (step.params as Readonly<Record<string, unknown>>)
+                    : undefined,
+                );
+                return params === step.params ? step : { ...step, params };
+              }),
+            },
+          };
+        }
       }
 
       const liveByDevice = { ...state.liveByDevice };
@@ -708,6 +361,8 @@ export const useGraphStore = create<GraphState>()((set, get) => ({
             score: item.score,
             state: item.state,
           })),
+          // 设备连接/改名等回包带回来的高亮步骤也要保留；没有就按当前节点退化
+          activeStepIds: graph.live?.activeStepIds ?? (graph.activeNodeId ? [graph.activeNodeId] : []),
         };
       }
 
@@ -738,7 +393,7 @@ export const useGraphStore = create<GraphState>()((set, get) => ({
   },
 
   patchDefaults: async (patch) => {
-    if (await currentWorkflowIsLive()) {
+    if (currentWorkflowIsLive()) {
       get().reportFlowNotice(FLOW_EDIT_LOCKED_HINT);
       return;
     }
@@ -779,6 +434,7 @@ export const useGraphStore = create<GraphState>()((set, get) => ({
         node: live.node,
         pending: live.pending,
         detections: live.detections,
+        ...(live.activeStepIds !== undefined ? { activeStepIds: live.activeStepIds } : {}),
       };
       if (liveUnchanged(state.liveByDevice[deviceId], normalized)) {
         return state;
@@ -787,65 +443,23 @@ export const useGraphStore = create<GraphState>()((set, get) => ({
         ...state.liveByDevice,
         [deviceId]: normalized,
       };
+      // 只重算这台设备的视图：其它设备的 GraphData 保持引用，memo 才有意义
+      const previous = state.graphs[deviceId];
       return {
         liveByDevice,
-        graphs: rebuildDeviceViews(script, liveByDevice),
+        graphs: {
+          ...state.graphs,
+          [deviceId]: applyLiveToGraph(previous ?? script, normalized),
+        },
       };
     }),
 
-  flushWorkflowToEngine: async (options) => {
-    // 先等在途的保存落地：否则会拿到半新不旧的结构
-    if (saving) {
-      await saving;
-    }
-    // 已有设备在跑这份工作流：禁止 graph.save（会热重载丢掉执行指针，
-    // 第二台设备开跑同一份脚本时也会被引擎当成「改图」拒绝）。
-    if (await currentWorkflowIsLive()) {
-      return;
-    }
-    // 没有未落盘改动就不重存：重存会让引擎热重载，白白重置识别投票
-    if (!flowDirty && !options?.force) {
-      return;
-    }
-    const raw = rawFor(get(), SCRIPT_SCOPE);
-    const script = scriptGraph(get());
-    if (!raw || !script?.flow) {
-      throw new Error('还没有可同步的工作流');
-    }
-    const payload = { ...raw, flow: flowStepsToPayload(script.flow.steps) };
-    const saved = await graphSave(payload);
-    flowDirty = false;
-    set((state) =>
-      mergeWorkflowSnapshot(state, publishScript(state, placed(saved, scriptGraph(state)), saved)),
-    );
-  },
+  flushWorkflowToEngine: (options) => flushWorkflowToEngineAction(set, get, options),
 
-  saveFlowSteps: async (steps, options) => {
-    if (!rawFor(get(), SCRIPT_SCOPE)) {
-      return;
-    }
-    if (await currentWorkflowIsLive()) {
-      get().reportFlowNotice(FLOW_EDIT_LOCKED_HINT);
-      return;
-    }
-    const normalized = migrateFlowSteps(steps);
-    if (options?.recordHistory !== false) {
-      recordFlowHistory(set, get, normalized);
-    }
-    flowDirty = true;
-    // 1) 画布先更新：用户看到的永远是最新操作的结果，不用等引擎往返
-    set((state) => {
-      const patch = publishFlowDraft(state, normalized);
-      return patch ? mergeWorkflowSnapshot(state, patch) : state;
-    });
-    // 2) 磁盘合并写入（只写最新草稿），见 `drainFlowSaves`
-    pendingFlowSteps = [...normalized];
-    pendingFlowRoot = getActiveWorkflowRoot();
-    await drainFlowSaves(set, get);
-  },
+  saveFlowSteps: (steps, options) => saveFlowStepsAction(set, get, steps, options),
 
-  undoFlow: async () => applyFlowHistory(set, get, 'undo'),
-  redoFlow: async () => applyFlowHistory(set, get, 'redo'),
+  undoFlow: () => undoFlowAction(set, get),
+  redoFlow: () => redoFlowAction(set, get),
 
   appendFlowModule: async (module, options) => {
     const raw = rawFor(get(), SCRIPT_SCOPE);
@@ -907,7 +521,34 @@ export const useGraphStore = create<GraphState>()((set, get) => ({
     if (!raw?.flow && !scriptGraph(state)?.flow?.steps?.length) {
       return;
     }
-    const steps = flowStepsInStore(state).map((step) => {
+    const currentSteps = flowStepsInStore(state);
+    const target = currentSteps.find((step) => step.id === stepId);
+    // 并行分支数是**结构编辑**：改数字的同时要多退少补分支标记（只改 params 会留下孤儿标记，
+    // 或新分支没有 parallelbranch 导致解析失败）。校验/重建都交给 resizeParallelBranches。
+    if (target?.type === 'parallel' && patch.params?.branches !== undefined) {
+      const requested = Number(patch.params.branches);
+      const current = Number(target.params?.branches ?? 2);
+      if (!Number.isInteger(requested) || requested < 2 || requested > 4) {
+        get().reportFlowNotice('并行分支数必须为 2–4');
+        return;
+      }
+      if (requested !== current) {
+        const resized = resizeParallelBranches(currentSteps, stepId, requested);
+        if (!resized.ok) {
+          get().reportFlowNotice(resized.error);
+          return;
+        }
+        // 分支结构重建后仍要应用同一 patch 里的其它参数（例如完成条件 mode）
+        const steps = resized.steps.map((step) =>
+          step.id === stepId
+            ? { ...step, params: { ...step.params, ...(patch.params ?? {}) } }
+            : step,
+        );
+        await get().saveFlowSteps(steps);
+        return;
+      }
+    }
+    const steps = currentSteps.map((step) => {
       if (step.id !== stepId) {
         return step;
       }
@@ -956,7 +597,7 @@ export const useGraphStore = create<GraphState>()((set, get) => ({
   removeFlowStepKeepingGap: async (stepId) => {
     await get().removeFlowSteps([stepId]);
   },
-  updateRecognizerEnabled: async (_deviceId, label, enabled) => {
+  updateRecognizerEnabled: (_deviceId, label, enabled) => {
     set((state) => {
       const currentRaw = rawFor(state, SCRIPT_SCOPE);
       const nextRaw =
@@ -969,12 +610,51 @@ export const useGraphStore = create<GraphState>()((set, get) => ({
               },
             }
           : currentRaw;
+      // 最小 patch：只换这一个识别器对象，其它识别器 / flow / live 全部保持引用
+      // （启停是高频操作，重建整张图会让画布与素材区一起重渲染）。
+      const patchRecognizers = (items: GraphData['recognizers']): GraphData['recognizers'] =>
+        items.map((item) => (item.label === label ? { ...item, enabled } : item));
+      const script = scriptGraph(state);
+      if (!script) {
+        return currentRaw ? { raws: { ...state.raws, [SCRIPT_SCOPE]: currentRaw } } : state;
+      }
+      const graphs: Record<string, GraphData> = {
+        [SCRIPT_SCOPE]: { ...script, recognizers: patchRecognizers(script.recognizers) },
+      };
+      for (const [id, graph] of Object.entries(state.graphs)) {
+        if (id === SCRIPT_SCOPE) {
+          continue;
+        }
+        graphs[id] = { ...graph, recognizers: patchRecognizers(graph.recognizers) };
+      }
+      const raws = nextRaw ? { ...state.raws, [SCRIPT_SCOPE]: nextRaw } : state.raws;
+      return mergeWorkflowSnapshot(state, { graphs, raws });
+    });
+  },
+  updateRecognizerSearch: (_deviceId, label, search) => {
+    set((state) => {
+      const currentRaw = rawFor(state, SCRIPT_SCOPE);
+      const spec = currentRaw?.recognizers?.[label];
+      let nextRaw = currentRaw;
+      if (currentRaw && spec) {
+        const nextSpec: Record<string, unknown> = { ...spec };
+        if (search === 'full') {
+          nextSpec.search = 'full';
+        } else {
+          // 默认值不落盘（与引擎一致）：切回 region 就删掉，内容文件保持干净
+          delete nextSpec.search;
+        }
+        nextRaw = {
+          ...currentRaw,
+          recognizers: { ...currentRaw.recognizers, [label]: nextSpec },
+        };
+      }
       const next = patchScript(
         state,
         (script) => ({
           ...script,
           recognizers: script.recognizers.map((item) =>
-            item.label === label ? { ...item, enabled } : item,
+            item.label === label ? { ...item, search } : item,
           ),
         }),
         nextRaw,
@@ -982,7 +662,6 @@ export const useGraphStore = create<GraphState>()((set, get) => ({
       return next ? mergeWorkflowSnapshot(state, next) : state;
     });
   },
-  updateRecognizerSearch: async (_deviceId, _label, _search) => {},
 
   wrapFlowSelectionInLoop: async (count = 10) => {
     const steps = flowStepsInStore(get());
@@ -1078,9 +757,6 @@ export const useGraphStore = create<GraphState>()((set, get) => ({
     set((state) => (id === undefined || state.flowNotice?.id === id ? { flowNotice: null } : state)),
 }));
 
-let flowNoticeSeq = 0;
-let focusNodeSeq = 0;
-
 /** 把插入结果写进画布 + 摆位；失败就提示原因，不改任何东西 */
 async function commitInsert(
   get: () => GraphState,
@@ -1100,117 +776,4 @@ async function commitInsert(
   );
   await get().saveFlowSteps(built.steps);
   return built.primaryId;
-}
-
-// ---------------------------------------------------------------------------
-// 保存队列：连续操作（敲数字、连着拖线）只写最新那一份；回包晚到不会覆盖更新的画布
-// ---------------------------------------------------------------------------
-
-let pendingFlowSteps: FlowStep[] | null = null;
-let pendingFlowRoot = '';
-let saving: Promise<void> | null = null;
-
-type StoreSet = (updater: (state: GraphState) => Partial<GraphState>) => void;
-
-async function currentWorkflowIsLive(): Promise<boolean> {
-  const { useSessionStore } = await import('@/stores/session.store');
-  const session = useSessionStore.getState();
-  return isWorkflowLive(session.currentWorkflow?.root ?? '', session.runningWorkflowRoots);
-}
-
-function recordFlowHistory(
-  set: StoreSet,
-  get: () => GraphState,
-  nextSteps: readonly FlowStep[],
-): void {
-  const root = getActiveWorkflowRoot();
-  const current = flowStepsInStore(get());
-  if (flowStepsEqual(current, nextSteps)) {
-    return;
-  }
-  const entry = captureFlowHistory(current, loadStoredPositions());
-  set((state) => {
-    const sameRoot = normalizeSnapshotKey(state.flowHistoryRoot) === normalizeSnapshotKey(root);
-    const stacked = [...(sameRoot ? state.flowUndo : []), entry];
-    return {
-      flowHistoryRoot: root,
-      flowUndo: stacked.length > FLOW_HISTORY_LIMIT ? stacked.slice(-FLOW_HISTORY_LIMIT) : stacked,
-      flowRedo: [],
-    };
-  });
-}
-
-async function applyFlowHistory(
-  set: StoreSet,
-  get: () => GraphState,
-  direction: 'undo' | 'redo',
-): Promise<boolean> {
-  const root = getActiveWorkflowRoot();
-  const state = get();
-  if (normalizeSnapshotKey(state.flowHistoryRoot) !== normalizeSnapshotKey(root)) {
-    set(() => ({ flowUndo: [], flowRedo: [], flowHistoryRoot: root }));
-    return false;
-  }
-  const from = direction === 'undo' ? state.flowUndo : state.flowRedo;
-  if (from.length === 0) {
-    return false;
-  }
-  const entry = from[from.length - 1];
-  if (!entry) {
-    return false;
-  }
-  const current = captureFlowHistory(flowStepsInStore(state), loadStoredPositions());
-  set(() =>
-    direction === 'undo'
-      ? { flowUndo: from.slice(0, -1), flowRedo: [...state.flowRedo, current] }
-      : { flowRedo: from.slice(0, -1), flowUndo: [...state.flowUndo, current] },
-  );
-  storeStepPositions({ ...entry.positions });
-  await get().saveFlowSteps(entry.steps, { recordHistory: false });
-  return true;
-}
-
-function drainFlowSaves(set: StoreSet, get: () => GraphState): Promise<void> {
-  if (saving) {
-    return saving;
-  }
-  saving = (async () => {
-    while (pendingFlowSteps) {
-      const steps = pendingFlowSteps;
-      const targetRoot = pendingFlowRoot;
-      pendingFlowSteps = null;
-      // 如果排队期间用户已经切换或删除了工作流，丢弃旧工作流的待落盘草稿，防止写串目录
-      if (targetRoot && normalizeSnapshotKey(getActiveWorkflowRoot()) !== normalizeSnapshotKey(targetRoot)) {
-        flowDirty = false;
-        continue;
-      }
-      const raw = rawFor(get(), SCRIPT_SCOPE);
-      if (!raw) {
-        continue;
-      }
-      const payload: GraphPayload = { ...raw, flow: flowStepsToPayload(steps) };
-      try {
-        const saved = await graphSave(payload);
-        if (pendingFlowSteps) {
-          continue; // 期间又有新操作：这份回包已经过时，直接写下一份
-        }
-        if (
-          targetRoot &&
-          normalizeSnapshotKey(getActiveWorkflowRoot()) !== normalizeSnapshotKey(targetRoot)
-        ) {
-          continue;
-        }
-        flowDirty = false;
-        set((state) =>
-          mergeWorkflowSnapshot(state, publishScript(state, placed(saved, scriptGraph(state)), saved)),
-        );
-      } catch (error) {
-        devLog(`保存步骤链失败（画布已先更新，补全条件/循环配对后会再次尝试）: ${String(error)}`);
-        get().reportFlowNotice(`保存失败：${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
-  })().finally(() => {
-    saving = null;
-  });
-  return saving;
 }

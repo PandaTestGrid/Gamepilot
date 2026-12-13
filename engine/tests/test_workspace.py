@@ -24,7 +24,7 @@ from gamepilot.core.graph import Graph
 
 
 def _workflow(base: Path, name: str) -> Path:
-    """在工作区根里造一个真工作流（graph.json + templates/）。"""
+    """在工作区根里造一个真工作流（workflow.json 清单 + 流程内容 graph.json + templates/）。"""
     base.mkdir(parents=True, exist_ok=True)
     return Path(library.create_workflow(str(base), name))
 
@@ -65,7 +65,8 @@ def test_layout_constants_and_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert workspace.recommended_root() == os.path.join(workspace.repo_root(), "workspaces", "默认")
 
     assert workspace.workspace_root(str(tmp_path)) == str(tmp_path)
-    assert library.GRAPH_FILE == "graph.json"
+    assert library.MANIFEST_FILE == "workflow.json", "清单 = 工作流身份"
+    assert library.GRAPH_FILE == "graph.json", "流程内容文件"
 
     import sys
 
@@ -117,37 +118,58 @@ def test_auto_name_numbered_takes_first_gap() -> None:
     assert workspace.auto_name(["斗技-副本", "斗技-副本2"], "斗技-副本", plain_first=True) == "斗技-副本3"
 
 
-def test_list_workflows_is_the_direct_children_with_graph(ws: Path) -> None:
-    """工作流 = 含 `graph.json` 的**直接子目录**；隐藏目录/没有图的目录都不算。"""
+def test_list_workflows_is_the_direct_children_with_manifest(ws: Path) -> None:
+    """工作流 = 含 `workflow.json`（或老布局 `graph.json`）的**直接子目录**；隐藏目录/没有清单的目录都不算。"""
     beta = _workflow(ws, "beta")
     _workflow(ws, "alpha")
+    legacy = ws / "老布局"
+    legacy.mkdir()
+    (legacy / library.GRAPH_FILE).write_text(
+        json.dumps({"version": 1, "defaults": {"vote": 2}, "recognizers": {}, "nodes": [], "edges": []}),
+        encoding="utf-8",
+    )
     (ws / ".隐藏").mkdir()
     (ws / ".trash" / "old-20240101-000000").mkdir(parents=True)
-    (ws / "没有图的目录").mkdir()
+    (ws / "没有清单的目录").mkdir()
     (ws / "graph.json").write_text("{}", encoding="utf-8")  # 工作区根自己的文件更不算
     (beta / "templates" / "t1.png").write_bytes(b"png")
     (beta / "templates" / "sub").mkdir()  # templates 只数文件，不数目录
 
     items = workspace.list_workflows()
 
-    assert [item["name"] for item in items] == ["alpha", "beta"], "按 name 排序"
-    assert set(items[0]) == {"name", "root", "nodes", "edges", "recognizers", "templates", "modified", "trigger"}
+    assert [item["name"] for item in items] == ["alpha", "beta", "老布局"], "按 name 排序"
+    assert set(items[0]) == {
+        "autoTrigger",
+        "name",
+        "root",
+        "nodes",
+        "edges",
+        "recognizers",
+        "templates",
+        "modified",
+        "trigger",
+        "type",
+    }
     assert items[0]["root"] == str(ws / "alpha")
+    assert items[0]["type"] == "flow"
     assert (items[0]["nodes"], items[0]["edges"], items[0]["recognizers"], items[0]["templates"]) == (0, 0, 0, 0)
     assert items[1]["templates"] == 1
     assert isinstance(items[1]["modified"], int) and items[1]["modified"] > 0
+    # 老布局（只有 graph.json）照样列出来，并在加载时自动迁移成 workflow.json
+    assert items[2]["type"] == "flow"
+    assert (legacy / library.MANIFEST_FILE).is_file(), "加载时自动迁移出新清单"
     assert workspace.tree() == {"root": str(ws), "workflows": items}
     assert workspace.first_workflow() == str(ws / "alpha")
 
 
 def test_workflow_modified_tracks_the_newest_change(ws: Path) -> None:
-    """`modified` = max(graph.json mtime, 工作流目录 mtime) 的 epoch 秒整数。"""
+    """`modified` = max(清单 / 内容文件 / 工作流目录 mtime) 的 epoch 秒整数。"""
     root = _workflow(ws, "斗技")
-    stamp = int(os.path.getmtime(root / library.GRAPH_FILE))
+    stamp = int(os.path.getmtime(root / library.MANIFEST_FILE))
 
     assert library.workflow_modified(str(root)) >= stamp
     future = stamp + 500
-    os.utime(root / library.GRAPH_FILE, (future, future))
+    os.utime(root / library.MANIFEST_FILE, (future, future))
     assert library.workflow_modified(str(root)) == future
     assert workspace.list_workflows()[0]["modified"] == future
 
@@ -192,7 +214,8 @@ def test_add_existing_dir_touches_nothing(tmp_path: Path, cfg_dir: Path) -> None
     workspace.Workspaces().add(str(root), name="现成的库")
 
     assert [item.name for item in root.iterdir()] == ["斗技"], "已有内容一个都不动"
-    assert (root / "斗技" / library.GRAPH_FILE).is_file()
+    assert (root / "斗技" / library.MANIFEST_FILE).is_file()
+    assert (root / "斗技" / library.GRAPH_FILE).is_file(), "流程的内容在 graph.json"
 
 
 def test_add_is_idempotent_and_updates_the_display_name(tmp_path: Path, cfg_dir: Path) -> None:
@@ -302,6 +325,7 @@ def test_remove_without_deleting_files_keeps_everything(tmp_path: Path, cfg_dir:
 
     assert removal.removed is None
     assert removal.was_active is True
+    assert (root / "斗技" / library.MANIFEST_FILE).is_file(), "磁盘一个字节不动"
     assert (root / "斗技" / library.GRAPH_FILE).is_file(), "磁盘一个字节不动"
     assert store.items() == []
 
@@ -348,7 +372,9 @@ def test_create_workflow_makes_graph_and_templates(ws: Path) -> None:
     root = Path(library.create_workflow(str(ws), "斗技"))
 
     assert root == ws / "斗技"
-    assert (root / library.GRAPH_FILE).is_file()
+    assert (root / library.MANIFEST_FILE).is_file(), "清单（身份）总是写"
+    assert (root / library.GRAPH_FILE).is_file(), "流程的内容在 graph.json"
+    assert json.loads((root / library.MANIFEST_FILE).read_text(encoding="utf-8"))["type"] == "flow"
     assert (root / "templates").is_dir()
     assert library.list_workflows(str(ws))[0]["name"] == "斗技"
 
@@ -375,6 +401,9 @@ def test_duplicate_workflow_copies_graph_and_templates(ws: Path) -> None:
     copy = Path(library.duplicate_workflow(str(source), str(ws), "斗技-副本"))
 
     assert copy == ws / "斗技-副本"
+    assert (copy / library.MANIFEST_FILE).read_text(encoding="utf-8") == (source / library.MANIFEST_FILE).read_text(
+        encoding="utf-8"
+    )
     assert (copy / library.GRAPH_FILE).read_text(encoding="utf-8") == (source / library.GRAPH_FILE).read_text(
         encoding="utf-8"
     )
@@ -390,6 +419,7 @@ def test_rename_workflow_moves_the_directory(ws: Path) -> None:
 
     assert renamed == str(ws / "御魂")
     assert not source.exists()
+    assert (ws / "御魂" / library.MANIFEST_FILE).is_file()
     assert (ws / "御魂" / library.GRAPH_FILE).is_file()
     assert library.rename_workflow(str(ws / "御魂"), "御魂") == str(ws / "御魂"), "原样同名是幂等的"
 
@@ -415,8 +445,20 @@ def test_delete_workflow_deletes_for_real(ws: Path) -> None:
     assert library.list_workflows(str(ws)) == []
 
 
+def test_delete_workflow_works_for_non_flow_types(ws: Path) -> None:
+    """删除的层级护栏认「清单」而不是 graph.json：行为树 / Jev 目录里没有 graph.json 也能删。"""
+    policy = Path(library.create_workflow(str(ws), "行为树", "policy"))
+    jev = Path(library.create_workflow(str(ws), "自动", "jev"))
+
+    assert Path(workspace.delete_workflow(str(policy))) == policy
+    assert Path(workspace.delete_workflow(str(jev))) == jev
+
+    assert not policy.exists() and not jev.exists()
+    assert library.list_workflows(str(ws)) == []
+
+
 def test_delete_workflow_refuses_non_workflow_dirs(ws: Path) -> None:
-    """传工作区根本身 / 没有 graph.json 的目录 / 不存在的路径都要中文报错，不动磁盘。"""
+    """传工作区根本身 / 没有清单的目录 / 不存在的路径都要中文报错，不动磁盘。"""
     (ws / "空目录").mkdir()
     _workflow(ws, "斗技")
 

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from gamepilot.core.flow_model import explicit_click_target_mode
+from gamepilot.core.flow.flow_model import explicit_click_target_mode
 from gamepilot.core.graph import Graph
 from gamepilot.migrate_click_modes import apply_migration, plan_migration, workspace_graphs
 

@@ -36,9 +36,19 @@ class TraceBuffer:
         self.events: deque[TraceEvent] = deque(maxlen=max_events)
         self.frames: deque[dict[str, Any]] = deque(maxlen=max_frames)
         self._lock = threading.Lock()
+        #: 会话级事件序号（跨 run/跨引擎单调递增，前端按 seq 去重不能重号）
+        self._seq = 0
+
+    def next_seq(self) -> int:
+        """分配下一个事件序号；与各引擎自己写的 `TraceEvent.seq` 共用同一条序列。"""
+        with self._lock:
+            self._seq += 1
+            return self._seq
 
     def add_event(self, event: TraceEvent) -> None:
         with self._lock:
+            # 别的引擎自己算的 seq 也要计入，保证 next_seq 不会回退/重号。
+            self._seq = max(self._seq, int(event.seq))
             self.events.append(event)
 
     def add_frame(self, index: int, node: str | None, detections: list[dict[str, Any]]) -> None:

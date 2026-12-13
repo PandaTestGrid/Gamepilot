@@ -1,0 +1,92 @@
+/* Go 面板布局（棋盘样式在棋盘组件的 go.css 里，不要混在一起）。 */
+.go-assistant {
+  --go-red: #c0392b;
+  --go-black: #1f2933;
+  --go-line: var(--border, #39404a);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+  color: var(--fg);
+  background: var(--bg-canvas);
+  font: inherit;
+}
+
+.go-assistant .go-layout {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  gap: 0;
+  overflow: hidden;
+}
+
+.go-assistant .go-layout > [data-panel] {
+  min-width: 0;
+  min-height: 0;
+}
+
+.go-assistant .go-separator {
+  position: relative;
+  flex: 0 0 auto;
+  background: transparent;
+  transition: background-color 120ms linear;
+}
+
+.go-assistant .go-separator::before {
+  content: '';
+  position: absolute;
+  background: var(--go-line);
+}
+
+.go-assistant .go-separator-v::before {
+  inset: 0 auto 0 2px;
+  width: 1px;
+}
+
+.go-assistant .go-separator-h::before {
+  inset: 2px 0 auto;
+  height: 1px;
+}
+
+.go-assistant .go-separator:hover,
+.go-assistant .go-separator:focus-visible {
+  background: color-mix(in oklab, var(--brand) 22%, transparent);
+}
+
+.go-assistant .go-separator-v {
+  width: 5px;
+}
+
+.go-assistant .go-separator-h {
+  height: 5px;
+}
+
+.go-assistant .go-side {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  background: var(--bg-panel);
+}
+
+.go-assistant .go-fen-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.go-assistant .go-fen-row .go-fen {
+  flex: 1;
+  min-width: 0;
+}
+

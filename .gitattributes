@@ -1,0 +1,3 @@
+# Git hooks 必须是 LF：Windows 检出（core.autocrlf=true）下若变成 CRLF，
+# `#!/bin/sh` 会被 Git for Windows 当成坏解释器。
+/.githooks/** text eol=lf

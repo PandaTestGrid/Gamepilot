@@ -15,7 +15,7 @@
 | 起名字（节点 id、识别器 label、RPC 方法、分支、commit） | §2 命名规范 |
 | 写 TS / Python / Rust | §3 语言与代码风格 |
 | 传坐标、传图像、传时间 | §4 数据与坐标铁律 |
-| 改 RPC 方法或 graph.json 字段 | §5 契约与版本 |
+| 改 RPC 方法或工作流文件字段 | §5 契约与版本 |
 | 加测试 / 判断该不该写测试 | §6 测试规范 |
 | 想加一个第三方库 | §7 依赖准入 |
 | 提交代码 | §8 提交与分支 |
@@ -35,40 +35,58 @@ gamepilot/
 │   └── adr/                     # 重大决策记录（一决策一文件）
 ├── apps/desktop/                # Tauri 2 壳 + React 前端
 │   ├── src/
-│   │   ├── App.tsx              # 主壳：装壳 + 订阅；具体布局在 layout/
+│   │   ├── App.tsx              # 主壳：装壳 + 订阅；具体布局在 layout/shell/
 │   │   ├── types.ts             # 界面层数据模型 + Tab 枚举（RightTab / DockTab）
-│   │   ├── layout/              # 壳与布局：Toolbar / DeviceTabs / PanelShell / StatusBar
-│   │   │   ├── WorkspaceLayout.tsx  # 主区 + 底部调试抽屉（纵向可拖）
-│   │   │   ├── PaneColumns.tsx      # 三栏（画面/状态图/右栏，横向可拖）
-│   │   │   ├── RightColumn.tsx      # 右栏 Tab（脚本库 / 识别器）
-│   │   │   ├── BottomDock.tsx       # 底栏状态行 + 抽屉开关
-│   │   │   ├── RunButton.tsx        # 运行/停止（顶栏与图栏头共用）
-│   │   │   └── StandalonePane.tsx   # ?pane= 独立窗口
+│   │   ├── components/          # 跨 feature 共享 UI（只能依赖 lib/ 与 stores/）
+│   │   │   ├── recognizers/     # RecognizerPicker / RecognizerInlinePreview
+│   │   │   ├── training/        # 训练/数据集 UI（AI 工作台与识别器弹窗共用）
+│   │   │   └── yolo/            # YoloExampleGallery
+│   │   ├── layout/              # 壳、布局与组合型 UI
+│   │   │   ├── shell/           # WorkspaceLayout / PaneColumns / PanelShell / 顶栏 / 底栏
+│   │   │   ├── graph-pane/      # GraphPane：工作流 / JEV / 策略三个编辑器的总装
+│   │   │   ├── ai-workspace/    # AI 工作台（数据集 / 训练 / 评估 / 模型）
+│   │   │   ├── ai/              # 对话与文档面板
+│   │   │   ├── dialogs/         # 设置 / 训练 / 演示等弹窗
+│   │   │   ├── settings/        # 游戏档案 / AI / JEV / 动作 / 技能设置
+│   │   │   ├── training/        # 训练数据集编辑器与保存控制器
+│   │   │   ├── run/             # 运行控制 / 运行日志 / 名称表单
+│   │   │   ├── recording/       # 录制 HUD
+│   │   │   └── action-model/    # 动作模型面板
 │   │   ├── features/
-│   │   │   ├── device/          # ScreenPane（画面/网格/录制）、RecordOverlay、DevicePopover
-│   │   │   ├── graph/           # GraphPane（React Flow）+ 节点/边编辑器
-│   │   │   ├── events/          # EventFeed（事件流，可复用）+ TimelinePane
-│   │   │   ├── library/         # 脚本库（多状态图：列表/新建/复制/重命名/移除）
-│   │   │   ├── debug/           # 底部抽屉（日志 / 控制台）+ Tab 元数据
-│   │   │   └── recognizers/     # RecognizerPane（分数 + 阈值滑块）
-│   │   ├── components/ui/       # shadcn/ui 组件（CLI 生成，可改）
-│   │   ├── lib/rpc.ts           # 与引擎通信的唯一出口
-│   │   ├── lib/log-bus.ts       # 界面日志总线（devLog → 日志抽屉，避免 lib 反向依赖 store）
-│   │   ├── lib/useRunControl.ts # 运行/停止的唯一控制器（顶栏 + 图栏头共用）
-│   │   ├── lib/windows.ts       # 多窗口（Tauri）与 ?pane= 解析
-│   │   ├── stores/              # Zustand：device / graph / event / ui / engine / session
-│   │   │                        #          / library（脚本库）/ log（日志环形缓冲）
-│   │   ├── mock/seed.ts         # 布局用样本数据（M1 删除或仅留演示模式）
+│   │   │   ├── device/          # 画面 / 录制 / YOLO
+│   │   │   │   ├── screen/      # ScreenPane / 网格 / 时间轴
+│   │   │   │   ├── yolo/        # YOLO 识别器 + dialog/ + scene3d/
+│   │   │   │   ├── annotate/    # 标注 / 类别 / 数据集
+│   │   │   │   ├── record/      # 录制浮层 / 草稿 / OCR 表单
+│   │   │   │   └── controls/    # 设备控件 / 窗口列表 / 键位映射
+│   │   │   ├── graph/           # 工作流画布 + flow/{steps,canvas}/
+│   │   │   ├── policy/  jev/  library/  events/  debug/  updater/
+│   │   ├── lib/                 # 纯逻辑（不 import React 组件）
+│   │   │   ├── rpc/             # 与引擎通信的唯一出口（服务端按域拆）
+│   │   │   ├── flow/  workflow/  policy/  jev/  ai/
+│   │   │   ├── input/  device/  engine/  hooks/  recognizer/  window/  data/
+│   │   │   └── log-bus.ts / errors.ts / utils.ts / format.ts / recording-take.ts
+│   │   ├── stores/              # Zustand：device / graph / session / ui / …（一个 store 一个文件）
 │   │   └── test/                # 测试 setup（jsdom 补丁）
 │   └── src-tauri/               # Rust：窗口 / sidecar 守护 / RPC 转发
 │       └── src/engine.rs        # 引擎桥（唯一与 Python 进程打交道的地方）
 └── engine/                      # Python 引擎
     ├── src/gamepilot/
     │   ├── core/                # 纯逻辑：几何 / Frame / 识别器 / 状态图 / 引擎 / 时间轴
-    │   ├── devices/             # 设备实现：mock / android / windows
-    │   ├── rpc/                 # stdio JSON-RPC 服务
+    │   │   ├── flow/            # flow_engine / flow_model / flow_steps …
+    │   │   ├── training/        # training_jobs / training_dataset …
+    │   │   ├── yolo/            # yolo / yolo_infer / yolo_trainer …
+    │   │   ├── policy/          # policy_engine / policy_execution / policy_model
+    │   │   └── ports.py         # 端口契约：Controller 抽象 / 按键集合 / 触控入参校验
+    │   ├── devices/             # 设备实现：android / ios / windows / macos / scrcpy（重新导出 core/ports）
+    │   ├── sessions/            # 设备会话：门面 + 按职责拆分的组合服务（见 session-architecture.md）
+    │   ├── rpc/                 # stdio JSON-RPC 服务（按域：params/device_factory/recording/graph/recognizers/run/inference）
+    │   ├── jev/                 # JEV 客户端 / 配置 / 存储
+    │   ├── policy/              # 策略清单存储
+    │   ├── frames.py            # 帧通道（unix socket / 本机 TCP）
+    │   ├── workspace.py / library.py / project.py / config.py
     │   └── protocol.py          # 协议常量（前后端契约的源）
-    └── tests/                   # pytest（全部离线可跑）
+    └── tests/                   # pytest（按域分子目录，全部离线可跑）
 ```
 
 ### 依赖方向（单向，不允许反向或横跨）
@@ -83,21 +101,25 @@ gamepilot/
 
 | 规则 | 说明 | 怎么检查 |
 |---|---|---|
-| R1 | `core/` **不得** import `rpc/` 或 `devices/` | `ruff` 的 TID/import 规则 + code review |
+| R1 | `core/` **不得** import `rpc/`、`devices/`、`sessions/`（需要「设备能做什么」就把端口契约放 `core/ports.py`） | `engine/tests/test_import_direction.py`（AST）+ code review |
 | R2 | `devices/` 只能 import `core/` | 同上 |
 | R3 | 前端组件**不得**直接碰设备或进程，一切经 `lib/rpc.ts` | ESLint `no-restricted-imports` |
 | R4 | Rust 业务逻辑一律不写：它只做窗口 + sidecar 生命周期 + 转发 | code review |
 | R5 | 像素坐标不得跨出 `devices/` 层（见 §4） | code review + 单测 |
-| R6 | 不允许 `features/A` 直接 import `features/B` 的内部文件；需要共享就提到 `lib/` 或 `stores/` | ESLint `no-restricted-imports` |
+| R6 | 不允许 `features/A` 直接 import `features/B` 的内部文件；需要共享就提到 `src/lib/`（纯逻辑）、`src/components/`（无业务编排的共享 UI）或 `src/layout/`（壳 / 布局 / 组合型 UI） | ESLint `no-restricted-imports`（**error**：按 feature 逐个 overrides；`components/` 另有一条禁止 import `features/`、`layout/` 的规则。2026-11 补齐 jev / policy，此前漏列导致新 feature 的跨 feature import 静默通过） |
 | R7 | 一个面板一个文件、一个 store 一个文件；壳只负责装壳（`App.tsx` 不写具体布局），布局都在 `layout/` | code review |
+| R8 | 大文件按职责拆：超过 800 行先评估，**2000 行是红线**；数据表（如拼音词典）单独成文件，只留引用 | code review + `docs/modularity-audit-*.md` |
 
-> R1/R2 会在 M1 加进 ruff 的 `flake8-tidy-imports`（`banned-api`）配置；R3/R6 在 M1 加进 ESLint。
+> R1/R2 已由 `engine/tests/test_import_direction.py` 的 AST 扫描守住 —— 比 ruff `banned-api` 更精确：
+> `banned-api` 是全局的，没法只禁 `core → devices`，而这个测试按包的层级判，并且带「历史 import 路径
+> （`devices.base.Controller`）必须继续可用」的断言。R6 已进 ESLint 且升为 **error**；共享纯逻辑进 `lib/`、
+> 共享 UI 进 `components/`、组合型 UI 进 `layout/`。R3 仍靠 code review（窗口/更新器命令是已登记例外）。
 
 ---
 
 ## 2. 命名规范
 
-### 2.1 状态图领域（会被写进 graph.json 和模板文件名，改一次要迁移数据，所以最严格）
+### 2.1 状态图领域（会被写进 `workflow.json` 清单 / 内容文件与模板文件名，改一次要迁移数据，所以最严格）
 
 | 对象 | 规则 | 示例 |
 |---|---|---|
@@ -158,7 +180,7 @@ scope: desktop | engine | core | devices | rpc | docs | deps | ci
 
 ### 3.2 Python
 
-- **Python 3.11+**（引擎统一用 `engine/.venv`，不要用系统 3.9 / DSH bundled Python）。
+- **Python 3.13+**（引擎统一用 `engine/.venv`，不要用系统 3.9 / DSH bundled Python；iOS 无线隧道需要 3.13 起标准库自带的 TLS-PSK）。
 - 每个模块顶部 `from __future__ import annotations`。
 - 格式化与 lint 全部交给 ruff（`pyproject.toml` 已配好）：
   - `line-length = 120`、`target-version = "py311"`、双引号
@@ -210,9 +232,13 @@ scope: desktop | engine | core | devices | rpc | docs | deps | ci
 
 - JSON-RPC 错误码固定用标准值（`-32700/-32600/-32601/-32602/-32603`），自定义错误码从 `1000` 起并在 `docs/rpc.md` 登记。
 
-### 5.2 状态图 `graph.json`
+### 5.2 工作流文件（`workflow.json` 清单 / `graph.json` 内容）
 
-- 顶层必须有 `version`（当前 `1`）。
+- 工作流 = 一个目录：`workflow.json` 清单（version 2 / type / defaults / recognizers / variables，
+  所有类型都有，也是工作流身份）+ 按类型内容文件（流程 `graph.json`：version 1 / flow / nodes / edges；
+  行为树 `policy.json`；Jev `jev.json`）。
+- 合并文档（`graph.get` / `graph.save`）仍是一份：清单字段 + 内容字段合并；落盘时拆回两个文件。
+- 顶层 `version` 必须存在：清单 `2`，内容 `1`。
 - 加载时必须校验：引用的节点/识别器是否存在、字段类型是否正确；不兼容就**明确报错**，不允许静默降级。
 - UI 私有字段（节点坐标等）统一放在 `ui` 对象里，引擎必须忽略它——保证「引擎不懂 UI，UI 可以随便改」。
 
@@ -272,7 +298,7 @@ scope: desktop | engine | core | devices | rpc | docs | deps | ci
 | 引擎 | rapidocr-onnxruntime（可选） | Apache-2.0 | OCR 识别器 |
 | 引擎 | av (PyAV) | BSD-3 | scrcpy H.264 解码（投屏主通道） |
 | 引擎 | windows-capture（可选，`--extra wgc`） | MIT | **Windows Graphics Capture 官方抓图通道**（D3D/GPU/被遮挡窗口；回退 PrintWindow/BitBlt） |
-| 引擎 | scrcpy-server（vendor/，非 Python 依赖） | Apache-2.0 | 设备端投屏/控制程序，版本 3.3.4 与 `devices/scrcpy.py::SCRCPY_VERSION` 对齐 |
+| 引擎 | scrcpy-server（vendor/，非 Python 依赖） | Apache-2.0 | 设备端投屏/控制程序，版本 5.0.1 与 `devices/scrcpy.py::SCRCPY_VERSION` 对齐 |
 | 引擎 | pytest / ruff / mypy | MIT | 测试与静态检查 |
 
 ---
@@ -316,6 +342,7 @@ scope: desktop | engine | core | devices | rpc | docs | deps | ci
 | 前端 lint / 类型 / 测试 / 构建 | `pnpm lint` / `pnpm typecheck` / `pnpm test` / `pnpm build` |
 | 引擎 lint / 类型 / 测试 | `pnpm engine:lint` / `pnpm engine:test` |
 | 全量检查（提交前） | `pnpm check` |
+| 提交钩子（快检：eslint/tsc/ruff/mypy） | 每个 clone 一次：`git config core.hooksPath .githooks`；钩子见 `.githooks/pre-commit`，纯文档提交自动跳过 |
 | Rust 检查 | `cd apps/desktop/src-tauri && cargo clippy -- -D warnings && cargo test`（首次或改过前端后先 `pnpm build`，`tauri::generate_context!` 要求 `dist` 存在） |
 | 格式化 | `pnpm format`（前端/文档）+ `pnpm engine:fmt` |
 | 引擎自检（协议/版本） | `cd engine && uv run python -m gamepilot` |
@@ -345,6 +372,8 @@ scope: desktop | engine | core | devices | rpc | docs | deps | ci
 ### 11.3 加一个 RPC 方法
 
 > 新增 RPC：在 `engine-methods.ts` 登记前端依赖的方法名；实现放在 `rpc/` 分域模块，勿堆进 `session.py`。
+> 2026-10-26 已按域的完成拆分：`session.py` 只留 `SessionManager` + `register()` 聚合器（1281 → 404 行），
+> handler 分布在 `params / device_factory / recording / run / inference / graph / recognizers / workflows`。
 
 1. `engine/src/gamepilot/rpc/` 注册 handler（`RpcServer.method` 装饰器）。
 2. 常量加到 `protocol.py`（方法名、通知名）。
@@ -429,7 +458,7 @@ scope: desktop | engine | core | devices | rpc | docs | deps | ci
 
 | 坑 | 现象 | 解法 |
 |---|---|---|
-| DSH bundled Python 3.12 | `pip install` 的 `.so` 加载失败（签名 Team ID 不匹配） | 不要用它；项目统一 Homebrew `python3.11` + `engine/.venv` |
+| DSH bundled Python 3.12 | `pip install` 的 `.so` 加载失败（签名 Team ID 不匹配） | 不要用它；项目统一 Homebrew `python3.13+` + `engine/.venv` |
 | 系统 Python 3.9 | numpy 需源码编译，装不上或极慢 | 同上 |
 | 首次 `cargo build` | 要拉几百个 crate，几分钟 | 正常；CI 用缓存 |
 | macOS Gatekeeper | 未签名的 app 首次打开被拦 | M5 处理签名/公证；开发态用 `pnpm tauri dev` |
@@ -446,3 +475,10 @@ scope: desktop | engine | core | devices | rpc | docs | deps | ci
 |---|---|---|
 | — | v1 | 初版：依赖方向、命名、风格、坐标铁律、契约版本、测试矩阵、依赖准入、提交规范、扩展点 SOP、DoD |
 | 2026-10-11 | v1.1 | §12.6-9：单行状态条（底栏）窄窗口下不换行/不压扁，按优先级整枚收起；规则同步 DESIGN §4.2 E |
+| 2026-10-26 | v1.2 | §1：目录树补 `sessions/`、`core/ports.py`、`frames.py` 等（原树已过期）；R1/R2 改由 AST 依赖方向测试守（core→devices 曾违反 3 处，已修）；R6 落进 ESLint（warn，存量待清）；契约新增 3 组常量守卫（事件/动作/多目标策略） |
+| 2026-10-26 | v1.3 | §1/§11.3：RPC 层已按域拆分（`rpc/session.py` 1281 → 404，7 个域模块 + params）；`Controller` 默认 click/swipe 上提到 `core/ports.py`；OCR/YOLO worker IPC/进程收敛到 `core/worker_ipc.py` + `worker_process.py`；前端识别器草稿/小工具收口 |
+| 2026-10-26 | v1.4 | §1 R6 升 error（29 条跨 feature 依赖清零，共享逻辑进 `lib/`、组合 UI 进 `layout/`）；stores 拆为 `stores/session/*` + `stores/graph/*` 并解 `ui↔session` 环；`flow_engine.py` 2050→1332（+7 个子模块、双引擎共享 `action_target`/`action_exec`）；`devices/windows.py` 拆 `win32_api`/`win32_capture`、`devices/ios.py` 拆 `ios_tunnel`/`ios_hid`；`lib/rpc.ts` 按域拆为 `lib/rpc/*`（barrel 保留旧路径） |
+| 2026-10-26 | v1.5 | `ScreenPane.tsx` 2049→289（`features/device/screen/*` 6 个文件，testid 零变化）；**stores/lib → features 反向依赖 29→0**（`features/graph/flow` 27 个纯逻辑模块与 `yolo-example-revision`/`device-kinds`/`emulator-displays` 实现上移 `lib/`，features 侧留门面；`DotTone` 归 `types.ts`）；`devices/android.py` 879→525（+`android_catalog.py`）；`test_contract.py` 的流程常量扫描改为 `lib/flow` 优先 |
+| 2026-10-26 | v1.6 | `stores/ui.store.ts` 902→93（`stores/ui/*` 8 个 slice）；`lib/flow/flow-edge-model.ts` 1038→18（`lib/flow/edge/*` 5 个纯模型模块）；`WorkspacePanel.tsx` 957→80 与 `FlowCanvas.tsx` 900→41（`features/*/…` 子组件/hook 拆分，props/testid 零变化）；`devices/windows.py` 866→823（新增 `win32_input.py` 245 行；删回与 `Controller` 默认实现重复的 click/swipe） |
+| 2026-10-26 | v1.7 | `YoloRecognizerDialog.tsx` 1408→210（`features/device/yolo-dialog/*`；测试未改）；`devices/windows.py` 823→709（删 51 个无引用 HEAD 兼容名）；`devices/ios.py` 1091→860（新增 `ios_catalog.py`，`ios_worker`/tests 的 patch 点保持可用） |
+| 2026-10-26 | v1.8 | `use-yolo-dialog.ts` 984→351（`use-yolo-model/marking/session` 三个 hook，对外 93 个 key 不变）；本轮收尾：审计清单全部动作项完成，四道门禁 + Rust 门禁 + UI 冒烟全绿（详见 `docs/modularity-audit-2026-10.md` §15） |

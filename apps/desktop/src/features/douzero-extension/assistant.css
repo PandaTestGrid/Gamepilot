@@ -1,0 +1,342 @@
+.douzero-assistant {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+  color: var(--fg);
+  background: var(--bg-canvas);
+  font: inherit;
+}
+.douzero-assistant .region-tools label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg-dim);
+}
+.douzero-assistant textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 48px;
+}
+.douzero-assistant .douzero-layout {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  margin-top: 0;
+  gap: 0;
+}
+.douzero-assistant .douzero-layout > [data-panel],
+.douzero-assistant .douzero-stage > [data-panel] {
+  min-width: 0;
+  min-height: 0;
+}
+.douzero-assistant .douzero-separator {
+  position: relative;
+  background: transparent;
+  transition: background-color 120ms linear;
+}
+.douzero-assistant .douzero-separator-v {
+  width: 1px;
+}
+.douzero-assistant .douzero-separator-h {
+  height: 1px;
+}
+.douzero-assistant .douzero-separator::before {
+  content: '';
+  position: absolute;
+  background: var(--border);
+  transition: background-color 120ms linear;
+}
+.douzero-assistant .douzero-separator-v::before {
+  inset: 0;
+  width: 1px;
+}
+.douzero-assistant .douzero-separator-h::before {
+  inset: 0;
+  height: 1px;
+}
+.douzero-assistant .douzero-separator:hover,
+.douzero-assistant .douzero-separator:active,
+.douzero-assistant .douzero-separator:focus-visible {
+  background: color-mix(in oklab, var(--brand) 22%, transparent);
+  outline: none;
+}
+.douzero-assistant .douzero-separator:hover::before,
+.douzero-assistant .douzero-separator:active::before,
+.douzero-assistant .douzero-separator:focus-visible::before {
+  background: var(--brand);
+}
+.douzero-assistant .viewer,
+.douzero-assistant aside {
+  min-width: 0;
+}
+.douzero-assistant .viewer {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  height: 100%;
+  min-height: 0;
+}
+.douzero-assistant .viewer > canvas {
+  min-height: 0;
+}
+.douzero-assistant .model-strip {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+  border: 0;
+  background: var(--bg-panel);
+  overflow: hidden;
+}
+.douzero-assistant .model-strip-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--border);
+  flex: 0 0 auto;
+}
+.douzero-assistant .model-strip-head h3 {
+  font-size: inherit;
+  font-weight: 600;
+  margin: 0;
+  color: var(--fg-dim);
+}
+.douzero-assistant .model-strip-body {
+  display: grid;
+  padding: 8px;
+  overflow: auto;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 4px 10px;
+  min-height: 0;
+}
+.douzero-assistant .model-cell {
+  display: flex;
+  align-items: center;
+  align-content: flex-start;
+  gap: 4px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.douzero-assistant .model-candidates {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+}
+.douzero-assistant .model-candidate {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.douzero-assistant .model-score {
+  color: var(--fg-dim);
+  font-variant-numeric: tabular-nums;
+}
+.douzero-assistant .region-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  min-height: 28px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
+  flex-wrap: wrap;
+}
+.douzero-assistant canvas {
+  display: block;
+  width: 100%;
+  min-height: 0;
+  flex: 1;
+  height: 100%;
+  background: var(--bg-panel);
+  border: 0;
+  object-fit: contain;
+}
+.douzero-assistant .observed,
+.douzero-assistant aside > section {
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  padding: 6px;
+}
+.douzero-assistant .observed h2,
+.douzero-assistant aside h2,
+.douzero-assistant aside h3 {
+  font-size: inherit;
+  font-weight: 600;
+  margin: 0 0 5px;
+}
+.douzero-assistant .observed h2,
+.douzero-assistant aside h2 {
+  color: var(--fg-dim);
+}
+.douzero-assistant aside {
+  display: flex;
+  height: 100%;
+  flex-direction: column;
+  gap: 0;
+  background: var(--bg-panel);
+}
+.douzero-assistant aside > section {
+  flex: 0 0 auto;
+}
+.douzero-assistant .dim {
+  color: var(--fg-faint);
+}
+.douzero-assistant .cards {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 34px;
+}
+.douzero-assistant .card {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 32px;
+  padding: 0 5px;
+  border: 1px solid #c9ccd4;
+  border-radius: 3px;
+  background: #eceef2;
+  color: #16181d;
+  font-weight: 600;
+  line-height: 1;
+}
+.douzero-assistant .card.joker {
+  color: #b3202a;
+}
+.douzero-assistant .cards-empty {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg-faint);
+}
+.douzero-assistant .cards-empty-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  font-size: 13px;
+  line-height: 1;
+}
+.douzero-assistant .threshold-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 0;
+}
+.douzero-assistant .threshold-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--fg-dim);
+}
+.douzero-assistant .threshold-value {
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+.douzero-assistant .threshold-range {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--brand);
+}
+.douzero-assistant .threshold-ticks {
+  display: flex;
+  justify-content: space-between;
+  color: var(--fg-faint);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.douzero-assistant .threshold-ticks .on {
+  color: var(--fg-dim);
+}
+.douzero-assistant .seat-cell.active {
+  border-color: var(--border);
+  border-left-color: var(--brand);
+  background: var(--bg-raised);
+}
+.douzero-assistant .seat-cell.draggable {
+  cursor: grab;
+}
+.douzero-assistant .seats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 3px;
+}
+.douzero-assistant .seat {
+  padding: 4px;
+  border: 1px solid var(--border);
+  color: var(--fg-dim);
+}
+.douzero-assistant .seat.active {
+  border-color: var(--brand);
+  color: var(--fg);
+}
+.douzero-assistant .warning {
+  color: var(--state-failed);
+  min-height: 0;
+}
+.douzero-assistant .manual {
+  display: flex;
+  gap: 3px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+.douzero-assistant .manual input {
+  flex: 1;
+  min-width: 100px;
+}
+.douzero-assistant .manual select {
+  width: 72px;
+}
+.douzero-assistant ol {
+  margin: 0;
+  padding-left: 18px;
+  max-height: 140px;
+  overflow: auto;
+}
+.douzero-assistant ol li {
+  padding: 2px 0;
+  color: var(--fg-dim);
+}
+.douzero-assistant .side-body {
+  flex: 1;
+  padding: 0 8px 8px;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.douzero-assistant .viewer,
+.douzero-assistant aside {
+  min-height: 0;
+}
+@container (max-width:700px) {
+  .douzero-assistant {
+    padding: 0;
+  }
+
+  .douzero-assistant .region-tools label {
+    flex: 1;
+    min-width: 140px;
+  }
+}

@@ -1,7 +1,7 @@
 /** 画布编辑侧 effects（提示、模块拖入）。 */
 import { useEffect } from 'react';
 
-import { applyModuleDrop, type ModuleDropDeps } from '@/features/graph/flow/flow-mutations';
+import { applyModuleDrop, type ModuleDropDeps } from '@/lib/flow/flow-mutations';
 import type { FlowModulePointerDragContextValue } from '@/features/graph/flow/flow-module-pointer-drag';
 
 export function useFlowNoticeAutoDismiss(

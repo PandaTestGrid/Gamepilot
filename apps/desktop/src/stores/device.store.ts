@@ -11,7 +11,9 @@
  */
 import { create } from 'zustand';
 
-import { androidAddress, isSecondaryAndroidDisplay } from '@/features/device/emulator-displays';
+import { sessionHandleOrNull } from '@/stores/session/access';
+
+import { androidAddress, isSecondaryAndroidDisplay } from '@/lib/device/emulator-displays';
 import { type DeviceInfoPayload, listDevices } from '@/lib/rpc';
 import type { DeviceCapabilities, DeviceKind, DeviceRuntime, DeviceStatus } from '@/types';
 
@@ -91,6 +93,7 @@ export function toRuntimeDevice(info: DeviceInfoPayload): DeviceRuntime {
     model: info.model ?? undefined,
     error: info.error ?? undefined,
     suggestedFix: info.suggestedFix ?? undefined,
+    connection: info.connection ?? undefined,
     ...(info.capabilities ? { capabilities: info.capabilities } : {}),
   };
 }
@@ -235,8 +238,7 @@ export const useDeviceStore = create<DeviceState>()((set, get) => ({
         }
       }
       const incoming = result.devices.map(toRuntimeDevice);
-      const { useSessionStore } = await import('@/stores/session.store');
-      const ready = useSessionStore.getState().ready;
+      const ready = sessionHandleOrNull()?.getState().ready ?? {};
       let vanished: DeviceRuntime[] = [];
       set((state) => {
         const missing = result.errors.some((error) => error.provider === 'android')
@@ -273,7 +275,8 @@ export const useDeviceStore = create<DeviceState>()((set, get) => ({
       });
       if (vanished.length > 0) {
         // 两次独立扫描都确认缺席才停旧会话；本次「刷新」已完成两次复核。
-        await Promise.all(vanished.map((device) => useSessionStore.getState().disconnect(device.id)));
+        const session = sessionHandleOrNull();
+        if (session) await Promise.all(vanished.map((device) => session.getState().disconnect(device.id)));
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -337,13 +340,23 @@ export const useDeviceStore = create<DeviceState>()((set, get) => ({
         status: 'failed',
         fps: 0,
         error,
-        suggestedFix: '点「重试」重新连接；如果模拟器窗口已关闭，先刷新屏幕列表',
+        suggestedFix:
+          state.devices.find((device) => device.id === id)?.kind === 'ios'
+            ? '按上述错误提示处理后，点「重试」重新连接'
+            : state.devices.find((device) => device.id === id)?.kind === 'emulator'
+              ? '点「重试」重新连接；如果模拟器窗口已关闭，先刷新屏幕列表'
+              : '检查设备连接后重试',
       }),
     })),
 
   disconnect: (id) =>
     set((state) => {
-      const remaining = patch(state.devices, id, { status: 'discovered', fps: 0, windowed: false });
+      const target = state.devices.find((device) => device.id === id);
+      const virtual = target && androidAddress(target.uri) && new URL(target.uri).searchParams.has('virtual');
+      // 虚拟屏属于会话：关闭后不再作为屏 0 的“连接”标签残留。
+      const remaining = virtual
+        ? state.devices.filter((device) => device.id !== id)
+        : patch(state.devices, id, { status: 'discovered', fps: 0, windowed: false });
       const stillConnected = remaining.filter(
         (item) => item.status === 'connected' || item.status === 'connecting',
       );

@@ -1,0 +1,92 @@
+/* Gomoku 面板布局（棋盘样式在棋盘组件的 gomoku.css 里，不要混在一起）。 */
+.gomoku-assistant {
+  --gomoku-red: #c0392b;
+  --gomoku-black: #1f2933;
+  --gomoku-line: var(--border, #39404a);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+  color: var(--fg);
+  background: var(--bg-canvas);
+  font: inherit;
+}
+
+.gomoku-assistant .gomoku-layout {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  gap: 0;
+  overflow: hidden;
+}
+
+.gomoku-assistant .gomoku-layout > [data-panel] {
+  min-width: 0;
+  min-height: 0;
+}
+
+.gomoku-assistant .gomoku-separator {
+  position: relative;
+  flex: 0 0 auto;
+  background: transparent;
+  transition: background-color 120ms linear;
+}
+
+.gomoku-assistant .gomoku-separator::before {
+  content: '';
+  position: absolute;
+  background: var(--gomoku-line);
+}
+
+.gomoku-assistant .gomoku-separator-v::before {
+  inset: 0 auto 0 2px;
+  width: 1px;
+}
+
+.gomoku-assistant .gomoku-separator-h::before {
+  inset: 2px 0 auto;
+  height: 1px;
+}
+
+.gomoku-assistant .gomoku-separator:hover,
+.gomoku-assistant .gomoku-separator:focus-visible {
+  background: color-mix(in oklab, var(--brand) 22%, transparent);
+}
+
+.gomoku-assistant .gomoku-separator-v {
+  width: 5px;
+}
+
+.gomoku-assistant .gomoku-separator-h {
+  height: 5px;
+}
+
+.gomoku-assistant .gomoku-side {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  background: var(--bg-panel);
+}
+
+.gomoku-assistant .gomoku-fen-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.gomoku-assistant .gomoku-fen-row .gomoku-fen {
+  flex: 1;
+  min-width: 0;
+}
+

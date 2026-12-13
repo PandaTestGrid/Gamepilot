@@ -1,0 +1,4 @@
+protobuf==5.29.5
+requests>=2.25
+python-dateutil>=2.8
+pymobiledevice3>=10

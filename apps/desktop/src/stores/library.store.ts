@@ -2,7 +2,8 @@
  * 工作区 store：**工作区（= 项目，同一个东西）› 工作流**（v4 只有两层）。
  *
  * 一个工作区 = 用户选的一个文件夹（可以有多个，列表按最近使用排序，名字是用户输的）；
- * 一个工作流 = 一张流程图 = 一个含 `graph.json` 的直接子目录。
+ * 一个工作流 = 一个目录 = `workflow.json` 清单 + 按类型的内容文件（流程 `graph.json` /
+ * 行为树 `policy.json` / Jev `jev.json`）+ `templates/`。
  * 数据模型与 RPC 见 `docs/WORKSPACE-CONTRACT.md` **v4**。
  *
  * 引擎是唯一真源：
@@ -16,13 +17,7 @@
  */
 import { create } from 'zustand';
 
-import {
-  toMutationTree,
-  toTree,
-  toWorkflowItems,
-  toWorkspaceList,
-  toWorkspaces,
-} from '@/features/library/workspace-tree';
+import { toMutationTree, toTree, toWorkflowItems, toWorkspaceList, toWorkspaces, parentDir } from '@/lib/workflow/workspace-tree';
 import {
   devLog,
   graphGet,
@@ -44,32 +39,43 @@ import {
   clearStoredPositionsUnder,
   copyStoredPositions,
   migrateStoredPositions,
-} from '@/lib/node-positions';
+} from '@/lib/flow/node-positions';
 import { useEngineStore } from '@/stores/engine.store';
 import { useGraphStore } from '@/stores/graph.store';
-import { useSessionStore } from '@/stores/session.store';
+import { sessionHandleOrNull } from '@/stores/session/access';
+import { registerWorkflowCatalog } from '@/stores/session/library-access';
+import { workflowRootKey } from '@/lib/workflow/workflow-root';
+import { flushWorkflowSaves } from '@/lib/workflow/workflow-save-flush';
+import type { WorkflowType } from '@/lib/workflow/workflow-type';
 import { useUiStore } from '@/stores/ui.store';
 
 export interface LibraryState {
   /** **当前工作区**根目录（标题行显示它的 basename；空串 = 还没选过工作区）。 */
   readonly workspaceRoot: string;
-  /** 当前工作区里的所有工作流（树/面板的唯一数据源，每项带 `modified`）。 */
+  /** 当前工作区里的所有工作流（每项带 `modified`）。 */
   readonly workflows: readonly WorkflowSummary[];
+  /** 每个工作区 root → 它的工作流列表：侧栏可以同时展开多个工作区。 */
+  readonly workflowLists: Readonly<Record<string, readonly WorkflowSummary[]>>;
   /** 最近用过的工作区（面板列表；按最近使用排序）。 */
   readonly workspaces: readonly WorkspaceSummary[];
   /** 系统推荐目录（面板底部「默认工作区」用它）。 */
   readonly recommendedWorkspace: string;
   readonly loading: boolean;
   readonly error: string | null;
+  /**
+   * 错误行的小标题（哪种操作失败）：`读不到工作区` 只用于**刷新/读取**失败；
+   * 新建 / 重命名 / 删除等失败时是那条操作的名字——别把"删除被占用"说成"读不到工作区"。
+   */
+  readonly errorContext: string;
   /** 重新拉当前工作区的整棵树（挂载、引擎 ready、切工作流后都要拉）。 */
   readonly refresh: () => Promise<void>;
   /** 重新拉工作区列表（打开面板时拉；`workspace.add/remove` 之后也会拉）。 */
   readonly refreshWorkspaces: () => Promise<void>;
   /** 按当前工作区树修剪/清空顶部工作流标签（与右栏列表一致）。 */
   readonly reconcileOpenWorkflowTabs: () => void;
-  /** 新建工作流并切过去（**名字必填**：界面弹输入框，v4 §2.2）。 */
-  readonly createWorkflow: (name: string, description?: string) => Promise<boolean>;
-  /** 导入一份 graph.json 为新工作流（在**当前工作区**下建目录，然后写图并切过去）。 */
+  /** 新建工作流并切过去（**名字必填**：界面弹输入框，v4 §2.2）；`type` 省略 = 流程（flow）。 */
+  readonly createWorkflow: (name: string, description?: string, type?: WorkflowType) => Promise<boolean>;
+  /** 导入一份工作流 JSON 为新工作流（在**当前工作区**下建目录，然后写合并文档并切过去）。 */
   readonly importWorkflow: (name: string, graph: GraphPayload) => Promise<boolean>;
   readonly renameWorkflow: (dir: string, name: string) => Promise<boolean>;
   /** 复制（`name` 省略 = 引擎自动「<原名>-副本」）。 */
@@ -85,9 +91,42 @@ export interface LibraryState {
 }
 
 export const useLibraryStore = create<LibraryState>()((set, get) => {
-  /** 写入树（工作区的根 + 里面的工作流）。 */
+  /** 写入树（工作区的根 + 里面的工作流），顺手更新这个工作区的工作流缓存。 */
   const applyTree = (tree: ReturnType<typeof toTree>): void => {
-    set({ workspaceRoot: tree.root, workflows: tree.workflows, error: null });
+    set((state) => ({
+      workspaceRoot: tree.root,
+      workflows: tree.workflows,
+      workflowLists: { ...state.workflowLists, [tree.root]: tree.workflows },
+      error: null,
+    }));
+  };
+
+  /**
+   * 并行拉每个工作区的工作流（侧栏同时展开多个工作区用；`workspace.tree {root}` 只读）。
+   * 单个工作区读不到就保留旧缓存，不能拖垮整个列表。
+   */
+  const loadWorkspaceLists = async (items: readonly WorkspaceSummary[]): Promise<void> => {
+    const trees = await Promise.all(
+      items
+        .filter((item) => item.exists)
+        .map(async (item) => {
+          try {
+            return toTree(await workspaceTree(item.root));
+          } catch {
+            return null;
+          }
+        }),
+    );
+    const next: Record<string, readonly WorkflowSummary[]> = {};
+    for (const tree of trees) {
+      if (tree) {
+        next[tree.root] = tree.workflows;
+      }
+    }
+    if (Object.keys(next).length === 0) {
+      return;
+    }
+    set((state) => ({ workflowLists: { ...state.workflowLists, ...next } }));
   };
 
   /**
@@ -95,17 +134,17 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
    * 把「引擎未启动，请先调用 engine_start」挂在工作区面板上纯属噪音（而且它不会自己消失，
    * 因为失败请求可能在引擎就绪之后才落地）。引擎就绪时那次刷新会把列表补上。
    */
-  const reportFailure = (message: string): void => {
+  const reportFailure = (message: string, context = '读不到工作区'): void => {
     if (useEngineStore.getState().status !== 'ready' || message.includes('引擎没在运行')) {
       devLog(`工作区暂时读不到（引擎未就绪）: ${message}`);
       return;
     }
-    set({ error: message });
+    set({ error: message, errorContext: context });
   };
 
   const fail = (error: unknown, what: string): false => {
     const message = error instanceof Error ? error.message : String(error);
-    reportFailure(message);
+    reportFailure(message, what);
     devLog(`${what}: ${message}`);
     return false;
   };
@@ -139,10 +178,12 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
 
   const applyWorkflow = async (task: () => Promise<unknown>, what: string): Promise<boolean> => {
     try {
+      // 新建/改名/删除/复制都可能切走当前工作流：先把策略 / Jev 的防抖草稿落盘。
+      await flushWorkflowSaves();
       set({ workflows: toWorkflowItems(await task()), error: null });
       // 引擎侧已经切好工作流（create/duplicate 会切过去、rename/delete 会跟着调整），
       // 界面只需要回显 + 重新拉各设备的状态图
-      await useSessionStore.getState().syncCurrentWorkflow();
+      await sessionHandleOrNull()?.getState().syncCurrentWorkflow();
       await get().refresh();
       reconcileOpenWorkflowTabs();
       return true;
@@ -153,14 +194,16 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
 
   /** workspace.add / workspace.remove：回整棵树 + 工作区列表（三个方法 items 同形状）。 */
   const applyWorkspace = async (task: () => Promise<unknown>, what: string): Promise<boolean> => {
-    const session = useSessionStore.getState();
-    session.enterWorkflowSwitch();
+    const session = sessionHandleOrNull()?.getState();
+    session?.enterWorkflowSwitch();
     try {
+      // 切工作区会切当前工作流：先 flush 掉当前编辑器的防抖草稿。
+      await flushWorkflowSaves();
       const result = await task();
       applyTree(toMutationTree(result));
       set({ workspaces: toWorkspaces(result) });
       // 引擎侧已经切好当前工作流：界面回显 + 重拉各设备的状态图
-      await useSessionStore.getState().syncCurrentWorkflow();
+      await sessionHandleOrNull()?.getState().syncCurrentWorkflow();
       // 排序/active 标记/名字以引擎为准（add 会把目录提到最前、remove 会换 active）
       await get().refreshWorkspaces();
       reconcileOpenWorkflowTabs();
@@ -168,17 +211,19 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
     } catch (error) {
       return fail(error, what);
     } finally {
-      useSessionStore.getState().leaveWorkflowSwitch();
+      sessionHandleOrNull()?.getState().leaveWorkflowSwitch();
     }
   };
 
   return {
     workspaceRoot: '',
     workflows: [],
+    workflowLists: {},
     workspaces: [],
     recommendedWorkspace: '',
     loading: false,
     error: null,
+    errorContext: '读不到工作区',
 
     refresh: async () => {
       set({ loading: true });
@@ -201,6 +246,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
           recommendedWorkspace: result.recommended,
           error: null,
         });
+        await loadWorkspaceLists(result.items);
       } catch (error) {
         // 面板里显示一行提示就够了（和 refresh 一样，引擎没起来不算异常）
         reportFailure(error instanceof Error ? error.message : String(error));
@@ -213,10 +259,10 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
         const result = await workflowCreate(name);
         created = result.created;
         set({ workflows: toWorkflowItems(result), error: null });
-        await useSessionStore.getState().syncCurrentWorkflow();
+        await sessionHandleOrNull()?.getState().syncCurrentWorkflow();
         await graphSave(graph);
         await get().refresh();
-        await useSessionStore.getState().syncCurrentWorkflow();
+        await sessionHandleOrNull()?.getState().syncCurrentWorkflow();
         reconcileOpenWorkflowTabs();
         return true;
       } catch (error) {
@@ -224,7 +270,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
         if (created) {
           try {
             await workflowDelete(created);
-            await useSessionStore.getState().syncCurrentWorkflow();
+            await sessionHandleOrNull()?.getState().syncCurrentWorkflow();
             await get().refresh();
           } catch {
             // 清理失败也不掩盖原始错误
@@ -234,8 +280,8 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
       }
     },
 
-    createWorkflow: async (name, description) => {
-      const ok = await applyWorkflow(() => workflowCreate(name), '新建工作流失败');
+    createWorkflow: async (name, description, type = 'flow') => {
+      const ok = await applyWorkflow(() => workflowCreate(name, type), '新建工作流失败');
       const note = description?.trim();
       if (!ok || !note) {
         return ok;
@@ -292,4 +338,44 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
       return ok;
     },
   };
+});
+
+// 会话切目录前要确认目录还在脚本库里：把查询能力注册给 session 的叶子模块
+// （session 不能直接 import 本文件 —— library → engine → session 会成环）。
+registerWorkflowCatalog({
+  hasWorkflow: async (root) => {
+    const key = workflowRootKey(root);
+    let known = useLibraryStore.getState().workflows.some((item) => workflowRootKey(item.root) === key);
+    if (!known) {
+      await useLibraryStore.getState().refresh();
+      known = useLibraryStore.getState().workflows.some((item) => workflowRootKey(item.root) === key);
+    }
+    return known;
+  },
+  switchToWorkflowWorkspace: async (root) => {
+    // 工作区列表只装当前工作区：标签可能来自别的工作区（多开工作区时 localStorage 里会留着），
+    // 这时先把它的父目录设为当前工作区，再让 session 去切工作流。
+    const parent = parentDir(root);
+    const parentKey = workflowRootKey(parent);
+    if (!parentKey) {
+      return false;
+    }
+    const findWorkspace = (): WorkspaceSummary | undefined =>
+      useLibraryStore
+        .getState()
+        .workspaces.find((item) => workflowRootKey(item.root) === parentKey);
+    let workspace = findWorkspace();
+    if (!workspace) {
+      await useLibraryStore.getState().refreshWorkspaces();
+      workspace = findWorkspace();
+    }
+    if (!workspace) {
+      return false;
+    }
+    if (workflowRootKey(useLibraryStore.getState().workspaceRoot) === parentKey) {
+      // 父目录已经是当前工作区：列表里查不到不是"工作区不对"，交给 project.set 兜底（真删了会报错）
+      return true;
+    }
+    return useLibraryStore.getState().addWorkspace(workspace.root, workspace.name, false);
+  },
 });

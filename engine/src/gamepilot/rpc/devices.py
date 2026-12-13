@@ -57,4 +57,20 @@ def _mark_connected(server: RpcServer, result: dict[str, Any]) -> dict[str, Any]
     for device in result.get("devices", []):
         if isinstance(device, dict) and device.get("id") in live:
             device["status"] = "connected"
+    # Owner-created displays have UUID identities, not hardware scan IDs.
+    rows = result.setdefault("devices", [])
+    present = {row.get("id") for row in rows if isinstance(row, dict)}
+    for device_id in live - present:
+        session = manager.sessions[device_id]
+        if getattr(session.controller, "virtual", ""):
+            row = session.controller.to_dict()
+            row.update(
+                id=device_id,
+                uri=session.source_uri,
+                status="connected",
+                name=session.controller.display_name,
+                kind="android",
+                serial=session.controller.serial,
+            )
+            rows.append(row)
     return result

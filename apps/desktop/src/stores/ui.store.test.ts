@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { normalizeDeviceTab } from '@/features/device/device-kinds';
+import { normalizeDeviceTab } from '@/lib/device/device-kinds';
 import { useEventStore } from '@/stores/event.store';
 import { useSessionStore } from '@/stores/session.store';
 import { loadDeviceTab, useUiStore } from '@/stores/ui.store';
@@ -76,6 +76,7 @@ describe('录制状态机', () => {
     useUiStore.getState().beginDraft({ rect: [0.4, 0.4, 0.2, 0.1], score: 0.93 });
     const current = useUiStore.getState().draft;
 
+    expect(current?.label).toMatch(/^\d{6,}$/);
     expect(current?.threshold).toBe(0.82);
     expect(current?.asEnter).toBe(true);
     expect(current?.asActionTarget).toBe(true);
@@ -374,5 +375,117 @@ describe('文字识别（OCR）入口', () => {
 
     useUiStore.getState().setRecordMode('off');
     expect(useUiStore.getState().recordKind).toBe('template');
+  });
+});
+
+describe('策略节点内录制识别器', () => {
+  beforeEach(() => {
+    useUiStore.setState({
+      recordMode: 'off',
+      recordKind: 'template',
+      draft: null,
+      devicePopoverOpen: false,
+      pendingPolicyRec: null,
+      policyRecResult: null,
+      pendingFlowRecStepId: null,
+      pendingFlowRecSlot: null,
+    });
+    useDeviceStore.setState({ devices: [], activeId: DEVICE, gridView: false });
+    useEventStore.setState({ events: {}, filter: 'all', seq: 0 });
+    useSessionStore.setState({
+      frames: {},
+      running: {},
+      ready: {},
+      connectingPhase: {},
+      error: null,
+      currentWorkflow: PROJECT,
+    });
+  });
+
+  it('进入策略录制：复用框选，记下节点与槽位，并清掉工作流回填目标', () => {
+    useSessionStore.setState({ ready: { [DEVICE]: true } });
+    useUiStore.setState({
+      pendingFlowRecStepId: 'step_1',
+      pendingFlowRecSlot: { groupIndex: 0, rowIndex: 1 },
+    });
+
+    useUiStore.getState().beginRecordRecognizerForPolicy('policy_click', 2);
+
+    const state = useUiStore.getState();
+    expect(state.pendingPolicyRec).toEqual({ nodeId: 'policy_click', slot: 2 });
+    expect(state.recordMode).toBe('marquee');
+    expect(state.recordKind).toBe('template');
+    expect(state.recordActionMode).toBe(false);
+    expect(state.materialOpen).toBe(true);
+    expect(state.leftPaneOpen).toBe(true);
+    // 同一轮录制只能回填一个目标
+    expect(state.pendingFlowRecStepId).toBeNull();
+    expect(state.pendingFlowRecSlot).toBeNull();
+  });
+
+  it('没有工作流时只提示，不进入录制', () => {
+    useSessionStore.setState({ currentWorkflow: null });
+
+    useUiStore.getState().beginRecordRecognizerForPolicy('policy_click', 0);
+
+    expect(useUiStore.getState().pendingPolicyRec).toBeNull();
+    expect(useUiStore.getState().recordMode).toBe('off');
+    expect(useSessionStore.getState().error).toContain('还没有工作流');
+  });
+
+  it('没连设备时打开设备弹层并提示先连接', () => {
+    useUiStore.getState().beginRecordRecognizerForPolicy('policy_click', 0);
+
+    expect(useUiStore.getState().pendingPolicyRec).toBeNull();
+    expect(useUiStore.getState().recordMode).toBe('off');
+    expect(useUiStore.getState().devicePopoverOpen).toBe(true);
+    expect(useSessionStore.getState().error).toContain('录制图像需先连接设备');
+  });
+
+  it('clearPendingPolicyRec 只清策略回填目标', () => {
+    useUiStore.setState({ pendingPolicyRec: { nodeId: 'policy_click', slot: 1 } });
+
+    useUiStore.getState().clearPendingPolicyRec();
+
+    expect(useUiStore.getState().pendingPolicyRec).toBeNull();
+  });
+
+  it('consumePolicyRecResult 读取后立即清空，第二次读到 null', () => {
+    useUiStore.setState({ policyRecResult: { nodeId: 'policy_click', slot: 2, label: '金币' } });
+
+    expect(useUiStore.getState().consumePolicyRecResult()).toEqual({
+      nodeId: 'policy_click',
+      slot: 2,
+      label: '金币',
+    });
+    expect(useUiStore.getState().policyRecResult).toBeNull();
+    expect(useUiStore.getState().consumePolicyRecResult()).toBeNull();
+  });
+
+  it('取消采集/关闭录制会清掉策略回填目标，避免下次录制串到旧节点', () => {
+    useSessionStore.setState({ ready: { [DEVICE]: true } });
+
+    useUiStore.getState().beginRecordRecognizerForPolicy('policy_click', 0);
+    useUiStore.getState().cancelCaptureTools();
+    expect(useUiStore.getState().pendingPolicyRec).toBeNull();
+    expect(useUiStore.getState().recordMode).toBe('off');
+
+    useUiStore.getState().beginRecordRecognizerForPolicy('policy_click', 0);
+    useUiStore.getState().setRecordMode('off');
+    expect(useUiStore.getState().pendingPolicyRec).toBeNull();
+
+    useUiStore.getState().beginRecordRecognizerForPolicy('policy_click', 0);
+    useUiStore.getState().toggleRecording();
+    expect(useUiStore.getState().pendingPolicyRec).toBeNull();
+  });
+
+  it('从工作流录制入口进来会清掉策略回填目标（两个入口互斥）', () => {
+    useSessionStore.setState({ ready: { [DEVICE]: true } });
+    useUiStore.setState({ pendingPolicyRec: { nodeId: 'policy_click', slot: 2 } });
+
+    useUiStore.getState().beginRecordRecognizerForFlowStep('step_1');
+
+    expect(useUiStore.getState().pendingPolicyRec).toBeNull();
+    expect(useUiStore.getState().pendingFlowRecStepId).toBe('step_1');
   });
 });

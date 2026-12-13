@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 1,
+  "kind": "classifier",
+  "arch": "tinycnn-v1",
+  "classes": [
+    "10",
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+    "9",
+    "A",
+    "J",
+    "K",
+    "Q",
+    "大王",
+    "小王"
+  ],
+  "inputSize": [
+    32,
+    96
+  ],
+  "color": "rgb",
+  "pad": 0.05,
+  "input": {
+    "name": "input",
+    "layout": "NCHW",
+    "channelOrder": "RGB",
+    "range": "0-1",
+    "normalizedInModel": true
+  },
+  "output": {
+    "name": "logits"
+  },
+  "opset": 17,
+  "params": 80639,
+  "windowSize": {
+    "median": [
+      77,
+      255
+    ],
+    "p10": [
+      42,
+      57
+    ],
+    "p90": [
+      102,
+      256
+    ]
+  },
+  "metrics": {
+    "valAccuracy": 1.0,
+    "trainAccuracy": 1.0
+  },
+  "trainedOn": {
+    "frames": 0,
+    "boxes": 0,
+    "groups": 0
+  },
+  "source": "fixture",
+  "createdAt": "2026-12-02T00:00:00",
+  "fixtureNote": "synthetic: a uniform-colour crop of brightness 0.03+0.94*k/14 is class index k (classes[k]); not a real card classifier"
+}

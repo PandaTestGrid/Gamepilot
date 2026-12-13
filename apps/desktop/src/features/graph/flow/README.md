@@ -12,11 +12,15 @@ Python 引擎仍然只吃线性 `steps[]`（`cond/else/condend`、`loop/loopend`
 
 ## 核心文件
 
+> **纯逻辑实现已上移到 `lib/flow/`**（stores/session 层此前反向 import 它们）。
+> 本目录下的 `flow-*.ts` 中，被上移的那些现在是 `export * from '@/lib/flow/<name>'` 的兼容门面；
+> 下表描述的是「职责」，实现位置看 `lib/flow/`。新增跨层调用请直接 import `@/lib/flow/...`。
+
 | 文件 | 职责 |
 |------|------|
 | `flow-edge-model.ts` | 连线真源：`flowEdges`（读）、`withFlowEdges`（写）、`linearizeFlow`（图 → 线性 steps）、`connectFlowSteps` / `disconnectFlowSteps` / `insertStepBeforeFlowStep` |
 | `flow-structure-core.ts` | 块解析、校验（`parseBlocks` / `validateFlowSteps`）等底层工具 |
-| `flow-structure.ts` | 面向老调用方的适配层：`connectSteps` / `disconnectSteps` / `insertUnitBefore` / 删除 / `migrateFlowSteps` |
+| `flow-structure.ts` | 面向老调用方的适配层：`connectSteps` / `insertUnitBefore` / 删除 / `migrateFlowSteps` |
 | `flow-hidden.ts` | 画布不展示的块标记 / 隐藏跳出循环 |
 | `flow-branch-layout.ts` | 把 `flowEdges` 渲染成画布边（只按 `_out` 画，不发明线） |
 | `flow-disconnect.ts` | 删线 → 只删这一条，下游变「未接入」 |
@@ -27,12 +31,15 @@ Python 引擎仍然只吃线性 `steps[]`（`cond/else/condend`、`loop/loopend`
 | `flow-spacing.ts` | 统一格距（自动排版 / 插入 / 追加共用）：必须比最宽卡片大，否则节点会贴在一起 |
 | `flow-node-size.ts` | 卡片真实高度（`offsetHeight` 量 + 按条件行数估）：分支挂在头节点底边下面，不能写死行距 |
 | `FlowCanvas.tsx` | 画布 UI |
-| `WorkflowWorkspace.tsx` | 模块栏 + 画布工作区 |
+| `ModulePaletteRail.tsx` | 画布左侧模块栏（可拖宽 / 收起；只放 Palette） |
+| `ModuleDetailsRail.tsx` | 画布右侧模块详情（选中模块展开、取消选中收起；拖左侧分隔线改宽度） |
+| `WorkflowWorkspace.tsx` | 画布工作区（单栏 / 左右分屏；外圈是 `ModulePaletteRail` + `ModuleDetailsRail`） |
 
 ## UI 入口
 
 1. **画布连线** — `connectFlowSteps` → `structureFromCanvasLink` → `connectSteps`（只加一条边，然后重新线性化）
-2. **模块栏** — `applyModuleDrop` → 插入/追加模块
+2. **模块栏（画布左侧 Palette）** — `applyModuleDrop` → 插入/追加模块；拖拽上下文由 `layout/PaneColumns` 的
+   `FlowModulePointerDragProvider` 同时罩住模块列表与中间画布（独立窗口/单测里画布用可选上下文兜底）
 
 ## 连线语义
 
@@ -43,6 +50,8 @@ Python 引擎仍然只吃线性 `steps[]`（`cond/else/condend`、`loop/loopend`
 - **空的条件支**：不画线、也不发明「否则」，目标就是未接入；接上「成立 / 不成立」才有线。
 - **循环回线**：只有真的画了「循环体最后一步 → 循环头」才有那条虚线；删掉它循环就不再提前回头。
   循环体自然走到 `loopend` 仍然是引擎正常计数的循环，不需要额外那条线。
+- **循环体里的分支汇合**：循环体里的条件也可以把两支汇到同一个「下一步」（这一段这次循环的收口），
+  汇合后的那一步照常排在 `loopend` 前面、每轮只执行一次；再从它接回循环头就是这一轮走完再进下一轮。
 
 ## 接线限制（`linearizeFlow` 拒绝的图）
 
@@ -58,3 +67,4 @@ Python 引擎仍然只吃线性 `steps[]`（`cond/else/condend`、`loop/loopend`
 ## 非法连线
 
 `connectionRejectReason` / `isFlowConnectionAllowed` 与 `connectSteps` 同源。
+

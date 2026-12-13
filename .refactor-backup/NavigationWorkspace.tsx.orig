@@ -1,0 +1,600 @@
+/**
+ * 自动寻路工作区：占用中间栏，三栏布局。
+ *
+ * 左：导航任务与地图素材；中：地图或目标设备画面；右：当前任务配置。
+ * 目标编辑覆盖层复用中间画面的 portal host，深度工作面使用独立的中间宿主。
+ */
+import { ScanLine, X } from 'lucide-react';
+import { confirmAction } from '@/components/ConfirmAction';
+import { VIEWPORT_TOOL_BUTTON, VIEWPORT_TOOL_GROUP } from '@/layout/shell/viewport-tool-style';
+import { NavProjectHeader } from './NavProjectHeader';
+import { useNavigationProjectSelectionStore } from '@/stores/navigation-project-selection.store';
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+
+import { CapturePanel } from '@/layout/map/capture/CapturePanel';
+import { CapturePreview } from '@/layout/map/capture/CapturePreview';
+import { PerceptionPanel } from '../perception/PerceptionPanel';
+import { PerceptionCompass } from '../perception/PerceptionCompass';
+import { usePerception } from '../perception/use-perception';
+import { ColorSampler } from '@/layout/map/canvas/ColorSampler';
+import { useMapImageEditing } from './image/use-map-image-editing';
+import { MapImageToolDetails } from './image/MapImageToolDetails';
+import { ImageViewToolbar, type ImageViewCommand } from './canvas/ImageViewToolbar';
+import { ImageActionToolbar } from './image/ImageActionToolbar';
+import { MapCanvas } from '@/layout/map/canvas/MapCanvas';
+import { ScreenPane } from '@/features/device/screen/ScreenPane';
+
+import { NavigationDockLayout } from '../nav-common/docking/NavigationDockLayout';
+import { NavigationTaskRail } from './NavigationTaskRail';
+import { MapStatusBar } from '@/layout/map/canvas/MapStatusBar';
+import { MapToolRail } from '@/layout/map/canvas/MapToolRail';
+import { NewMapPanel } from '@/layout/map/create/NewMapPanel';
+import { NewMapDialog } from './create/NewMapDialog';
+import { NAV_BUTTON } from '../nav-common/navigation-theme';
+
+import { RouteToolbar } from '@/layout/map/waypoints/RouteToolbar';
+import { WaypointPanel } from '@/layout/map/waypoints/WaypointPanel';
+import { type Point } from '@/layout/map/canvas/map-view-geometry';
+import { isCanvasTool, type MapRailTool } from '@/layout/map/canvas/map-tool';
+import { WalkabilityWorkspace } from './walkability/WalkabilityWorkspace';
+import { useMinimapScan } from '@/layout/map/capture/use-minimap-scan';
+import { useNavigationWorkspace } from './use-map-library';
+import { useNavigationStore } from '@/stores/navigation.store';
+import { useRoutePose } from '@/layout/map/waypoints/use-route-pose';
+import { messageOf } from '@/lib/errors';
+import { pickFileResult } from '@/lib/window/native-dialog';
+import {
+  type NavPixel,
+  captureNavFrame,
+  createNavMap,
+  importNavMap,
+  readNavPixel,
+} from '@/lib/rpc';
+import {UnsavedWalkabilityDialog} from './walkability/UnsavedWalkabilityDialog';
+import { useDeviceStore } from '@/stores/device.store';
+import { useSessionStore } from '@/stores/session.store';
+
+import { TargetFollowWorkspace } from '../target-follow/TargetFollowPane';
+import { SegmentationPane } from '../target-follow/segmentation/SegmentationPane';
+
+
+function toggleSet(current: ReadonlySet<string>, id: string): ReadonlySet<string> {
+  const next = new Set(current);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  return next;
+}
+
+export interface NavigationWorkspaceProps {
+  readonly onClose: () => void;
+  /** Main shell owns the project browser and device screen. */
+  readonly embedded?: boolean;
+  readonly projectId?: string;
+  readonly active?: boolean;
+}
+
+export function NavigationWorkspace({ onClose, embedded = false, projectId, active = true }: NavigationWorkspaceProps): ReactNode {
+  return <section aria-label="自动寻路" className="flex h-full min-h-0 min-w-0 flex-col">
+    <MapNavigationWorkspace onClose={onClose} embedded={embedded} projectId={projectId} active={active} />
+  </section>;
+}
+
+function MapNavigationWorkspace({ onClose, embedded, projectId: documentProjectId, active = true }: NavigationWorkspaceProps): ReactNode {
+
+  const [executionMode, setExecutionMode] = useState<'route' | 'target'>('route');
+
+
+
+  const [targetDepthHost, setTargetDepthHost] = useState<HTMLDivElement | null>(null);
+  const selectedProjectId = useNavigationProjectSelectionStore(store => store.projectId);
+  const projectId = documentProjectId ?? selectedProjectId;
+  const savedState = useNavigationWorkspace(projectId);
+  const [namingMap, setNamingMap] = useState(false);
+  const [draftName, setDraftName] = useState<string | null>(null);
+  // Keep the saved document for cancellation, but detach every map-bound surface.
+  const state = { ...savedState, map: draftName === null ? savedState.map : null, waypoints: draftName === null ? savedState.waypoints : [] };
+  const completeNewMap = async (mapId: string): Promise<void> => {
+    await savedState.refresh(mapId);
+    setDraftName(null);
+    setRecordingOpen(false);
+    setShotName('');
+    setTool('select');
+    setCaptureExpanded(false);
+  };
+  const [walkabilityMap, setWalkabilityMap] = useState<string | null>(null);
+  const walkabilityState = useRef({ dirty: false, busy: false });
+  const onWalkabilityState = useCallback((dirty: boolean, busy: boolean) => { walkabilityState.current = { dirty, busy }; }, []);
+  const saveWalkabilityRef=useRef<(()=>Promise<boolean>)|null>(null);
+  const onSaveReady=useCallback((save:(()=>Promise<boolean>)|null)=>{saveWalkabilityRef.current=save;},[]);
+  const leaveResolver=useRef<((value:boolean)=>void)|null>(null);
+  const [confirmWalkability,setConfirmWalkability]=useState(false);
+  const [savingWalkability,setSavingWalkability]=useState(false);
+  const [walkabilityLeaveError,setWalkabilityLeaveError]=useState('');
+  const resolveLeave=(proceed:boolean)=>{if(proceed){walkabilityState.current={dirty:false,busy:false};setWalkabilityMap(null);}setConfirmWalkability(false);leaveResolver.current?.(proceed);leaveResolver.current=null;};
+  const leaveWalkability = async (): Promise<boolean> => {
+    if (leaveResolver.current || savingWalkability || (walkabilityState.current.busy && !walkabilityState.current.dirty)) return false;
+    if (walkabilityState.current.dirty) {
+      if (savingWalkability) return false;
+      setSavingWalkability(true);
+      try {
+        if (!(await saveWalkabilityRef.current?.())) {
+          setWalkabilityLeaveError('自动保存未完成，请重试或留在编辑中');
+          setConfirmWalkability(true);
+          return new Promise(resolve => { leaveResolver.current = resolve; });
+        }
+      } catch (cause) {
+        setWalkabilityLeaveError(messageOf(cause));
+        setConfirmWalkability(true);
+        return new Promise(resolve => { leaveResolver.current = resolve; });
+      } finally { setSavingWalkability(false); }
+    }
+    walkabilityState.current = { dirty: false, busy: false };
+    setWalkabilityMap(null);
+    return true;
+  };
+  const deviceId = useDeviceStore((store) => store.activeId);
+  const connected = useSessionStore((store) => (deviceId ? Boolean(store.ready[deviceId]) : false));
+  const [routeMargin, setRouteMargin] = useState(0);
+  const [routeGrid, setRouteGrid] = useState(1);
+  const routePose = useRoutePose({
+    margin: routeMargin, gridSize: routeGrid,
+    mapId: state.map?.id ?? null,
+    waypoints: state.waypoints,
+    deviceId: connected ? deviceId || null : null,
+    roi: state.map?.minimapRoi ?? null,
+    processingKey: JSON.stringify(state.processing),
+  });
+  const [following, setFollowing] = useState(false);
+  const [captureExpanded, setCaptureExpanded] = useState(false);
+  const [recordingOpen, setRecordingOpen] = useState(false);
+  const [editingMap, setEditingMap] = useState<string | null>(null);
+  const [imageToolsOpen, setImageToolsOpen] = useState(false);
+  const showingImage = Boolean(state.map && editingMap === state.map.id && imageToolsOpen);
+  const imageState = useRef({ dirty: false, busy: false });
+  const leaveImage = (): boolean => {
+    if (imageState.current.busy) return false;
+    imageState.current = { dirty: false, busy: false }; setEditingMap(null); setImageToolsOpen(false); return true;
+  };
+  const openImageAction = async () => { if (!state.map || scan.scanning || following || imageState.current.busy) return; if (walkabilityMap && !(await leaveWalkability())) return; setCaptureExpanded(false); setEditingMap(state.map.id); setImageToolsOpen(value => editingMap === state.map!.id ? !value : true); };
+  const imageEditor = useMapImageEditing({
+    mapId: state.map && editingMap === state.map.id ? state.map.id : null,
+    name: state.map?.name ?? '', width: state.map?.width ?? 0, height: state.map?.height ?? 0,
+  });
+  const imageBusy = imageEditor.busy;
+  useEffect(() => { imageState.current = { dirty: imageEditor.dirty, busy: imageEditor.busy }; }, [imageEditor.dirty, imageEditor.busy]);
+  const imagePreviewActive = Boolean(state.map && editingMap === state.map.id && (showingImage || imageEditor.dirty));
+  const [viewCommand, setViewCommand] = useState<ImageViewCommand>({ id: 0, type: 'fit' });
+
+  const [confirmExitScan, setConfirmExitScan] = useState(false);
+  const scan = useMinimapScan({
+    deviceId: connected && !following && !walkabilityMap ? deviceId || null : null,
+    defaultName: draftName ?? `地图 ${state.maps.length + 1}`,
+    projectId,
+    active,
+    onSaved: completeNewMap,
+    onExit: () => { setCaptureExpanded(false); },
+    onStarted: () => { setCaptureExpanded(false); },
+  });
+  const [tool, setTool] = useState<MapRailTool>('select');
+  const [routeDetailsOpen, setRouteDetailsOpen] = useState(false);
+  const perception = usePerception({ mapId: executionMode === 'target' ? null : state.map?.id ?? null, deviceId: deviceId || null, connected, scope: executionMode === 'target' ? 'device' : 'map' });
+  const pickPerceptionRoi = async (): Promise<void> => {
+    perception.cancelLive();
+    const sourceMap = state.map?.id;
+    const sourceDevice = deviceId;
+    const roi = await useNavigationStore.getState().requestRoiPick();
+    if (roi && sourceMap === state.map?.id && sourceDevice === useDeviceStore.getState().activeId) await perception.setRoiAndCapture(roi);
+  };
+  const [shotName, setShotName] = useState('');
+  const [shotBusy, setShotBusy] = useState(false);
+  const [importBusy, setImportBusy] = useState(false);
+  const [cursor, setCursor] = useState<Point | null>(null);
+  const [zoomPercent, setZoomPercent] = useState(100);
+  const [showWaypoints, setShowWaypoints] = useState(true);
+  const [hiddenIds, setHiddenIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [lockedIds, setLockedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [pixel, setPixel] = useState<NavPixel | null>(null);
+  const [localError, setLocalError] = useState('');
+  const onZoomChange = useCallback((percent: number) => setZoomPercent(percent), [setZoomPercent]);
+
+  const selectMap = async (id: string): Promise<void> => {
+    if (id !== state.map?.id && (scan.scanning || scan.busy || following || imageBusy || shotBusy || importBusy)) return;
+    if (id !== state.map?.id && walkabilityMap && !(await leaveWalkability())) return;
+    if (id !== state.map?.id && editingMap && !leaveImage()) return;
+    if (id !== state.map?.id) { setImageToolsOpen(false); }
+    if (perception.dirty && !(await confirmAction({ message: '当前目标配置尚未保存，切换地图将丢弃修改。' }))) return;
+    perception.cancelLive();
+    perception.cancelAnnotation();
+    setSelectedId(null);
+    setHiddenIds(new Set());
+    setLockedIds(new Set());
+    setPixel(null);
+    routePose.clear();
+    setDraftName(null);
+    setRecordingOpen(false);
+    setCaptureExpanded(false);
+    setTool('select');
+    void state.selectMap(id);
+  };
+
+  /** Canvas tools never select a business workspace; source actions are explicit exceptions. */
+  const chooseTool = async (next: MapRailTool): Promise<void> => {
+    if (draftName !== null && !['select', 'capture', 'screenshot'].includes(next)) return;
+    if (walkabilityMap && !(await leaveWalkability())) return;
+    if (following && (next === 'waypoint' || next === 'screenshot' || next === 'capture')) return;
+    if (scan.scanning && (next === 'waypoint' || next === 'screenshot')) return;
+    if (next === 'processing') { await openImageAction(); return; }
+    if (imageState.current.busy) return;
+    if (next !== 'select' && editingMap && !leaveImage()) return;
+    setImageToolsOpen(false);
+    setTool(next);
+    setRecordingOpen(next === 'capture' || next === 'screenshot');
+    if (next === 'waypoint') setRouteDetailsOpen(true);
+
+  };
+
+  const chooseTask = async (next: 'route' | 'target'): Promise<void> => {
+    if (following || scan.scanning || scan.busy || shotBusy || importBusy || next === executionMode) return;
+    if (walkabilityMap && !(await leaveWalkability())) return;
+    if (editingMap && !leaveImage()) return;
+    if (perception.editingFrame) return;
+    if (perception.dirty && !(await confirmAction({ message: '当前目标配置尚未保存，切换任务将丢弃修改。' }))) return;
+    perception.cancelLive();
+    setExecutionMode(next);
+    if (next === 'target') { setCaptureExpanded(false); }
+  };
+  const compassFocus = useRef<HTMLDivElement>(null);
+  const restoreCompassFocus = useRef(false);
+  const [perceptionHovered, setPerceptionHovered] = useState(false);
+  const [perceptionFocused, setPerceptionFocused] = useState(false);
+  const referenceConfigured = Boolean(perception.profile?.targets.find(target => target.id === perception.profile?.activeTargetId)?.samples.length);
+  const perceptionPicking = useNavigationStore(state => state.roiPickActive);
+  const compactEligible = !perceptionPicking && referenceConfigured && connected && !perception.editingFrame && !perception.capturing && !perception.saving && !perception.loading && !perception.dirty && !perception.error;
+  const perceptionExpanded = !compactEligible || perceptionHovered || perceptionFocused;
+  useLayoutEffect(() => {
+    if (!perceptionExpanded && restoreCompassFocus.current) {
+      restoreCompassFocus.current = false;
+      compassFocus.current?.focus();
+      setPerceptionFocused(false);
+    }
+  }, [perceptionExpanded]);
+  const compassAngle = connected && !perception.dirty && !perception.error && !perception.editingFrame && perception.observation?.status === 'matched' ? perception.observation.selected?.angle ?? null : null;
+  const propertyPanel = tool === 'facing' ? 'perception' : 'follow';
+  const propertyTitle = executionMode === 'route' ? '路线配置' : '运行配置';
+  const closePerception = async (): Promise<void> => {
+    if (perception.editingFrame && !(await confirmAction({ message: '放弃当前箭头标注？', confirmLabel: '放弃标注' }))) return;
+    perception.cancelLive(); perception.cancelAnnotation(); await chooseTool('select');
+  };
+  const selectWaypoint = (id: string | null): void => { setSelectedId(id); if (id) setRouteDetailsOpen(true); };
+
+  const newMapName = (): string => draftName ?? (shotName.trim() || `地图 ${state.maps.length + 1}`);
+
+  const importMap = async (): Promise<void> => {
+    if (following || scan.scanning || scan.busy || shotBusy || importBusy) return;
+    setLocalError('');
+    setImportBusy(true);
+    try {
+      const picked = await pickFileResult('选择地图图片', ['png', 'jpg', 'jpeg', 'bmp', 'webp']);
+      if (picked.kind === 'cancelled') return;
+      if (picked.kind === 'unavailable') { setLocalError(picked.reason); return; }
+      const created = await importNavMap(newMapName(), picked.path, projectId);
+      await completeNewMap(created.map.id);
+    } catch (cause) {
+      setLocalError(messageOf(cause));
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
+  const shootMap = async (): Promise<void> => {
+    if (!connected || !deviceId || following || scan.scanning || scan.busy || shotBusy || importBusy) return;
+    setLocalError('');
+    setShotBusy(true);
+    try {
+      const shot = await captureNavFrame(deviceId);
+      const created = await createNavMap(newMapName(), shot.image, projectId);
+      await completeNewMap(created.map.id);
+    } catch (cause) {
+      setLocalError(messageOf(cause));
+    } finally {
+      setShotBusy(false);
+    }
+  };
+
+  const sample = async (x: number, y: number): Promise<void> => {
+    if (!state.map) return;
+    setLocalError('');
+    try {
+      const sampled = await readNavPixel(state.map.id, x, y);
+      setPixel(sampled);
+    } catch (cause) {
+      setPixel(null);
+      setLocalError(messageOf(cause));
+    }
+  };
+
+  const focusNewMap = (): void => {
+    if (following || scan.scanning || scan.busy || imageBusy || state.busy || shotBusy || importBusy || perception.editingFrame) return;
+    setNamingMap(true);
+  };
+  const startDraft = async (name: string): Promise<void> => {
+    if (following || scan.scanning || scan.busy || imageBusy || state.busy) return;
+    if (walkabilityMap && !(await leaveWalkability())) return;
+    if (perception.dirty && !(await confirmAction({ message: '当前目标配置尚未保存，新建地图将丢弃修改。' }))) return;
+    try { await savedState.flush(); } catch (cause) { setLocalError(messageOf(cause)); return; }
+    if (editingMap && !leaveImage()) return;
+    perception.cancelLive(); perception.cancelAnnotation(); routePose.clear();
+    setSelectedId(null); setPixel(null); setCursor(null);
+    setCaptureExpanded(false); setRecordingOpen(false); setShotName(name); scan.setName(name);
+    setDraftName(name); setTool('select'); setNamingMap(false);
+  };
+  const cancelDraft = (): void => {
+    if (scan.scanning || scan.busy || shotBusy || importBusy) return;
+    setDraftName(null); setRecordingOpen(false); setShotName(''); setCaptureExpanded(false); setTool('select');
+  };
+
+  const deleteWaypoint = (id: string): void => {
+    if (following || scan.scanning) return;
+    if (selectedId === id) setSelectedId(null);
+    state.deleteWaypoint(id);
+  };
+
+  const projectDisabledReason = scan.scanning ? '采集中不可切换项目' : following ? '自动行走中不可切换项目' : perception.dirty ? '请先保存目标配置' : state.busy || imageBusy || scan.busy || shotBusy || importBusy || perception.editingFrame ? '处理中不可切换项目' : undefined;
+  // The external browser must take exactly the same guarded path as the standalone selector.
+  useLayoutEffect(() => {
+    if (documentProjectId) return;
+    return useNavigationProjectSelectionStore.getState().registerGuard(async () => {
+    if (projectDisabledReason) return false;
+    if (walkabilityMap && !(await leaveWalkability())) return false;
+    await state.flush();
+    perception.cancelLive(); perception.cancelAnnotation(); routePose.clear();
+    setSelectedId(null); setHiddenIds(new Set()); setLockedIds(new Set()); setPixel(null);
+    setEditingMap(null); setImageToolsOpen(false); imageState.current = { dirty: false, busy: false };
+    setDraftName(null); setShotName(''); setTool('select');
+    setRecordingOpen(false); setCaptureExpanded(false);
+    return true;
+  }, projectDisabledReason);
+  });
+  useLayoutEffect(() => {
+    if (!documentProjectId) return;
+    return useNavigationProjectSelectionStore.getState().registerDocument(documentProjectId, {
+      close: async () => {
+        if (scan.scanning || following || state.busy || imageBusy || scan.busy || shotBusy || importBusy || perception.editingFrame || perception.saving || perception.capturing || perception.observing || imageEditor.dirty) return false;
+        if (walkabilityMap && !(await leaveWalkability())) return false;
+        if (perception.dirty && !(await perception.save())) return false;
+        await state.flush();
+        perception.cancelLive(); perception.cancelAnnotation();
+        return true;
+      },
+    });
+  });
+
+  const taskControls = (<NavigationTaskRail
+          compact
+          mode={executionMode} taskLocked={following || scan.scanning || Boolean(perception.editingFrame)} onTask={next => { void chooseTask(next); }}
+          maps={state.maps} activeMapId={state.map?.id ?? null} onMap={id => { void selectMap(id); }} onCreateMap={focusNewMap}
+          onEditMap={() => { if (state.map && !following && !scan.scanning && leaveImage()) { setCaptureExpanded(false); setWalkabilityMap(state.map.id); } }}
+          mapLocked={scan.scanning || scan.busy || following || imageBusy || state.busy || shotBusy || importBusy || Boolean(perception.editingFrame)}
+        />);
+  const topHeader = !embedded ? <NavProjectHeader compact projectId={projectId} disabledReason={projectDisabledReason}
+        surfaceSwitch={taskControls}
+        onProject={async id => { await useNavigationProjectSelectionStore.getState().requestProject(id); }}
+        onClose={() => {void (async () => {
+          if (walkabilityMap && !(await leaveWalkability())) return;
+          if (editingMap && !leaveImage()) return;
+          if (perception.dirty && !(await confirmAction({ message: '当前目标配置尚未保存，退出将丢弃修改。' }))) return;
+          if (scan.scanning) { setConfirmExitScan(true); return; }
+          perception.cancelLive(); perception.cancelAnnotation(); onClose();
+        })();}} /> : <header className="flex min-h-7 shrink-0 flex-wrap items-center gap-1 border-b border-line bg-panel px-2 py-0.5">{taskControls}</header>;
+
+  const error = state.error || localError;
+  const captureImage = scan.scanning ? scan.status?.preview ?? null : scan.roiPreview;
+  const viewingCapture = captureExpanded && !perception.editingFrame;
+
+  const recordingPanel = (
+          <div role="region" aria-label="采集属性" hidden={!recordingOpen || Boolean(perception.editingFrame) || Boolean(walkabilityMap) || showingImage} className={`${!recordingOpen || perception.editingFrame || walkabilityMap || showingImage ? 'hidden' : 'flex'} group/recording absolute right-2 top-12 z-20 max-h-[calc(100%-64px)] ${scan.scanning ? 'w-64' : 'w-80'} max-w-[calc(100%-16px)] flex-col overflow-hidden rounded-sm border border-line bg-canvas`} onPointerDown={event => event.stopPropagation()} onPointerUp={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()} onMouseUp={event => event.stopPropagation()} onWheel={event => event.stopPropagation()}>
+          <div data-testid="recording-header" className={`flex h-6 shrink-0 items-center gap-2 border-b border-line bg-raised px-2 ${scan.scanning ? 'pointer-events-none absolute inset-x-0 top-0 z-30 bg-panel/95 opacity-0 group-hover/recording:pointer-events-auto group-hover/recording:opacity-100 group-focus-within/recording:pointer-events-auto group-focus-within/recording:opacity-100' : ''}`}>
+             <h2 className="mr-auto text-badge font-medium text-fg">录制地图</h2>
+             <button type="button" aria-label="关闭录制地图" title="关闭录制地图" className={VIEWPORT_TOOL_BUTTON} onClick={() => setRecordingOpen(false)}><X aria-hidden="true" /></button>
+           </div>
+           <section data-panel="采集" className="min-h-0 overflow-y-auto overscroll-contain">
+             {!scan.scanning ? <div role="group" aria-label="地图来源" className="flex flex-wrap gap-1 border-b border-line bg-canvas px-2 py-1">
+               <button type="button" className="h-6 rounded-sm px-1.5 text-badge text-dim hover:bg-raised disabled:opacity-40" disabled={following || scan.scanning || imageBusy} onClick={() => { void chooseTool('screenshot'); }}>截图或导入</button>
+               <button type="button" className="h-6 rounded-sm px-1.5 text-badge text-dim hover:bg-raised disabled:opacity-40" aria-pressed={tool === 'capture'} disabled={following || imageBusy} onClick={() => { void chooseTool('capture'); }}>采集地图</button>
+             </div>
+            : null}
+             <CapturePanel onDisplayed={scan.previewDisplayed}
+              showCaptureFrame={scan.showCaptureFrame}
+              onShowCaptureFrameChange={scan.setShowCaptureFrame}
+              minOverlap={scan.minOverlap}
+              onMinOverlapChange={scan.setMinOverlap}
+              matchThreshold={scan.matchThreshold}
+              onMatchThresholdChange={scan.setMatchThreshold}
+              status={scan.status}
+              error={scan.error}
+              onDismissError={scan.dismissError}
+              sourceChanged={scan.scanning && scan.sourceDeviceId !== deviceId}
+              expanded={viewingCapture}
+              onExpand={() => setCaptureExpanded((current) => !current)}
+              onPause={() => void scan.togglePause()}
+              onRefresh={() => void scan.refreshPreview()}
+              profile={scan.profile}
+              onProfileChange={scan.setProfile}
+              onCapture={() => void scan.capture()}
+              hasRoi={Boolean(scan.roi)}
+              roiPreview={scan.roiPreview}
+              liveDeviceId={scan.scanning ? scan.sourceDeviceId : connected ? deviceId : null}
+              liveRoi={scan.scanning ? scan.sourceRoi : scan.roi}
+              preview={scan.status?.preview ?? null}
+              scanning={scan.scanning}
+              busy={scan.busy}
+              operation={scan.operation}
+              connected={connected}
+              disabledReason={following ? '自动行走中，暂不可采集' : walkabilityMap ? '编辑通行图中' : undefined}
+              name={scan.name}
+              onNameChange={scan.setName}
+              onPick={() => void scan.pickRoi()}
+              onStart={() => void scan.start()}
+              onContinue={state.map ? () => { scan.setName(`${state.map!.name} 续采`); void scan.start(state.map!.id); } : undefined}
+              onStop={() => void scan.stop()}
+              onCancel={() => void scan.cancel()}
+            />
+          </section>
+          </div>
+  );
+
+  const devicePanel = (<div data-testid="navigation-target-screen" className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col"><ScreenPane viewportTools /></div>);
+  const mapPanel = (          <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          {!perception.editingFrame && !walkabilityMap ? <div className="pointer-events-none absolute left-2 top-2 z-10 max-w-[calc(100%-16px)]"><MapToolRail viewport tool={showingImage ? 'processing' : tool} hasMap={Boolean(state.map)} showWaypoints={showWaypoints} onTool={next => { void chooseTool(next); }} onToggleWaypoints={() => setShowWaypoints(value => !value)} processingTools={showingImage ? <ImageActionToolbar floating onAction={imageEditor.action} disabled={imageEditor.busy || imageEditor.rendering} canUndo={imageEditor.canUndo} canRedo={imageEditor.canRedo} /> : undefined} /></div> : null}
+           {!perception.editingFrame && !walkabilityMap ? <div className={`absolute right-2 top-2 z-10 flex flex-row flex-nowrap items-center ${VIEWPORT_TOOL_GROUP}`}>
+             {state.map ? <button type="button" className={`${VIEWPORT_TOOL_BUTTON} w-auto gap-1 whitespace-nowrap px-2`} disabled={scan.scanning || following || imageBusy} onClick={() => { if (!following && !scan.scanning && leaveImage()) { setCaptureExpanded(false); setWalkabilityMap(state.map!.id); } }}><ScanLine aria-hidden="true" />编辑通行区域</button> : null}
+              {state.map ? <button type="button" className={`${VIEWPORT_TOOL_BUTTON} w-auto gap-1 whitespace-nowrap px-2`} aria-pressed={propertyPanel === 'perception'} disabled={following || scan.scanning || imageBusy} onClick={() => { void chooseTool('facing'); }}>配置朝向感知</button> : null}
+             <button type="button" className={`${VIEWPORT_TOOL_BUTTON} w-auto gap-1 whitespace-nowrap px-2`} aria-expanded={recordingOpen} disabled={following || imageBusy || (!scan.scanning && scan.busy) || shotBusy || importBusy} onClick={() => { if (recordingOpen) setRecordingOpen(false); else void chooseTool('capture'); }}>录制地图</button>
+           </div> : null}
+           {recordingPanel}
+           {executionMode === 'route' && propertyPanel === 'perception' && !walkabilityMap && !showingImage ? <div role="region" aria-label="朝向感知配置" className={`absolute left-2 top-12 z-20 flex max-h-[calc(100%-64px)] ${perceptionExpanded ? 'w-80' : 'w-48'} max-w-[calc(100%-16px)] flex-col overflow-hidden rounded-sm ${perceptionExpanded ? 'border border-line bg-canvas' : ''}`} onPointerEnter={() => setPerceptionHovered(true)} onPointerLeave={() => setPerceptionHovered(false)} onFocusCapture={() => setPerceptionFocused(true)} onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget)) setPerceptionFocused(false); }} onKeyDown={event => { if (event.key === 'Escape' && compactEligible) { event.preventDefault(); event.stopPropagation(); restoreCompassFocus.current = true; setPerceptionHovered(false); setPerceptionFocused(false); } }} onPointerDown={event => event.stopPropagation()} onPointerUp={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()} onMouseUp={event => event.stopPropagation()} onWheel={event => event.stopPropagation()}>
+             <div ref={compassFocus} tabIndex={compactEligible ? 0 : -1} aria-label="展开朝向配置" hidden={perceptionExpanded} className="outline-none focus-visible:outline-1 focus-visible:outline-brand"><PerceptionCompass angle={compassAngle} /></div>
+             <header hidden={!perceptionExpanded} className={`${perceptionExpanded ? 'flex' : 'hidden'} h-6 shrink-0 items-center gap-2 border-b border-line bg-raised px-2`}><h2 className="mr-auto text-badge font-medium text-fg">配置朝向感知</h2><button type="button" aria-label="关闭朝向感知" title="关闭朝向感知" className={VIEWPORT_TOOL_BUTTON} onClick={() => { void closePerception(); }}><X aria-hidden="true" /></button></header>
+             <section data-panel="目标感知" hidden={!perceptionExpanded} className={`${perceptionExpanded ? 'flex' : 'hidden'} min-h-0 flex-col overflow-hidden`}><PerceptionPanel variant="floating" perception={perception} connected={connected} onPickRoi={() => void pickPerceptionRoi()} /></section>
+           </div> : null}
+          {showingImage && state.map && (imageEditor.cropOpen || imageEditor.ocrPending || imageEditor.text || imageEditor.error) ? <div role="region" aria-label="图片工具详情" className="absolute right-2 top-12 z-20 max-h-[calc(100%-96px)] w-72 max-w-[calc(100%-16px)] overflow-auto rounded-sm border border-line bg-panel" onPointerDown={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()} onWheel={event => event.stopPropagation()}><MapImageToolDetails controller={imageEditor} width={state.map.width} height={state.map.height} /></div> : null}
+          {tool === 'color' && !perception.editingFrame && !walkabilityMap && !showingImage ? <section aria-label="取色器属性" className="absolute left-2 top-12 z-20 w-64 max-w-[calc(100%-16px)] rounded-sm border border-line bg-panel" onPointerDown={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()} onWheel={event => event.stopPropagation()}><ColorSampler pixel={pixel} onApplyThreshold={gray => state.changeProcessing({ threshold: gray })} /></section> : null}
+          {draftName === null && tool === 'screenshot' && !perception.editingFrame && !walkabilityMap && !showingImage ? <div role="region" aria-label="地图创建工具" className="absolute left-2 top-12 z-20 w-[min(320px,calc(100%-16px))] rounded border border-line bg-panel/90 backdrop-blur-sm" onPointerDown={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()} onWheel={event => event.stopPropagation()}><NewMapPanel connected={connected} busy={shotBusy || importBusy} name={shotName} onNameChange={setShotName} onShoot={() => void shootMap()} onImport={() => void importMap()} /></div> : null}
+          {!state.map && !walkabilityMap && !showingImage && !viewingCapture && !perception.editingFrame ? <div role={draftName !== null ? 'region' : 'img'} aria-label="准备地图空画布" className="flex min-h-0 flex-1 items-center justify-center bg-canvas">{draftName !== null ? <section aria-label="新地图草稿" className="flex w-80 max-w-full flex-col gap-3 p-4">
+              <h2 className="text-body font-medium text-fg">{draftName}</h2>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className={NAV_BUTTON} disabled={!connected || shotBusy || importBusy || scan.busy} onClick={() => void shootMap()}>拍摄当前画面</button>
+                <button type="button" className={NAV_BUTTON} disabled={shotBusy || importBusy || scan.busy || scan.scanning} onClick={() => void importMap()}>导入图片</button>
+                <button type="button" className={NAV_BUTTON} disabled={shotBusy || importBusy || scan.busy || scan.scanning} onClick={() => { void chooseTool('capture'); }}>采集地图</button>
+              </div>
+              <button type="button" className={`${NAV_BUTTON} self-start text-dim`} disabled={shotBusy || importBusy || scan.busy || scan.scanning} onClick={cancelDraft}>取消新建</button>
+            </section> : <span className="text-badge text-dim">选择一种方式创建地图</span>}</div> : viewingCapture ? (
+            <CapturePreview onDisplayed={scan.previewDisplayed} image={captureImage} status={scan.scanning ? scan.status : undefined} scanning={scan.scanning} error={scan.error} width={scan.status?.width ?? 0} height={scan.status?.height ?? 0} onClose={() => setCaptureExpanded(false)} />
+          ) : state.map ? (
+            <MapCanvas
+              key={state.map.id}
+              overlay={walkabilityMap === state.map.id ? (camera, onCameraChange) => <WalkabilityWorkspace embedded originalImage={state.preview} camera={camera} onCameraChange={onCameraChange} mapId={state.map!.id} width={state.map!.width} height={state.map!.height} onState={onWalkabilityState} onSaveReady={onSaveReady} onClose={() => { setWalkabilityMap(null); walkabilityState.current = { dirty: false, busy: false }; }} onSaved={() => { routePose.clear(); }} /> : undefined}
+              viewCommand={viewCommand}
+              image={imagePreviewActive ? imageEditor.preview?.image ?? state.preview : state.preview}
+              width={imagePreviewActive ? imageEditor.preview?.width ?? state.map.width : state.map.width}
+              height={imagePreviewActive ? imageEditor.preview?.height ?? state.map.height : state.map.height}
+              waypoints={!imagePreviewActive && showWaypoints ? state.waypoints : []}
+              hiddenIds={hiddenIds}
+              lockedIds={lockedIds}
+              selectedId={selectedId}
+              tool={imagePreviewActive || perception.editingFrame ? 'select' : isCanvasTool(tool) ? tool : 'select'}
+              route={imagePreviewActive ? [] : routePose.route}
+              pose={imagePreviewActive ? null : routePose.pose}
+              sample={pixel ? { x: pixel.x, y: pixel.y } : null}
+              onSample={(x, y) => { if (!perception.editingFrame) void sample(x, y); }}
+              onAdd={(x, y) => { if (!following && !scan.scanning && !perception.editingFrame) state.addWaypoint(x, y); }}
+              onSelect={selectWaypoint}
+              onMove={(id, x, y) => { if (!following && !scan.scanning && !perception.editingFrame) state.moveWaypoint(id, x, y); }}
+              onCursorChange={setCursor}
+              onZoomChange={onZoomChange}
+            />
+          ) : null}
+          {state.map && !viewingCapture && !perception.editingFrame && !walkabilityMap ? (
+            <div aria-label="地图底栏" className="pointer-events-none absolute inset-x-2 bottom-2 z-10 flex items-end justify-between gap-2">
+              <div className="pointer-events-auto" onPointerDown={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()} onMouseUp={event => event.stopPropagation()}><ImageViewToolbar compact floating percent={zoomPercent} onAction={type => setViewCommand(current => ({ id: current.id + 1, type }))} /></div>
+              <span className="flex-1" />
+              <MapStatusBar cursor={cursor} waypointCount={state.waypoints.length} />
+
+            </div>
+          ) : null}
+        </div>
+
+
+);
+  const propertiesPanel = (<div className="flex h-full min-h-0 flex-col overflow-hidden bg-canvas">        <div hidden={executionMode !== 'target'} data-testid="navigation-target-config-column" className={executionMode === 'target' ? 'flex min-h-0 w-full flex-1 flex-col overflow-hidden' : 'hidden'}>{deviceId ? <TargetFollowWorkspace key={deviceId} deviceId={deviceId} active={active && executionMode === 'target'} onActiveChange={setFollowing} perception={executionMode === 'target' ? perception : undefined} onPickPerceptionRoi={() => void pickPerceptionRoi()} perceptionMapId={state.map?.id} depthHost={targetDepthHost} /> : <p role="status" className="p-3 text-dim">未连接设备</p>}</div>
+        <aside
+          inert={executionMode === 'target'||showingImage}
+          hidden={executionMode === 'target'||showingImage}
+          aria-label="当前步骤工作面"
+          className={`${executionMode === 'target'||showingImage ? 'hidden' : 'flex'} min-h-0 w-full flex-1 flex-col overflow-hidden border-l border-line bg-canvas`}
+        >
+
+          <div className="min-h-0 flex-1 overflow-y-auto" data-testid="navigation-sidebar-scroll">
+          <div data-testid="navigation-upper-pane" className="min-h-0 flex-1">
+              <div role="region" aria-label="路点属性" hidden={false}>
+               <details open={routeDetailsOpen} onToggle={event => setRouteDetailsOpen(event.currentTarget.open)} className="border-t border-line">
+                 <summary className="h-5 cursor-pointer border-b border-line bg-raised px-2 text-badge leading-5 text-dim hover:text-fg focus-visible:outline focus-visible:outline-brand">路点属性</summary>
+              <section data-panel="路点" className="max-h-72 overflow-y-auto">
+                 {state.map ? <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-line px-2 py-1 text-badge"><label>安全边距 <input aria-label="安全边距" type="number" min={0} max={64} value={routeMargin} className="h-6 w-14 rounded-sm border border-line bg-canvas px-1 text-badge" disabled={following || !!walkabilityMap} onChange={event => { const n = Number(event.target.value); if (Number.isInteger(n) && n >= 0 && n <= 64) setRouteMargin(n); }} /></label><label>寻路网格 <input aria-label="寻路网格" type="number" min={1} max={32} value={routeGrid} className="h-6 w-14 rounded-sm border border-line bg-canvas px-1 text-badge" disabled={following || !!walkabilityMap} onChange={event => { const n = Number(event.target.value); if (Number.isInteger(n) && n >= 1 && n <= 32) setRouteGrid(n); }} /></label></div> : null}
+                <div className="flex gap-1 border-b border-line px-2 py-1"><button type="button" disabled={following || scan.scanning} className="h-6 rounded-sm border border-line bg-raised px-1.5 text-badge text-brand hover:bg-active disabled:opacity-40" onClick={()=>setTool('waypoint')}>添加路点</button><button type="button" className="h-6 rounded-sm border border-line bg-raised px-1.5 text-badge text-dim hover:bg-active" onClick={()=>setTool('select')}>选择路点</button></div>
+                {state.map ? <RouteToolbar hideLocate canPlan={state.waypoints.length >= 2 && !scan.scanning && !following && !walkabilityMap} canLocate={false} busy={routePose.busy} routeLength={routePose.route.length} pose={null} onPlan={() => void routePose.plan()} onLocate={() => undefined} onClear={routePose.clear} /> : null}
+                {routePose.error ? <p role="alert" className="px-2 text-badge text-failed">{routePose.error}</p> : null}
+                {state.map ? <WaypointPanel
+                  waypoints={state.waypoints}
+                  hiddenIds={hiddenIds}
+                  lockedIds={lockedIds}
+                  selectedId={selectedId}
+                  onSelect={selectWaypoint}
+                  onRename={state.renameWaypoint}
+                  onDelete={deleteWaypoint}
+                  onToggleHidden={(id) => setHiddenIds((current) => toggleSet(current, id))}
+                  onToggleLocked={(id) => setLockedIds((current) => toggleSet(current, id))}
+                /> : <p role="status" className="p-2 text-badge text-dim">未选择地图</p>}
+              </section>
+               </details>
+              </div>
+          </div>
+            
+
+            
+            
+          </div>
+        </aside></div>);
+  return (
+    <section
+      id="navigation-workspace"
+      aria-label="自动寻路"
+      data-testid="navigation-workspace"
+      aria-busy={state.busy}
+      className="relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-panel text-body text-fg"
+    >
+      {namingMap ? <NewMapDialog defaultName={`地图 ${state.maps.length + 1}`} onConfirm={name => { void startDraft(name); }} onCancel={() => setNamingMap(false)} /> : null}
+      {confirmWalkability?<UnsavedWalkabilityDialog busy={savingWalkability} error={walkabilityLeaveError} onCancel={()=>resolveLeave(false)} onDiscard={()=>resolveLeave(true)} onSave={()=>{setSavingWalkability(true);void (async()=>{try{const saved=await saveWalkabilityRef.current?.();if(saved)resolveLeave(true);else setWalkabilityLeaveError('保存未完成，请检查当前预览或处理错误后重试');}catch(cause){setWalkabilityLeaveError(messageOf(cause));}finally{setSavingWalkability(false);}})();}}/>:null}
+
+
+      {confirmExitScan && scan.scanning ? (
+        <div role="group" aria-label="退出采集确认" className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2 text-badge">
+          <span className="mr-auto text-dim">当前采集尚未保存</span>
+          <button type="button" className="h-7 px-2 text-brand hover:bg-raised focus-visible:outline focus-visible:outline-brand" onClick={() => setConfirmExitScan(false)}>返回采集</button>
+          <button type="button" disabled={scan.busy} className="h-7 px-2 text-failed hover:bg-raised focus-visible:outline focus-visible:outline-brand disabled:opacity-40" onClick={() => {
+            void scan.cancel().then(() => {
+              // cancel 失败时 hook 保留 session；仅成功清空后由用户再次退出。
+              setConfirmExitScan(false);
+            });
+          }}>丢弃采集</button>
+        </div>
+      ) : null}
+      {error ? (
+        <div
+          role="alert"
+          className="flex shrink-0 items-center gap-2 border-b border-line bg-panel px-3 py-1 text-badge text-failed"
+        >
+          <span className="min-w-0 flex-1 break-words">{error}</span>
+          <button
+            type="button"
+            aria-label="关闭错误"
+            title="关闭错误"
+            onClick={() => {
+              state.dismissError();
+              setLocalError('');
+            }}
+            className="shrink-0 rounded-sm px-1 text-dim hover:bg-raised hover:text-fg"
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
+
+      {topHeader}
+      <div inert={namingMap} className="flex min-h-0 min-w-0 flex-1">
+        <div data-testid="navigation-main-surface" className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden" onKeyDown={event => { if ((event.target as HTMLElement).closest('[role="tab"], [role="separator"], [role="menu"]')) event.stopPropagation(); }} onKeyUp={event => { if ((event.target as HTMLElement).closest('[role="tab"], [role="separator"], [role="menu"]')) event.stopPropagation(); }}><NavigationDockLayout focusPanel={undefined} storageKey={embedded ? 'gamepilot.navigation.embedded.dock.v1' : 'gamepilot.navigation.dock.v1'} targetMode={executionMode === 'target'} panels={[...(!embedded ? [{ id: 'device', title: '设备画面', content: devicePanel }] : []), { id: 'map', title: '地图', content: mapPanel }, { id: 'properties', title: propertyTitle, content: propertiesPanel }, { id: 'segmentation', title: '分割预览', content: <div data-testid="navigation-segmentation-panel" className="h-full min-h-0 min-w-0">{deviceId ? <SegmentationPane key={deviceId} deviceId={deviceId} active={active && executionMode === 'target' && connected} /> : null}</div> }, { id: 'depth', title: '深度预览', content: <div ref={setTargetDepthHost} data-testid="navigation-depth-panel" className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-canvas" /> }]} /></div>
+      </div>
+    </section>
+  );
+}

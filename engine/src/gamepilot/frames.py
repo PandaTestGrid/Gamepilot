@@ -87,6 +87,7 @@ class FrameSink:
 
     def close(self) -> None:
         self._stop.set()
+        self._ready.clear()
         if self._socket is not None:
             with contextlib.suppress(OSError):
                 self._socket.close()
@@ -105,7 +106,12 @@ class FrameSink:
                 self._socket.sendall(payload)
                 self.sent += 1
             except OSError as error:
-                logger.warning("帧通道写入失败，停止推帧: %s", error)
+                # Capture must see the failure and include JPEG in notifications;
+                # leaving ready set freezes the host forever on the last cached frame.
+                self._ready.clear()
+                logger.warning("帧通道写入失败，回退通知帧: %s", error)
+                with contextlib.suppress(OSError):
+                    self._socket.close()
                 return
 
     def _connect(self, timeout: float = 5.0) -> bool:

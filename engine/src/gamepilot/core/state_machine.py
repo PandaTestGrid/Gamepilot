@@ -17,14 +17,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from ..devices.base import Controller
+from . import action_exec
+from .action_target import anchor_of, resolve_point, resolve_points
 from .actions import Action
-from .bezier_trajectory import execute_swipe, execute_tap
 from .conditions import Condition, ConditionTimer
 from .frame import Detection, Frame
 from .graph import Edge, Graph
+from .ports import Controller
 from .recognizer import VoteFilter, perceive
-from .selection import select_rects
 from .trace import TraceBuffer, TraceEvent
 from .variables import CALL_ACTION, SET_ACTION, VariableStore, resolve_spec
 
@@ -445,7 +445,15 @@ class Engine:
                 return
 
             if action.type == "key":
-                self._press(action.value)
+                action_exec.press(self.controller, action.value)
+                self.stats["actions"] += 1
+                self._emit("action_executed", node=self.current, edge=edge, message=action.describe())
+                return
+
+            if action.type == "app":
+                from .app_action import perform_app_action
+
+                perform_app_action(self.controller, action.operation, action.identifier)
                 self.stats["actions"] += 1
                 self._emit("action_executed", node=self.current, edge=edge, message=action.describe())
                 return
@@ -459,22 +467,15 @@ class Engine:
             defaults = dict(self.graph.defaults)
             if action.type in ("click", "double_click", "long_press"):
                 points = self._resolve_points(action, action.target, action.x, action.y)
-                for point in points:
-                    if action.type == "double_click":
-                        execute_tap(self.controller, point, spec if isinstance(spec, dict) else {}, defaults, count=2)
-                    elif action.type == "long_press":
-                        execute_tap(
-                            self.controller,
-                            point,
-                            spec if isinstance(spec, dict) else {},
-                            defaults,
-                            duration_ms=max(50, action.duration_ms),
-                        )
-                    else:
-                        execute_tap(self.controller, point, spec if isinstance(spec, dict) else {}, defaults)
-                    if len(points) > 1:
-                        time.sleep(0.12)
-                self.stats["actions"] += len(points)
+                performed = action_exec.perform_taps(
+                    self.controller,
+                    points,
+                    action,
+                    spec,
+                    defaults,
+                    between_points=time.sleep,
+                )
+                self.stats["actions"] += performed
                 first = points[0]
                 suffix = f"（共 {len(points)} 个候选）" if len(points) > 1 else ""
                 if action.type == "click":
@@ -487,15 +488,13 @@ class Engine:
             elif action.type == "swipe":
                 start_point = self._resolve_point(action, action.target, action.x, action.y)
                 end_point = self._resolve_point(action, action.to_target, action.to_x, action.to_y, allow_auto=True)
-                execute_swipe(
+                action_exec.perform_swipe(
                     self.controller,
                     start_point,
                     end_point,
-                    max(0.05, action.duration_ms / 1000.0),
-                    spec if isinstance(spec, dict) else {},
-                    dict(self.graph.defaults),
-                    path=action.path,
-                    hold_ms=action.hold_ms,
+                    action,
+                    spec,
+                    defaults,
                 )
                 self.stats["actions"] += 1
                 hold = f", hold {action.hold_ms}ms" if action.hold_ms else ""
@@ -522,18 +521,7 @@ class Engine:
         y: float | None,
     ) -> list[tuple[float, float]]:
         """按多目标策略解析落点（`all` 可能返回多个）。"""
-        if not target:
-            return [self._resolve_point(action, None, x, y)]
-        detection = self.detections.get(target)
-        if detection is None:
-            raise ValueError(f"目标 {target} 当前没有命中，无法定位")
-        rects = select_rects(
-            detection,
-            action.strategy,
-            anchor=self._anchor_of(target),
-            index=action.index,
-        )
-        return [rect.center for rect in rects]
+        return resolve_points(self.detections, self.graph.recognizers, action, target, x, y).points
 
     def _resolve_point(
         self,
@@ -544,47 +532,17 @@ class Engine:
         *,
         allow_auto: bool = False,
     ) -> tuple[float, float]:
-        """把"目标标签 / 矩形 / 坐标"统一解析成归一化点。
-
-        `allow_auto=True`（滑动终点用）：标签没命中、也没给坐标时，
-        退化成"沿同一条线的反向滑动"，总比什么都不做强。
-        """
-        if target:
-            detection = self.detections.get(target)
-            if detection is not None:
-                rects = select_rects(
-                    detection,
-                    action.strategy,
-                    anchor=self._anchor_of(target),
-                    index=action.index,
-                )
-                return rects[0].center
-            if not allow_auto:
-                raise ValueError(f"目标 {target} 当前没有命中，无法定位")
-        if action.rect is not None:
-            rect = action.rect
-            return (rect[0] + rect[2] / 2, rect[1] + rect[3] / 2)
-        if x is not None and y is not None:
-            return (x, y)
-        if allow_auto:
-            return (0.5, 0.5)
-        raise ValueError(f"{action.type} 缺少可定位的目标: {action.to_dict()}")
+        """把"目标标签 / 矩形 / 坐标"统一解析成归一化点（见 `core/action_target.py`）。"""
+        resolution = resolve_point(self.detections, self.graph.recognizers, action, target, x, y, allow_auto=allow_auto)
+        return resolution.points[0]
 
     def _anchor_of(self, label: str) -> tuple[float, float] | None:
         """「离录制位置最近」的锚点：识别器录制时框选区域的中心。"""
-        recognizer = self.graph.recognizers.get(label)
-        roi = getattr(recognizer, "roi", None)
-        if roi is None:
-            return None
-        return (roi.cx, roi.cy)
+        return anchor_of(self.graph.recognizers, label)
 
     def _press(self, name: str) -> None:
         """功能键：优先用控制器的 press（scrcpy 控制通道），否则回退 key。"""
-        controller = self.controller
-        if hasattr(controller, "press"):
-            controller.press(name)
-        else:
-            controller.key(name)
+        action_exec.press(self.controller, name)
 
     def _scores(self) -> dict[str, float]:
         """当前这一帧各识别器的相似度（给 $score 数据源用）。"""

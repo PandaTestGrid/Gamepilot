@@ -1,0 +1,47 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { listenMappedKeyboard } from './listen-mapped-keyboard';
+import { useSessionStore } from '@/stores/session.store';
+import { useKeyboardMapStore } from '@/stores/keyboardMap.store';
+import type { GameProfile } from '@/stores/gameProfile.store';
+const api = vi.hoisted(() => ({ down: vi.fn().mockResolvedValue(undefined), up: vi.fn().mockResolvedValue(undefined), heartbeat: vi.fn().mockResolvedValue(undefined), release: vi.fn().mockResolvedValue(undefined), dispose: vi.fn().mockResolvedValue(undefined) }));
+vi.mock('./mapped-actions', () => ({ createMappedActions: () => api }));
+const profile: GameProfile = { id: 'p', name: 'game', packageName: '', note: '', joystick: { centerX: .2, centerY: .7, radius: .1, keys: { up: 'i', down: 'k', left: 'j', right: 'l' } }, camera: { centerX: .8, centerY: .4 }, buttons: [{ key: 'f', label: 'attack', x: .9, y: .8 }] };
+afterEach(() => { vi.clearAllMocks(); vi.useRealTimers(); });
+it('routes custom movement, camera and buttons through one executor with paired release', () => {
+  const stop = listenMappedKeyboard('d', profile);
+  for (const key of ['i','arrowright','f']) window.dispatchEvent(new KeyboardEvent('keydown', { key }));
+  expect(api.down.mock.calls.map(c => c[0] as unknown)).toEqual(['i','arrowright','f']);
+  window.dispatchEvent(new KeyboardEvent('keyup', { key: 'f' }));
+  expect(api.up).toHaveBeenCalledWith('f');
+  window.dispatchEvent(new Event('blur'));
+  expect(api.release).toHaveBeenCalledOnce();
+  stop(); expect(api.dispose).toHaveBeenCalledOnce();
+});
+it('ignores a busy manual camera key without clearing held movement or buttons', async () => {
+  const stop = listenMappedKeyboard('d', profile);
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'i' }));
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f' }));
+  api.down.mockResolvedValueOnce({ accepted: false, reason: 'camera_busy', message: '镜头自动校正中' });
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+  await Promise.resolve(); await Promise.resolve();
+  expect(useKeyboardMapStore.getState().vector).toEqual({ dx: 0, dy: -1 });
+  expect(useKeyboardMapStore.getState().pressedKeys).toContain('f');
+  expect(useSessionStore.getState().error).toBe('镜头自动校正中');
+  window.dispatchEvent(new KeyboardEvent('keyup', { key: 'ArrowRight' }));
+  expect(api.up).not.toHaveBeenCalled();
+  window.dispatchEvent(new KeyboardEvent('keyup', { key: 'i' }));
+  window.dispatchEvent(new KeyboardEvent('keyup', { key: 'f' }));
+  expect(api.up.mock.calls.map(c => c[0] as unknown)).toEqual(['i','f']);
+  expect(api.release).not.toHaveBeenCalled(); stop();
+});
+it('heartbeats held actions and does not claim editable or repeat events', () => {
+  vi.useFakeTimers();
+  const stop = listenMappedKeyboard('d', profile);
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'i', repeat: true }));
+  expect(api.down).not.toHaveBeenCalled();
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'i' }));
+  vi.advanceTimersByTime(200);
+  expect(api.heartbeat).toHaveBeenCalled();
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  expect(api.release).toHaveBeenCalledOnce(); stop();
+});

@@ -33,13 +33,13 @@ def _is_yolo_worker(argv: list[str]) -> bool:
     """这个 argv 是"启动 YOLO 子进程"吗（与 OCR 同理，两种写法都认）。"""
     if "--yolo-worker" in argv:
         return True
-    return "-m" in argv and "gamepilot.core.yolo_worker" in argv
+    return "-m" in argv and "gamepilot.core.yolo.yolo_worker" in argv
 
 
 def _run_yolo_worker() -> int:
     # stdout 只放 IPC 帧，日志进 stderr
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(levelname)s %(name)s: %(message)s")
-    from gamepilot.core.yolo_worker import main as yolo_worker_main
+    from gamepilot.core.yolo.yolo_worker import main as yolo_worker_main
 
     return yolo_worker_main()
 

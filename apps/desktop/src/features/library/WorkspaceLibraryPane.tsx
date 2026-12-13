@@ -5,13 +5,14 @@
 import { type ReactNode, useEffect, useRef } from 'react';
 
 import { WorkspacePanel } from '@/features/library/WorkspacePanel';
-import { isUnknownMethodError } from '@/lib/engine-methods';
+import { isUnknownMethodError } from '@/lib/engine/engine-methods';
 import { devLog } from '@/lib/rpc';
 import { useEngineStore } from '@/stores/engine.store';
 import { useLibraryStore } from '@/stores/library.store';
 import { useSessionStore } from '@/stores/session.store';
 export function WorkspaceLibraryPane(): ReactNode {
   const error = useLibraryStore((state) => state.error);
+  const errorContext = useLibraryStore((state) => state.errorContext);
   const refresh = useLibraryStore((state) => state.refresh);
   const refreshWorkspaces = useLibraryStore((state) => state.refreshWorkspaces);
   const addWorkspace = useLibraryStore((state) => state.addWorkspace);
@@ -66,7 +67,7 @@ export function WorkspaceLibraryPane(): ReactNode {
     <div className="flex h-full min-h-0 flex-col">
       {error && (
         <div className="shrink-0 border-b border-line px-2 py-1 text-badge text-failed">
-          读不到工作区：{error}
+          {errorContext}：{error}
           <button type="button" className="ml-2 text-dim hover:text-fg" onClick={() => void refresh()}>
             重试
           </button>

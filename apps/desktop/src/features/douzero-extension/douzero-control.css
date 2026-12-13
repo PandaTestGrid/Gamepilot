@@ -1,0 +1,437 @@
+/* 右侧控制区与扁平分区：和五子棋 / 围棋 / 象棋面板同一套样式 */
+.douzero-assistant .douzero-layout {
+  flex: 1;
+}
+
+.douzero-assistant .douzero-side {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg-panel);
+}
+
+.douzero-assistant .douzero-side > aside {
+  flex: 1;
+  min-height: 0;
+}
+
+.douzero-assistant .douzero-control {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--text-body);
+}
+
+.douzero-assistant .douzero-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.douzero-assistant .douzero-control-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.douzero-assistant .douzero-primary,
+.douzero-assistant .douzero-secondary {
+  height: 28px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font: inherit;
+  font-size: var(--text-body);
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color 120ms linear,
+    color 120ms linear;
+}
+
+.douzero-assistant .douzero-primary {
+  border-color: var(--brand);
+  color: var(--primary-foreground);
+  background: var(--brand);
+}
+
+.douzero-assistant .douzero-primary:not(:disabled):hover {
+  background: color-mix(in oklab, var(--brand) 86%, #fff);
+}
+
+.douzero-assistant .douzero-primary.is-running {
+  border-color: var(--state-pending);
+  color: var(--state-pending);
+  background: color-mix(in oklab, var(--state-pending) 12%, var(--bg-panel));
+}
+
+.douzero-assistant .douzero-primary.is-running:not(:disabled):hover {
+  background: color-mix(in oklab, var(--state-pending) 22%, var(--bg-panel));
+}
+
+.douzero-assistant .douzero-secondary {
+  color: var(--fg);
+  background: var(--bg-raised);
+  font-weight: 500;
+}
+
+.douzero-assistant .douzero-secondary:not(:disabled):hover {
+  background: var(--bg-active);
+}
+
+.douzero-assistant .douzero-pill {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+  color: var(--fg-dim);
+  font-size: var(--text-body);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.douzero-assistant .douzero-pill i {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--state-idle);
+}
+
+.douzero-assistant .douzero-pill.is-ok {
+  color: var(--fg);
+}
+
+.douzero-assistant .douzero-pill.is-ok i {
+  background: var(--state-confirmed);
+}
+
+.douzero-assistant .douzero-pill.is-warn {
+  color: var(--state-pending);
+}
+
+
+.douzero-assistant .douzero-primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 右侧各分区：没有卡片底色和外框，靠细线分隔，没有缝隙 */
+.douzero-assistant aside > section {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.douzero-assistant .side-tabs {
+  padding: 0 12px;
+}
+
+.douzero-assistant .side-body {
+  gap: 0;
+  padding: 0;
+}
+
+.douzero-assistant aside .heading {
+  padding: 8px 12px;
+}
+
+.douzero-assistant .recognition-region {
+  margin: 0;
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+}
+
+.douzero-assistant .recognition-region > h3 {
+  min-height: 20px;
+  padding: 0;
+  border-bottom: 0;
+}
+
+.douzero-assistant .recognition-region > .cards,
+.douzero-assistant .recognition-region > .warning {
+  padding: 4px 0;
+}
+
+/* 错误提醒：浮在游戏画面中间的卡片，不挡操作 */
+.douzero-assistant .douzero-toast {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 3;
+  max-width: min(80%, 420px);
+  padding: 10px 14px;
+  border: 1px solid var(--state-failed);
+  border-radius: var(--radius);
+  color: var(--fg);
+  background: color-mix(in oklab, var(--state-failed) 18%, var(--bg-panel));
+  font-size: var(--text-body);
+  line-height: 1.5;
+  text-align: center;
+  overflow-wrap: anywhere;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+/* 次要按钮：有边框的整格按钮，和其它面板的「分析一次」一致 */
+.douzero-assistant .douzero-control-row > button,
+.douzero-assistant aside section > .heading > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+}
+
+.douzero-assistant aside section > .heading:has(> button) {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+/* 游戏画面占满左侧，模型输出放进右侧栏 */
+.douzero-assistant .douzero-layout > [data-panel] > .viewer {
+  height: 100%;
+}
+
+.douzero-assistant .region-tools {
+  min-height: 36px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+.douzero-assistant .model-strip {
+  flex: 0 0 auto;
+  height: auto;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+}
+
+.douzero-assistant .model-strip-head {
+  min-height: 0;
+  padding: 10px 12px 0;
+  border-bottom: 0;
+}
+
+.douzero-assistant .model-strip-head h3 {
+  order: 1;
+}
+
+.douzero-assistant .model-strip-head .dim {
+  order: 2;
+  flex: 1;
+}
+
+.douzero-assistant .model-strip-head button {
+  order: 3;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+}
+
+.douzero-assistant .model-strip-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px 10px;
+  overflow: visible;
+}
+
+.douzero-assistant .model-cell {
+  flex-wrap: nowrap;
+}
+
+/* 侧栏页签：平铺的下划线页签 */
+.douzero-assistant .side-tabs {
+  gap: 2px;
+  min-height: 34px;
+}
+
+.douzero-assistant .side-tabs button {
+  height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--fg-dim);
+}
+
+.douzero-assistant .side-tabs button[aria-pressed='true'] {
+  border-bottom-color: var(--brand);
+  color: var(--fg);
+  background: transparent;
+}
+
+/* 模板、牌局页签的内容：左右留 12px，和其它分区对齐 */
+.douzero-assistant .side-body > section:not([aria-label='当前识别']),
+.douzero-assistant .side-body > div:not(.operation-error) {
+  padding: 8px 12px;
+}
+
+.douzero-assistant .side-body > section:not([aria-label='当前识别']) .heading {
+  padding-right: 0;
+  padding-left: 0;
+}
+
+/* 开关：和其它面板一致 */
+.douzero-assistant .douzero-switches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+
+.douzero-assistant .douzero-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.douzero-assistant .douzero-switch input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.douzero-assistant .douzero-switch-track {
+  position: relative;
+  width: 26px;
+  height: 14px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-active);
+  transition: background-color 120ms linear;
+}
+
+.douzero-assistant .douzero-switch-track::after {
+  content: '';
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--fg-dim);
+  transition:
+    transform 120ms ease,
+    background-color 120ms linear;
+}
+
+.douzero-assistant .douzero-switch input:checked + .douzero-switch-track {
+  border-color: var(--brand);
+  background: color-mix(in oklab, var(--brand) 22%, var(--bg-active));
+}
+
+.douzero-assistant .douzero-switch input:checked + .douzero-switch-track::after {
+  background: var(--brand);
+  transform: translateX(12px);
+}
+
+.douzero-assistant .douzero-switch input:focus-visible + .douzero-switch-track {
+  outline: 1px solid var(--brand);
+  outline-offset: 1px;
+}
+
+.douzero-assistant .douzero-switch:has(input:disabled) {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* 主按钮 / 次按钮 */
+
+.douzero-assistant .viewer {
+  position: relative;
+}
+
+/* 识别结果里的牌：透明全息小牌，和牌桌上的牌同一套配色 */
+.douzero-assistant .card {
+  border-color: #2de2c8;
+  border-radius: 4px;
+  background: rgba(45, 226, 200, 0.08);
+  color: #8affdf;
+}
+
+.douzero-assistant .card.joker {
+  border-color: #ff6b6b;
+  background: rgba(255, 107, 107, 0.1);
+  color: #ff6b6b;
+}
+
+/* 我方身份 / 轮到谁 */
+.douzero-assistant .douzero-side-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.douzero-assistant .douzero-role,
+.douzero-assistant .douzero-chip {
+  color: var(--fg-dim);
+  white-space: nowrap;
+}
+
+.douzero-assistant .douzero-chip.is-mine {
+  color: var(--brand);
+}
+
+.douzero-assistant .douzero-chip.is-theirs {
+  color: var(--state-pending);
+}
+
+.douzero-assistant .douzero-secondary:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.douzero-assistant .model-empty {
+  display: block;
+  padding: 8px 12px 10px;
+}
+
+/* 更多设置：折叠，贴在侧栏底部 */
+.douzero-assistant .douzero-advanced {
+  margin-top: auto;
+  border-top: 1px solid var(--border);
+  font-size: var(--text-body);
+}
+
+.douzero-assistant .douzero-advanced > summary {
+  padding: 8px 12px;
+  color: var(--fg-dim);
+  cursor: pointer;
+  user-select: none;
+}
+
+.douzero-assistant .douzero-advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 12px 10px;
+}
+
+/* 叫牌建议 */
+.douzero-assistant .bid-level {
+  color: var(--fg);
+  font-size: var(--text-body);
+}
+
+.douzero-assistant .bid-level:not([data-bid='0']) {
+  color: var(--brand);
+}

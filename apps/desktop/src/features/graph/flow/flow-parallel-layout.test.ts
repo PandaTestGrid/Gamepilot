@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildBranchFlowEdges } from '@/features/graph/flow/flow-branch-layout';
-import { isHiddenFlowStep } from '@/features/graph/flow/flow-hidden';
-import { gridPositionsForSteps, stepsToFlowCanvas } from '@/features/graph/flow/flow-layout';
-import { estimateFlowNodeSize } from '@/features/graph/flow/flow-node-size';
-import { FLOW_BRANCH_GAP_Y, FLOW_NODE_GAP_X } from '@/features/graph/flow/flow-spacing';
+import { buildBranchFlowEdges } from '@/lib/flow/flow-branch-layout';
+import { isHiddenFlowStep } from '@/lib/flow/flow-hidden';
+import { gridPositionsForSteps, stepsToFlowCanvas } from '@/lib/flow/flow-layout';
+import { estimateFlowNodeSize } from '@/lib/flow/flow-node-size';
+import { FLOW_BRANCH_GAP_Y, FLOW_NODE_GAP_X } from '@/lib/flow/flow-spacing';
 import type { FlowStep } from '@/types';
 
 function parallel(id: string, branches: readonly FlowStep[][]): FlowStep[] {

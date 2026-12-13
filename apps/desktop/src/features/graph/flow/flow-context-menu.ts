@@ -6,7 +6,7 @@ import { createElement } from 'react';
 
 import type { MenuAnchor, MenuItem } from '@/features/graph/GraphContextMenu';
 import { FlowStepIcon } from '@/features/graph/flow/flow-step-icons';
-import { flowModuleGroupsForDevice, type PaletteModule } from '@/features/graph/flow/flow-step-meta';
+import { flowModuleGroupsForDevice, type PaletteModule } from '@/lib/flow/flow-step-meta';
 import type { DeviceKind } from '@/types';
 
 /** 右键菜单里简短的右侧提示说明，避免过长说明挤压主标题 */

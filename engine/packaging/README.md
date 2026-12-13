@@ -4,8 +4,11 @@
 
 - **Python 运行时与引擎依赖**（用户无需安装 Python 或创建虚拟环境）
 - **adb**（adbutils 自带 `adb.exe` + `AdbWinApi.dll` / `AdbWinUsbApi.dll` 配套库）
-- **scrcpy-server** 3.3.4（首次构建从 GitHub 下载到 `engine/vendor/`）
+- **scrcpy-server** 5.0.1（首次构建从 GitHub 下载到 `engine/vendor/`）
 - **OCR**（PP-OCRv4 ONNX，从 `rapidocr-onnxruntime` wheel 复制到 `src/gamepilot/assets/ppocr_v4/`）
+- **训练 fallback 入口**：`packaging/yolo_train_entry.py` + `trainer-src/gamepilot`（`core` 源码，保留子包结构）。
+  安装包没有 `engine/src`，训练子进程（宿主 ultralytics venv）要从 sidecar 内置副本注入
+  `sys.path`；运行时由 `core/training/training_jobs.py` 从 `sys._MEIPASS` 下的这两个固定位置解析。
 
 用户无需另装 adb、Python、Node.js、Rust，也无需配置这些工具的 PATH。
 `track-devices` 由引擎内部监听 ADB 服务，用户不需要在命令行执行。

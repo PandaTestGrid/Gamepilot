@@ -1,0 +1,253 @@
+/* 设备画面面板：网格、识别标注、推荐箭头；拖网格时才浮出截图。 */
+.pikafish-device {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+}
+
+.pikafish-device-stage {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  overflow: hidden;
+  background: transparent;
+}
+
+.pikafish-device-canvas {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.pikafish-device-canvas img,
+.pikafish-device-canvas svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.pikafish-device-canvas img {
+  opacity: 0.55;
+  user-select: none;
+  pointer-events: none;
+}
+
+.pikafish-device-canvas svg.is-picking {
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.pikafish-device-frame {
+  fill: none;
+  stroke: var(--brand, #19d3ff);
+  stroke-opacity: 0.6;
+  stroke-width: 1;
+}
+
+.pikafish-device-dot {
+  fill: var(--brand, #19d3ff);
+  fill-opacity: 0.75;
+}
+
+.pikafish-device-label {
+  font-weight: 700;
+  paint-order: stroke;
+  stroke: #000;
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.pikafish-device-label.is-red {
+  fill: #ff7b6b;
+}
+
+.pikafish-device-label.is-black {
+  fill: #e9edf2;
+}
+
+.pikafish-device-unsure {
+  fill: none;
+  stroke: #ffd400;
+  stroke-width: 3px;
+  stroke-dasharray: 6 4;
+}
+
+.pikafish-device-best circle {
+  fill: rgb(255 209 102 / 0.14);
+  stroke: #ffd166;
+  stroke-width: 2.5px;
+}
+
+.pikafish-device-best line {
+  stroke: #ffd166;
+  stroke-linecap: round;
+  stroke-opacity: 0.95;
+}
+
+.pikafish-device-arrowhead {
+  fill: #ffd166;
+}
+
+.pikafish-assistant .pikafish-left {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.pikafish-assistant .pikafish-left > .pikafish-device {
+  flex: 1;
+  min-height: 0;
+}
+
+/* 面板背景：铺在内容后面，不拦截鼠标。 */
+.pikafish-assistant .pikafish-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-repeat: no-repeat;
+}
+
+.pikafish-assistant .pikafish-bg.is-wallpaper {
+  background-position: center;
+  background-size: cover;
+  opacity: 0.22;
+}
+
+.pikafish-assistant .pikafish-bg.is-illustration {
+  inset: auto 0 0 auto;
+  width: min(46%, 360px);
+  height: min(62%, 540px);
+  background-position: right bottom;
+  background-size: contain;
+  opacity: 0.3;
+}
+
+.pikafish-assistant .pikafish-layout {
+  position: relative;
+  z-index: 1;
+}
+
+.pikafish-grid-body {
+  fill: transparent;
+  cursor: move;
+  pointer-events: all;
+}
+
+.pikafish-grid-handle {
+  fill: #ffd400;
+  fill-opacity: 0.85;
+  stroke: #000;
+  stroke-width: 1px;
+  cursor: nwse-resize;
+  pointer-events: all;
+}
+
+/* 隐藏截图后的虚拟棋盘 */
+
+.pikafish-device-line {
+  fill: none;
+  stroke: #2de2c8;
+  stroke-opacity: 0.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.pikafish-device-bracket {
+  fill: none;
+  stroke: #8affdf;
+  stroke-linecap: square;
+  stroke-linejoin: miter;
+}
+
+.pikafish-device-tick {
+  fill: none;
+  stroke: #2de2c8;
+  stroke-opacity: 0.7;
+  stroke-width: 1.4px;
+  stroke-linecap: round;
+}
+
+.pikafish-device-river {
+  fill: #2de2c8;
+  fill-opacity: 0.5;
+  font-family: 'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans SC', sans-serif;
+  font-weight: 600;
+  letter-spacing: 0.3em;
+  pointer-events: none;
+}
+
+.pikafish-device-glyph {
+  font-family: 'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans SC', sans-serif;
+  font-weight: 800;
+  pointer-events: none;
+}
+
+.pikafish-device-piece.is-solid {
+  pointer-events: none;
+}
+
+/* 截图上的标牌更柔和一点 */
+.pikafish-device-dot {
+  fill-opacity: 0.85;
+}
+
+.pikafish-stage-actions {
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: 4px;
+}
+
+.pikafish-pill {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+  color: var(--fg-dim);
+  font-size: var(--text-body);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pikafish-pill i {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--state-idle);
+}
+
+.pikafish-pill.is-ok {
+  color: var(--fg);
+}
+
+.pikafish-pill.is-ok i {
+  background: var(--state-confirmed);
+}
+
+.pikafish-pill.is-warn {
+  color: var(--state-pending);
+}
+
+.pikafish-pill.is-warn i {
+  background: var(--state-pending);
+}
+
+/* 没识别到棋盘 / 比例异常时，「校准棋盘」亮起来提醒用户。 */
+.pikafish-stage-actions [data-testid='calibrate-attention'] {
+  color: var(--state-pending);
+  background: color-mix(in oklab, var(--state-pending) 14%, transparent);
+}

@@ -11,7 +11,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from gamepilot.core.flow_engine import FlowEngine
+from gamepilot.core.flow.flow_engine import FlowEngine
 from gamepilot.core.frame import Frame
 from gamepilot.core.graph import Graph
 from gamepilot.devices.synthetic_test import SyntheticController

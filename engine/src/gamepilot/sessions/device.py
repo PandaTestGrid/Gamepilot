@@ -12,14 +12,14 @@ import sqlite3
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 import numpy as np
 
 from ..core.actions import Action
 from ..core.evidence import RunEvidence
-from ..core.flow_engine import FlowEngine
+from ..core.flow.flow_engine import FlowEngine
 from ..core.frame import Frame
 from ..core.geometry import Rect
 from ..core.graph import Graph
@@ -30,10 +30,14 @@ from ..devices.base import Controller
 from ..frames import FrameSink
 from ..project import Project
 from .capture import CaptureService
+from .display_detections import DetectionDisplayHold
 from .editing import GraphEditingService
 from .execution import ExecutionService
+from .frame_subscribers import FrameSubscribers
 from .history import HistoryService
 from .input import InputService
+from .jev_runtime import JevRuntime
+from .mapped_actions import MappedActions
 from .materials import MaterialRecordingService
 from .models import (
     FRAME_HISTORY,
@@ -45,8 +49,10 @@ from .models import (
     _load_graph,
     describe_graph_error,
 )
+from .policy_runtime import PolicyRuntime
 from .recordings import RecordingService
 from .yolo import YoloService
+from .yolo_probe import probe_recognizer, recognizer_live
 
 logger = logging.getLogger("gamepilot.session")
 
@@ -63,14 +69,20 @@ class DeviceSession:
         jpeg_width: int = 0,
         jpeg_quality: int = 92,
     ) -> None:
+        self.frame_subscribers = FrameSubscribers()
         self._capture = CaptureService(self)
         self._execution = ExecutionService(self)
         self._recordings = RecordingService(self)
         self._history = HistoryService(self)
         self._inputs = InputService(self)
+        self.mapping = MappedActions(self)
         self._editing = GraphEditingService(self)
         self._materials = MaterialRecordingService(self)
         self._yolo = YoloService(self)
+        #: 策略树运行器（独立于 runners；与步骤链/状态机互斥，见 policy_runtime）
+        self._policy = PolicyRuntime(self)
+        #: Jev 自动化运行器（独立于 runners；与策略/步骤链互斥，见 jev_runtime）
+        self._jev = JevRuntime(self)
         self.device_id = device_id
         #: 建会话时用的 URI（含 `post=` / `cursor=` 这类输入参数）。同一个 deviceId
         #: 用**不同 URI** 再连一次（例如切前台/后台输入方式）时必须重建会话，不能复用。
@@ -125,8 +137,10 @@ class DeviceSession:
         self.lock = threading.RLock()
         self.running = False  # 是否有任一份工作流在跑
         self._run_revision = 0  # State commits and snapshots share self.lock.
-        # 「每隔一段 / 定时开始」触发器：下一次该跑的时刻（墙钟秒；None = 不排期）
-        self._auto_at: float | None = None
+        # 「每隔一段 / 定时开始」：**每份工作流各自**下一次该跑的时刻（墙钟秒）。
+        # 只排"当前看的那份"会让用户切页/切工作流时把定时任务顺手取消掉，
+        # 所以按 root 分开记：切页只影响当前画布，不动别人的排期。
+        self._auto_schedules: dict[str, float] = {}
         self.started = False  # 截图循环是否在跑
         self.index = 0
         self.fps = 0.0
@@ -170,6 +184,10 @@ class DeviceSession:
         self._lifecycle_lock = threading.RLock()
         self._input_lock = threading.Lock()
         self._manual_touch = False
+        # Persistent manual ownership belongs to the session, guarded by _input_lock.
+        self._realtime_touches: dict[tuple[str, int], int] = {}
+        self._realtime_keys: dict[tuple[str, int], int] = {}
+        self._legacy_manual_touch = False
         self._recording_lock = threading.RLock()
         self._record_ready = threading.Condition()
         self._record_pending: tuple[Frame, str] | None = None
@@ -180,6 +198,8 @@ class DeviceSession:
         self._execution_index = 0
         self._view_snapshot: tuple[Engine | FlowEngine, int, float, list[dict[str, Any]]] | None = None
         self._view_state: tuple[Engine | FlowEngine, str | None, str | None, int] | None = None
+        #: 投屏识别结果的显示保持：空判定不立刻清空，避免框/读数反复闪（不参与决策）
+        self._detection_display = DetectionDisplayHold()
         self._ticking_engine: Engine | FlowEngine | None = None
         self._history_lock = threading.Lock()
 
@@ -198,11 +218,18 @@ class DeviceSession:
         self._worker.start()
         self._recorder.start()
         self._thread.start()
+        self._arm_workspace_auto_triggers()  # 工作区里所有已启用的定时都排上
         self._arm_auto_trigger()  # 连上就算第一次（interval/schedule 才有）
         logger.info("会话启动: %s", self.device_id)
 
     def stop(self) -> None:
         self._stop.set()
+        self.mapping.close()
+        # 自动 run 先取消（signal + halt + 等动作线程 UP 收尾），再关设备通道。
+        with contextlib.suppress(Exception):
+            self._jev.shutdown()
+        with contextlib.suppress(Exception):
+            self._policy.shutdown()
         with self._lifecycle_lock, self.lock:
             runners = list(self.runners.values())
             for runner in runners:
@@ -228,6 +255,10 @@ class DeviceSession:
             close_touch_scheduler(self.controller)
         except Exception as exc:  # a broken connection cannot acknowledge an UP
             logger.warning("关闭多指输入调度失败: %s", exc)
+        try:
+            self._inputs.release_realtime()
+        except Exception as exc:
+            logger.warning("关闭实时手动输入失败: %s", exc)
         # close 先打断可能阻塞的设备读写；协作动作也会看到 _stop/request_stop。
         try:
             self.controller.close()
@@ -295,18 +326,24 @@ class DeviceSession:
         # 画面没变（scrcpy 静止时会重复同一帧）就复用上次的 JPEG，省掉一次编码
         return self._capture._emit_frame(frame, detections, snapshot=snapshot)
 
-    def start_recording(self) -> dict[str, Any]:
-        return self._recordings.start_recording()
+    def start_recording(self, sample_every: int = 1) -> dict[str, Any]:
+        return self._recordings.start_recording(sample_every)
 
     def _recording_path(self, recording_id: str) -> str:
         # UUID hex is the only permissible filename, even if supplied by an untrusted RPC caller.
         return self._recordings._recording_path(recording_id)
 
-    def _record_frame(self, frame: Frame, *, recording_id: str | None = None) -> None:
-        return self._recordings._record_frame(frame, recording_id=recording_id)
+    def select_frame(self, recording_id: str) -> bool:
+        return self._recordings.select_frame(recording_id)
+
+    def _record_frame(self, frame: Frame, *, recording_id: str | None = None, sampled: bool = False) -> None:
+        return self._recordings._record_frame(frame, recording_id=recording_id, sampled=sampled)
 
     def _recording_summary(self, db: sqlite3.Connection, recording_id: str) -> dict[str, Any]:
         return self._recordings._recording_summary(db, recording_id)
+
+    def recording_status(self) -> dict[str, Any]:
+        return self._recordings.recording_status()
 
     def stop_recording(self, recording_id: str | None = None) -> dict[str, Any]:
         return self._recordings.stop_recording(recording_id)
@@ -317,8 +354,27 @@ class DeviceSession:
     def recording_frame_at(self, recording_id: str, index: int) -> dict[str, Any]:
         return self._recordings.recording_frame_at(recording_id, index)
 
+    def recording_thumb_at(
+        self, recording_id: str, index: int, *, edge: int = 160
+    ) -> dict[str, Any]:
+        return self._recordings.recording_thumb_at(recording_id, index, edge=edge)
+
     def delete_recording(self, recording_id: str) -> None:
         return self._recordings.delete_recording(recording_id)
+
+    def drop_recording_frames(self, recording_id: str, indices: Sequence[int]) -> dict[str, Any]:
+        return self._recordings.drop_frames(recording_id, indices)
+
+    def find_recording_duplicates(self, recording_id: str, threshold: float) -> dict[str, Any]:
+        from .recording_duplicates import find_duplicates
+
+        return find_duplicates(self, recording_id, threshold)
+
+    def save_annotation_project(self, path: str, recording_ids: list[str], project: dict[str, Any]) -> dict[str, Any]:
+        return self._recordings.save_annotation_project(path, recording_ids, project)
+
+    def open_annotation_project(self, path: str) -> dict[str, Any]:
+        return self._recordings.open_annotation_project(path)
 
     def frame_meta(self) -> dict[str, Any]:
         return self._history.frame_meta()
@@ -358,6 +414,27 @@ class DeviceSession:
     def touch(self, phase: str, x: float, y: float) -> None:
         return self._inputs.touch(phase, x, y)
 
+    def _refresh_manual_gate(self) -> None:
+        return self._inputs._refresh_manual_gate()
+
+    def _pause_scheduled(self, engines: list[FlowEngine]) -> None:
+        return self._inputs._pause_scheduled(engines)
+
+    def _realtime_controller(self) -> Any:
+        return self._inputs._realtime_controller()
+
+    def _release_owner(self, owner: str, controller: Any) -> None:
+        return self._inputs._release_owner(owner, controller)
+
+    def release_realtime(self) -> None:
+        try:
+            self.mapping.release_all()
+        finally:
+            self._inputs.release_realtime()
+
+    def realtime_input(self, owner: str, event: dict[str, Any]) -> None:
+        return self._inputs.realtime_input(owner, event)
+
     def tap(self, x: float, y: float) -> None:
         return self._inputs.tap(x, y)
 
@@ -367,11 +444,17 @@ class DeviceSession:
     def press(self, name: str) -> None:
         return self._inputs.press(name)
 
+    def text(self, value: str) -> None:
+        return self._inputs.text(value)
+
     def _emit_input(self, title: str, detail: str, started: float) -> None:
         return self._inputs._emit_input(title, detail, started)
 
-    def _arm_auto_trigger(self) -> None:
-        return self._execution._arm_auto_trigger()
+    def _arm_auto_trigger(self, root: str | None = None) -> None:
+        return self._execution._arm_auto_trigger(root)
+
+    def _arm_workspace_auto_triggers(self) -> None:
+        return self._execution._arm_workspace_auto_triggers()
 
     def _maybe_auto_run(self) -> None:
         return self._execution._maybe_auto_run()
@@ -385,13 +468,23 @@ class DeviceSession:
     def stop_run(self, workflow_root: str | None = None) -> None:
         return self._execution.stop_run(workflow_root)
 
-    def _stop_run(self, workflow_root: str | None) -> None:
-        return self._execution._stop_run(workflow_root)
+    def _stop_run(self, workflow_root: str | None, *, was_running: bool = False) -> None:
+        return self._execution._stop_run(workflow_root, was_running=was_running)
 
     def _make_engine(
         self, graph: Graph, start_node: str | None = None, workflow_root: str | None = None
     ) -> Engine | FlowEngine:
         return self._execution._make_engine(graph, start_node, workflow_root)
+
+    @property
+    def policy(self) -> PolicyRuntime:
+        """策略树运行器（RPC `policy.run.*` 与帧循环使用）。"""
+        return self._policy
+
+    @property
+    def jev(self) -> JevRuntime:
+        """Jev 自动化运行器（RPC `jev.run.*` 与帧循环使用）。"""
+        return self._jev
 
     def _require_workflow(self) -> None:
         return self._editing._require_workflow()
@@ -452,6 +545,11 @@ class DeviceSession:
         tile_size: int = 640,
         tile_overlap: float = 0.2,
         freeze: bool = True,
+        assist_model: str | None = None,
+        target_image: str | None = None,
+        target_id: str | None = None,
+        classes: list[str] | None = None,
+        text_prompts_input: list[dict[str, str]] | None = None,
         roi: list[float] | tuple[float, float, float, float] | None = None,
     ) -> dict[str, Any]:
         return self._yolo.preview_yolo(
@@ -464,8 +562,19 @@ class DeviceSession:
             tile_size=tile_size,
             tile_overlap=tile_overlap,
             freeze=freeze,
+            assist_model=assist_model,
+            target_image=target_image,
+            target_id=target_id,
+            classes=classes,
+            text_prompts_input=text_prompts_input,
             roi=roi,
         )
+
+    def recognizer_live(self, label: str) -> dict[str, Any]:
+        return recognizer_live(self, label)
+
+    def probe_recognizer(self, label: str) -> dict[str, Any]:
+        return probe_recognizer(self, label)
 
     def _finish_record(
         self,
@@ -564,6 +673,21 @@ class DeviceSession:
 
     def save_graph(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._editing.save_graph(payload)
+
+    @property
+    def _auto_at(self) -> float | None:
+        """当前画布那份工作流的下一次自动运行时刻（别的排期不影响它）。"""
+        return self._auto_schedules.get(self._root_key(self.project.root))
+
+    @_auto_at.setter
+    def _auto_at(self, value: float | None) -> None:
+        root = self._root_key(self.project.root)
+        if not root:
+            return
+        if value is None:
+            self._auto_schedules.pop(root, None)
+        else:
+            self._auto_schedules[root] = value
 
     def _on_call_script(self, script: str) -> None:
         return self._execution._on_call_script(script)

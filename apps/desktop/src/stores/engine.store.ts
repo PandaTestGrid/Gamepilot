@@ -7,10 +7,10 @@
  */
 import { create } from 'zustand';
 
-import { missingEngineMethods } from '@/lib/engine-methods';
+import { missingEngineMethods } from '@/lib/engine/engine-methods';
 import { engineStart, engineStop, onEngineNotification, ping, PROTOCOL_VERSION, rpc } from '@/lib/rpc';
 import { useDeviceStore } from '@/stores/device.store';
-import { useSessionStore } from '@/stores/session.store';
+import { sessionHandleOrNull } from '@/stores/session/access';
 
 export type EngineStatus = 'idle' | 'connecting' | 'ready' | 'error';
 
@@ -77,7 +77,7 @@ export const useEngineStore = create<EngineState>()((set) => {
       try {
         await engineStop();
         // 旧进程里的设备会话没了：界面上的连接态必须复位，否则会一直显示"已连接"却发不出指令
-        useSessionStore.getState().resetForEngineRestart();
+        sessionHandleOrNull()?.getState().resetForEngineRestart();
         useDeviceStore.getState().resetConnections();
         await engineStart();
         await applyProbe();

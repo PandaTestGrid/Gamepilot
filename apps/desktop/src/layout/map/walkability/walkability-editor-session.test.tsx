@@ -1,0 +1,123 @@
+import { act, renderHook } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { useWalkabilitySession, WALKABILITY_AUTOSAVE_DELAY } from './walkability-editor-session';
+import { loadWalkability, previewWalkability, saveWalkability, type WalkabilityDraft, type WalkabilitySnapshot } from '@/lib/rpc/nav-walkability';
+vi.mock('@/lib/rpc/nav-walkability', () => ({ loadWalkability: vi.fn(), previewWalkability: vi.fn(), saveWalkability: vi.fn() }));
+const base = { revision: 1, preview: 'base' } as WalkabilitySnapshot;
+const a = { kind: 'rect', state: 2, x: 0, y: 0, width: 10, height: 10 } as const;
+const b = { ...a, x: 20 };
+const draft = (operations: WalkabilityDraft['operations'] = [a]): WalkabilityDraft => ({ operations });
+async function advance(ms = 0) { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); }
+async function mount() {
+  const saved = vi.fn();
+  const hook = renderHook(() => useWalkabilitySession('map', saved));
+  await advance();
+  return { ...hook, saved };
+}
+beforeEach(() => {
+  vi.useFakeTimers(); vi.resetAllMocks();
+  vi.mocked(loadWalkability).mockResolvedValue(base);
+  vi.mocked(previewWalkability).mockImplementation((_id, revision) => Promise.resolve({ ...base, revision, preview: 'preview' }));
+  vi.mocked(saveWalkability).mockImplementation((_id, revision) => Promise.resolve({ ...base, revision: revision + 1, preview: 'saved' }));
+});
+afterEach(() => vi.useRealTimers());
+it('debounces commits and persists only after the quiet period', async () => {
+  const { result } = await mount();
+  act(() => result.current.commit(draft()));
+  await advance(WALKABILITY_AUTOSAVE_DELAY - 1);
+  expect(saveWalkability).not.toHaveBeenCalled();
+  act(() => result.current.commit(draft([a, b])));
+  await advance(WALKABILITY_AUTOSAVE_DELAY - 1);
+  expect(saveWalkability).not.toHaveBeenCalled();
+  await advance(1);
+  expect(saveWalkability).toHaveBeenCalledOnce();
+  expect(result.current.dirty).toBe(false);
+});
+it('allows edits during save, serializes CAS revisions and never replays saved operations', async () => {
+  let finish!: (value: WalkabilitySnapshot) => void;
+  vi.mocked(saveWalkability).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const { result } = await mount();
+  act(() => result.current.commit(draft()));
+  let flushed!: Promise<boolean>;
+  act(() => { flushed = result.current.save(); });
+  await advance();
+  act(() => result.current.commit(draft([a, b])));
+  expect(result.current.draft.operations).toEqual([a, b]);
+  expect(result.current.dirty).toBe(true);
+  expect(saveWalkability).toHaveBeenCalledTimes(1);
+  await act(async () => { finish({ ...base, revision: 2 }); await flushed; });
+  expect(saveWalkability).toHaveBeenNthCalledWith(2, 'map', 2, { operations: [b] });
+  expect(await flushed).toBe(true);
+  expect(result.current.base?.revision).toBe(3);
+  expect(result.current.dirty).toBe(false);
+});
+it('does not replay non-idempotent filters after a save and prevents undo crossing its in-flight checkpoint', async () => {
+  const filter = { kind: 'filter', config: { medianRadius: 0, openRadius: 0, closeRadius: 0, minWalkableArea: 0, minBlockedArea: 0, fillHoleArea: 0, erodeRadius: 1 } } as const;
+  let finish!: (value: WalkabilitySnapshot) => void;
+  vi.mocked(saveWalkability).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const { result } = await mount();
+  act(() => result.current.commit(draft([filter])));
+  let flush!: Promise<boolean>;
+  act(() => { flush = result.current.save(); });
+  await advance();
+  act(() => result.current.undo());
+  expect(result.current.draft.operations).toEqual([filter]);
+  act(() => result.current.commit(draft([filter, b])));
+  act(() => result.current.undo());
+  expect(result.current.draft.operations).toEqual([filter]);
+  act(() => result.current.redo());
+  await act(async () => { finish({ ...base, revision: 2 }); await flush; });
+  expect(saveWalkability).toHaveBeenNthCalledWith(2, 'map', 2, { operations: [b] });
+});
+it('retains failed autosave and retries only on explicit flush', async () => {
+  vi.mocked(saveWalkability).mockRejectedValueOnce(new Error('disk full'));
+  const { result } = await mount();
+  act(() => result.current.commit(draft()));
+  await advance(WALKABILITY_AUTOSAVE_DELAY);
+  expect(result.current.error).toBe('disk full');
+  expect(result.current.dirty).toBe(true);
+  await advance(5000);
+  expect(saveWalkability).toHaveBeenCalledOnce();
+  await act(async () => { expect(await result.current.save()).toBe(true); });
+  expect(result.current.dirty).toBe(false);
+});
+it('flushes before debounce and never persists pending preview drafts', async () => {
+  const { result } = await mount();
+  act(() => result.current.commit(draft()));
+  await act(async () => { expect(await result.current.save()).toBe(true); });
+  expect(saveWalkability).toHaveBeenCalledOnce();
+  act(() => result.current.setPending(draft([b])));
+  await advance(2000);
+  await act(async () => { expect(await result.current.save()).toBe(false); });
+  expect(saveWalkability).toHaveBeenCalledOnce();
+  expect(result.current.dirty).toBe(true);
+});
+it('keeps unsaved undo and redo, but saved checkpoints form a safe undo boundary', async () => {
+  const { result } = await mount();
+  act(() => result.current.commit(draft()));
+  act(() => result.current.commit(draft([a, b])));
+  act(() => result.current.undo());
+  expect(result.current.draft.operations).toEqual([a]);
+  act(() => result.current.redo());
+  expect(result.current.draft.operations).toEqual([a, b]);
+  await act(async () => { await result.current.save(); });
+  expect(result.current.canUndo).toBe(false);
+  act(() => result.current.commit(draft([b])));
+  act(() => result.current.undo());
+  expect(result.current.dirty).toBe(false);
+});
+it('shows optimistic operations immediately and rejects obsolete preview responses', async () => {
+  let finish!: (value: WalkabilitySnapshot) => void;
+  vi.mocked(previewWalkability).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const { result } = await mount();
+  await advance(100);
+  act(() => result.current.commit(draft()));
+  expect(result.current.optimisticOperations).toEqual([a]);
+  act(() => result.current.commit(draft([a, b])));
+  await advance(100);
+  expect(previewWalkability).toHaveBeenCalledOnce();
+  await act(async () => { finish({ ...base, preview: 'obsolete' }); await Promise.resolve(); });
+  expect(result.current.preview?.preview).not.toBe('obsolete');
+  expect(previewWalkability).toHaveBeenCalledTimes(2);
+  expect(result.current.optimisticOperations).toEqual([]);
+});

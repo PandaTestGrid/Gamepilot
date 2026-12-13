@@ -13,16 +13,23 @@ import {
 } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 
-import { IconGhostButton } from '@/layout/PanelShell';
-import { useRunControl } from '@/lib/useRunControl';
+import { IconGhostButton } from '@/layout/shell/PanelShell';
+import { useRunControl } from '@/lib/hooks/useRunControl';
 import { cn } from '@/lib/utils';
-import { FLOW_EDIT_LOCKED_HINT } from '@/lib/flow-edit-lock';
-import { useCurrentWorkflowLive } from '@/lib/useLiveWorkflow';
+import { FLOW_EDIT_LOCKED_HINT } from '@/lib/flow/flow-edit-lock';
+import { useCurrentWorkflowLive } from '@/lib/hooks/useLiveWorkflow';
+import { useDeviceStore } from '@/stores/device.store';
 import { useGraphStore } from '@/stores/graph.store';
+import { useSessionStore } from '@/stores/session.store';
 import { useUiStore } from '@/stores/ui.store';
 
 export function GraphToolbar(): ReactNode {
   const run = useRunControl();
+  const activeDeviceId = useDeviceStore((state) => state.activeId);
+  const stopRun = useSessionStore((state) => state.stopRun);
+  // 界面上的 run 状态可能丢失（重载/错过通知/换窗口），但引擎那边可能还在跑：
+  // 只要运行按钮被 blocker 挡住（不能开），就保留一个"直接向引擎发停止"的兜底入口。
+  const forceStopVisible = !run.running && Boolean(run.blocker) && Boolean(activeDeviceId);
   const workflowSplitOpen = useUiStore((state) => state.workflowSplitOpen);
   const toggleWorkflowSplit = useUiStore((state) => state.toggleWorkflowSplit);
   const relayoutFlowCanvas = useUiStore((state) => state.relayoutFlowCanvas);
@@ -69,6 +76,18 @@ export function GraphToolbar(): ReactNode {
           <Play className="size-3.5" strokeWidth={1.75} />
         )}
       </IconGhostButton>
+      {forceStopVisible && (
+        <IconGhostButton
+          onClick={() => {
+            if (activeDeviceId) {
+              void stopRun(activeDeviceId);
+            }
+          }}
+          title="停止当前工作流（即使界面未显示运行状态，也向引擎发送停止请求）"
+        >
+          <Square className="size-3.5" strokeWidth={1.75} />
+        </IconGhostButton>
+      )}
       <IconGhostButton
         active={workflowSplitOpen}
         onClick={toggleWorkflowSplit}
