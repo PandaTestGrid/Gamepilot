@@ -1,5 +1,7 @@
 # 工具扩展（本地包第一版）
 
+> 第三方 Web 插件、manifest v2、仓库安装和 SDK 见 [plugin-system.md](plugin-system.md)。
+
 扩展可提供完全自定义的HTML界面、面板默认位置和打开命令；宿主负责安装、启停、布局、权限与本地模型进程。
 不是HTTP服务，不把模型或Python运行环境并入主安装包。
 
