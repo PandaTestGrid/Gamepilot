@@ -524,10 +524,10 @@ component.zip
 
 ### 8.2 构建流程
 
-在 GamePilot 仓库新增 `extensions/perfdeck/`（镜像 `pikafish` 的结构）：
+在 GamePilot 仓库新增 `gamepilot-extensions/examples/perfdeck/`（镜像 `pikafish` 的结构）：
 
 ```text
-extensions/perfdeck/
+gamepilot-extensions/examples/perfdeck/
 ├─ README.md
 ├─ UPSTREAM.md                 # 固定 Perforce changelist / 版本
 ├─ build_component.py          # 复制 HappyClient 子集 + 原生资产 + 运行时 → component.zip
@@ -670,11 +670,11 @@ iOS 与 GamePilot 设备会话的互斥提示正确；断线/拔线/组件崩溃
 | `apps/desktop/src/features/extensions/NativeExtensionPanel.tsx` | 注册 `perfdeck.perf.v1` 与所需权限 |
 | `apps/desktop/src/features/extensions/host-extension-sdk.ts` | `METHODS` 增加 `perf.*` |
 | `apps/desktop/src/features/perfdeck-extension/` | 新增面板（`PerfDeckApp` / `use-perf-run` / `perf-client` / 指标树 / 图表 / 会话栏 / 类型） |
-| `extensions/perfdeck/` | 新增组件源码、打包脚本、README、UPSTREAM |
+| `gamepilot-extensions/examples/perfdeck/` | 新增组件源码、打包脚本、README、UPSTREAM |
 | `docs/tool-extensions.md` | 补权限、视图、示例 |
 | `docs/happyperf-plugin.md` | 本文 |
 
-### 12.2 组件侧（`extensions/perfdeck/`）
+### 12.2 组件侧（`gamepilot-extensions/examples/perfdeck/`）
 
 - `worker.py`：NDJSON 协议、op 分发、stdout 纪律；
 - `perfdeck_collector/`：会话/job/设备/导出/上游适配；
@@ -710,7 +710,7 @@ iOS 与 GamePilot 设备会话的互斥提示正确；断线/拔线/组件崩溃
 
 | 层 | 产物 |
 |---|---|
-| 组件 | `extensions/perfdeck/worker.py`、`perfdeck_collector/`（upstream 引导、job、会话、perf ops） |
+| 组件 | `gamepilot-extensions/examples/perfdeck/worker.py`、`perfdeck_collector/`（upstream 引导、job、会话、perf ops） |
 | 打包 | `build_component.py` / `build_extension.py`；产物 `dist/perfdeck-extension-1.0.0-darwin-arm64.zip`（约 57 MB） |
 | 宿主 | `perf.read` / `perf.control`、`perfdeck.perf.v1`、`core/extensions/perf.py`、`extension.call` 分发、组件权限校验放宽 |
 | 面板 | `apps/desktop/src/features/perfdeck-extension/`（设备/模式/包名、指标树、uPlot 曲线、历史、导出） |
