@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import platform
 import re
 import stat
 import zipfile
@@ -22,6 +23,18 @@ _REQUIRED = {"schemaVersion", "id", "name", "version", "permissions", "panels", 
 _V1_FIELDS = _REQUIRED | {"component", "modelComponent"}
 _V2_OPTIONAL = {"apiVersion", "engines", "platforms", "publisher", "description", "homepage", "signature", "activationEvents"}
 _SUPPORTED_PLATFORMS = {"macos-arm64", "macos-x64", "windows-arm64", "windows-x64", "linux-x64"}
+
+
+def current_platform() -> str:
+    """Return the manifest platform tag for the machine running the engine."""
+    machine = platform.machine().strip().lower()
+    arch = "arm64" if machine in {"arm64", "aarch64"} else "x64"
+    system = platform.system().strip().lower()
+    if system == "darwin":
+        return f"macos-{arch}"
+    if system == "windows":
+        return f"windows-{arch}"
+    return "linux-x64"
 
 
 def _pairs(pairs):

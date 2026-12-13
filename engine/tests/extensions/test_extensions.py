@@ -154,6 +154,30 @@ def test_schema_v2_manifest_limits(manager, tmp_path, changes):
         manager.install(package(tmp_path, changes))
 
 
+def test_install_rejects_platform_mismatch(manager, tmp_path):
+    source = package(
+        tmp_path,
+        {
+            "schemaVersion": 2,
+            "apiVersion": 1,
+            "engines": {"gamepilot": ">=0.1.0"},
+            "platforms": ["windows-x64"],
+            "panels": [
+                {
+                    "id": "main",
+                    "title": "Test",
+                    "renderer": "host",
+                    "view": "douzero.assistant.v1",
+                    "location": "right",
+                }
+            ],
+        },
+    )
+    with pytest.raises(ValueError, match="不支持当前平台"):
+        manager.install(source)
+    assert manager.list()["extensions"] == []
+
+
 def test_schema_v2_web_panel_requires_hashed_html(manager, tmp_path):
     source = package(
         tmp_path,
