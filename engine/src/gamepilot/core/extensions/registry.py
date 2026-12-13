@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import tempfile
@@ -30,18 +31,35 @@ _ALLOWED_HOSTS = {
     "codeload.github.com",
 }
 _TIMEOUT_SECONDS = 30
+_LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _HEADERS = {"User-Agent": "GamePilot/0.1 extension-registry"}
 
 
-def _https_url(value: Any) -> str:
+def _dev_mode() -> bool:
+    return os.environ.get("GAMEPILOT_EXTENSION_DEV") == "1"
+
+
+def _url(value: Any) -> str:
     if not isinstance(value, str) or len(value) > 2048:
         raise ValueError("扩展下载地址无效")
     parsed = urllib.parse.urlsplit(value)
-    if parsed.scheme != "https" or parsed.username or parsed.password:
+    if parsed.username or parsed.password:
         raise ValueError("扩展下载地址必须使用 HTTPS")
-    if parsed.hostname not in _ALLOWED_HOSTS:
-        raise ValueError("扩展下载地址不在允许的域名内")
-    return value
+    if parsed.scheme == "https":
+        if parsed.hostname not in _ALLOWED_HOSTS:
+            raise ValueError("扩展下载地址不在允许的域名内")
+        return value
+    if (
+        parsed.scheme == "http"
+        and _dev_mode()
+        and parsed.hostname in _LOCAL_HOSTS
+    ):
+        return value
+    raise ValueError("扩展下载地址必须使用 HTTPS")
+
+
+def registry_url() -> str:
+    return os.environ.get("GAMEPILOT_EXTENSION_REGISTRY", "").strip() or OFFICIAL_REGISTRY_URL
 
 
 def _permissions(value: Any) -> list[str]:
@@ -88,7 +106,7 @@ def _entry(value: Any) -> dict[str, Any]:
         "apiVersion": api_version,
         "platforms": platforms,
         "permissions": _permissions(value.get("permissions")),
-        "download": _https_url(value.get("download")),
+        "download": _url(value.get("download")),
         "sha256": digest,
         "size": size,
     }
@@ -124,11 +142,11 @@ def _open(url: str):
     return urllib.request.urlopen(request, timeout=_TIMEOUT_SECONDS)
 
 
-def fetch_index(url: str = OFFICIAL_REGISTRY_URL) -> dict[str, Any]:
-    target = _https_url(url)
+def fetch_index(url: str | None = None) -> dict[str, Any]:
+    target = _url(url or registry_url())
     try:
         with _open(target) as response:
-            _https_url(response.geturl())
+            _url(response.geturl())
             data = response.read(MAX_INDEX_BYTES + 1)
     except (urllib.error.URLError, TimeoutError) as exc:
         raise ValueError("扩展索引下载失败") from exc
@@ -140,7 +158,7 @@ def download(entry: dict[str, Any], destination: Path) -> None:
     received = 0
     try:
         with _open(entry["download"]) as response:
-            _https_url(response.geturl())
+            _url(response.geturl())
             with destination.open("xb") as handle:
                 while chunk := response.read(1024 * 1024):
                     received += len(chunk)

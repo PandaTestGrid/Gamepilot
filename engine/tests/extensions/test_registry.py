@@ -65,6 +65,16 @@ def test_parse_index_rejects_bad_envelope():
         registry.parse_index(json.dumps(value).encode())
 
 
+def test_parse_index_allows_loopback_only_in_dev_mode(monkeypatch):
+    local = _index(b"x", download="http://127.0.0.1:17890/demo.zip")
+    monkeypatch.delenv("GAMEPILOT_EXTENSION_DEV", raising=False)
+    with pytest.raises(ValueError, match="HTTPS"):
+        registry.parse_index(local)
+    monkeypatch.setenv("GAMEPILOT_EXTENSION_DEV", "1")
+    entry = registry.parse_index(local)["extensions"][0]
+    assert entry["download"] == "http://127.0.0.1:17890/demo.zip"
+
+
 @pytest.mark.parametrize(
     "overrides",
     [

@@ -19,7 +19,7 @@ export function ExtensionManagerPane(): ReactNode {
   return <ExtensionDropZone onZip={(path) => { setDropError(''); manager.setPending(path); }} onReject={setDropError}>
     <PanelShell title="扩展" actions={<>
       <GhostButton disabled={manager.busy || (manager.manual && !manager.source.trim())} onClick={() => { setDropError(''); void manager.choose(); }}><Plus size={12} />安装 ZIP…</GhostButton>
-      <IconGhostButton label="刷新扩展" title="刷新" disabled={manager.busy} onClick={() => void manager.refresh()}><RefreshCw size={12} /></IconGhostButton>
+      <IconGhostButton label="刷新扩展" title="刷新" disabled={manager.busy} onClick={() => { void manager.refresh(); void manager.refreshRegistry(); }}><RefreshCw size={12} /></IconGhostButton>
     </>}>
     <div className="flex h-full min-h-0 flex-col text-badge" data-testid="extension-manager">
       <div className="shrink-0 border-b border-line p-2">
@@ -32,7 +32,7 @@ export function ExtensionManagerPane(): ReactNode {
         {manager.error ? <div role="alert" className="break-words px-2 py-1 text-failed">{manager.error}</div> : null}
         {dropError ? <div role="alert" className="break-words px-2 py-1 text-failed">{dropError}</div> : null}
         <details open className="group">
-          <summary className="cursor-pointer border-b border-line px-2 py-1 text-dim">扩展仓库 <span className="text-faint">{manager.registryLoading ? '…' : available.length}</span></summary>
+          <summary className="cursor-pointer border-b border-line px-2 py-1 text-dim">扩展仓库 <span className="text-faint">{manager.registryLoading ? '…' : manager.registry.length}</span></summary>
           {manager.registryError ? <div className="px-2 py-1 text-faint">{manager.registryError}</div> : null}
           {available.length ? <ul aria-label="扩展仓库" className="divide-y divide-line">{available.map(item => <li key={item.id} className="p-2">
             <div className="flex items-start gap-2"><Package size={24} strokeWidth={1.25} className="mt-0.5 shrink-0 text-faint" />
@@ -40,6 +40,7 @@ export function ExtensionManagerPane(): ReactNode {
               <button type="button" disabled={manager.busy} onClick={() => void manager.installFromRegistry(item.id)} className={buttonClass}>安装</button>
             </div>
           </li>)}</ul> : null}
+          {!manager.registryLoading && manager.registry.length > 0 && available.length === 0 ? <div className="px-2 py-1 text-faint">仓库中的扩展已安装，可在下方检查更新</div> : null}
         </details>
         <details open className="group">
           <summary className="cursor-pointer border-b border-line px-2 py-1 text-dim">已安装 <span className="text-faint">{manager.extensions.length}</span></summary>

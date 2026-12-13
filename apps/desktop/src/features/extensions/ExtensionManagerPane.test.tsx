@@ -29,6 +29,8 @@ it('offers a registry update for an older installed version', async () => {
   }] });
   render(<ExtensionManagerPane />); await screen.findByText('Test');
   expect(await screen.findByText('可更新 1.3')).toBeInTheDocument();
+  expect(screen.getByText('扩展仓库').textContent).toContain('1');
+  expect(screen.getByText('仓库中的扩展已安装，可在下方检查更新')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '更新' }));
   await waitFor(() => expect(installRegistryExtension).toHaveBeenCalledWith('test.model'));
 });
