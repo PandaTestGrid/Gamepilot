@@ -273,7 +273,7 @@ SDK 契约：
 | `device.launch` | `device.app` | `{deviceId, appId}` | `{}` |
 | `device.stop` | `device.app` | `{deviceId, appId}` | `{}` |
 
-- 坐标 `x/y/x1/y1/x2/y2` 归一化到 `[0, 1]`；`durationMs` 为 1–60000，省略时使用设备默认滑动时长。
+- 坐标 `x/y/x1/y1/x2/y2` 归一化到 `[0, 1]`；`durationMs` 为 1–60000，省略时为 300 毫秒。
 - `key` 使用宿主 `SUPPORTED_KEYS` 中的合法键名；非法键返回 `InvalidParams`。
 - `text` 最大 4096 字符，拒绝非字符串。
 - 所有设备方法要求当前上下文中的设备与 `deviceId` 一致；切换设备后旧调用返回 `InvalidParams`（设备不匹配）。
@@ -286,15 +286,16 @@ SDK 契约：
 | 方法 | 权限 | 参数 | 返回 |
 |---|---|---|---|
 | `vision.capture` | `vision.read` | `{deviceId}` | `{frameId, width, height, image}` |
-| `vision.detect` | `vision.read` | `{deviceId, frameId, model?}` | `{frameId, detections: [...]}` |
-| `vision.matchTemplates` | `vision.read` | `{deviceId, frameId, templates}` | `{frameId, matches: [...]}` |
-| `vision.detectClassify` | `vision.read` | `{deviceId, frameId, ...}` | `{frameId, results: [...]}` |
-| `vision.classify` | `vision.read` | `{deviceId, frameId, ...}` | `{frameId, results: [...]}` |
+| `vision.detect` | `vision.read` | `{deviceId, modelId, regions, confidence?}` | `{frameId, width, height, image, detections}` |
+| `vision.matchTemplates` | `vision.read` | `{deviceId, regions, templates, confidence?, frameId?}` | `{frameId, width, height, image, detections, ambiguous}` |
+| `vision.detectClassify` | `vision.read` | `{deviceId, locatorModel, classifierModel, regions?, locatorConfidence?, iou?, imgsz?, minConfidence?, minMargin?, pad?, cropTop?, clockRegions?, frameId?}` | `{frameId, width, height, image, detections, ambiguous, rejected, located, timings, turnClock}` |
+| `vision.classify` | `vision.read` | `{deviceId, classifierModel, boxes, minConfidence?, minMargin?, pad?, cropTop?, frameId?}` | `{frameId, width, height, image, detections, ambiguous, rejected, timings}` |
 
-- `image` 为 base64 图片，单帧编码后不超过 4 MiB。
-- `frameId` 必须是当前设备最近一次 `vision.capture` 得到的帧；设备切换后失效。
-- 其他视觉参数的精确形状以宿主 schema 文件 `schemas/extension-api-v1.json` 为准（随实现补充）。
-- 宿主视觉模型未配置时返回 `NotAvailable`（-32007）。
+- `image` 为 base64 图片，单帧编码后不超过 4 MiB；宿主 API 返回字段统一为 `image`，不暴露内部 `imageBase64` 名称。
+- `regions` 为 1–5 个区域：`{id, x, y, width, height}`，`id` 属于 `hand/self/up/down/bottom`，坐标归一化到 `[0, 1]`；`templates` 为 1–64 个模板；`boxes` 为 1–256 个整帧像素框。完整字段和枚举以 `schemas/extension-api-v1.json` 为准。
+- `frameId` 可选，必须属于当前设备的最近画面；设备切换后旧帧失效并返回 `InvalidParams`。`vision.capture` 返回新帧的 `frameId`。
+- 视觉模型未注册/未配置时返回 `NotAvailable`（-32007）；服务或模型正忙返回 `Busy`（-32006）。
+- 游戏专用识别（象棋、五子棋、围棋、斗地主）不属于宿主 API，由扩展 runtime 自行实现。
 
 ### 3.4 存储
 
@@ -410,10 +411,10 @@ RPC 层只做参数/锁/转发；权限、生命周期、超时和进程管理�
 - [x] **阶段 0：契约文档**
   - 完成本文；删除旧 published 契约文档中的旧 API 描述。
   - 验收：文档、manifest v1 规则、API/权限、运行时协议、阶段清单齐全；仓库文档链接指向本文。
-- [ ] **阶段 1：manifest v1 与包安装直接替换**
+- [x] **阶段 1：manifest v1 与包安装直接替换**
   - 改 `archive.py`/`manager.py`、签名/兼容校验、安装元数据与旧包删除策略；不接受旧 `schemaVersion`。
   - 验收：新 manifest v1 合法/非法用例、checksums、签名、ZIP 限制、平台/engines 校验、回滚测试全部通过；无旧 schema 解析分支残留。
-- [ ] **阶段 2：宿主能力网关与 Host API v1**
+- [x] **阶段 2：宿主能力网关与 Host API v1**
   - 实现统一方法表、权限表、设备上下文、设备输入补齐、通用视觉与存储；移除 `model.infer`/`perf.*`/游戏专用视觉的公共路由。
   - 验收：每个方法有权限/参数/设备不匹配/超时/限制测试；旧 API 路由消失。
 - [ ] **阶段 3：Python Extension Host**

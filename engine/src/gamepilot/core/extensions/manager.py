@@ -238,6 +238,18 @@ class Extensions:
             raise PermissionError(f"Extension lacks {permission} permission")
         return package, manifest
 
+    def access(self, ident, permission=None):
+        with self._lock:
+            return self._allowed(ident, permission)[1]
+
+    def storage_path(self, ident):
+        with self._lock:
+            self._allowed(ident)
+            path = self._base(ident) / "storage.json"
+            if path.is_symlink():
+                raise ValueError("Extension storage cannot be a link")
+            return path
+
     def read_panel(self, ident, panel_id):
         with self._lock:
             package, manifest = self._allowed(ident)

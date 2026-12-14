@@ -1,0 +1,1087 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gamepilot.dev/schemas/extension-api-v1.json",
+  "title": "GamePilot Extension API v1",
+  "description": "Machine-readable host API v1 descriptor. Each method names its permission and JSON Schemas for request and response.",
+  "schemaVersion": 1,
+  "apiVersion": 1,
+  "errors": {
+    "MethodNotFound": {
+      "code": -32601,
+      "description": "Unknown host API method"
+    },
+    "InvalidParams": {
+      "code": -32602,
+      "description": "Invalid parameters, device context mismatch, or invalid cancellation"
+    },
+    "InternalError": {
+      "code": -32603,
+      "description": "Host internal error"
+    },
+    "PermissionDenied": {
+      "code": -32001,
+      "description": "The extension manifest lacks the required permission"
+    },
+    "NotActive": {
+      "code": -32002,
+      "description": "The extension is not enabled or active"
+    },
+    "Timeout": {
+      "code": -32003,
+      "description": "The host API call exceeded its timeout"
+    },
+    "Cancelled": {
+      "code": -32004,
+      "description": "The host API call was cancelled"
+    },
+    "MessageTooLarge": {
+      "code": -32005,
+      "description": "Request parameters or storage value exceed 1 MiB"
+    },
+    "Busy": {
+      "code": -32006,
+      "description": "The extension call limit or host service is busy"
+    },
+    "NotAvailable": {
+      "code": -32007,
+      "description": "The host service or model is not available"
+    }
+  },
+  "methods": {
+    "devices.list": {
+      "permission": "device.read",
+      "request": {
+        "$ref": "#/$defs/EmptyRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/DevicesResponse"
+      }
+    },
+    "device.tap": {
+      "permission": "device.input",
+      "request": {
+        "$ref": "#/$defs/TapRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/EmptyResponse"
+      }
+    },
+    "device.swipe": {
+      "permission": "device.input",
+      "request": {
+        "$ref": "#/$defs/SwipeRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/EmptyResponse"
+      }
+    },
+    "device.press": {
+      "permission": "device.input",
+      "request": {
+        "$ref": "#/$defs/PressRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/EmptyResponse"
+      }
+    },
+    "device.text": {
+      "permission": "device.input",
+      "request": {
+        "$ref": "#/$defs/TextRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/EmptyResponse"
+      }
+    },
+    "device.launch": {
+      "permission": "device.app",
+      "request": {
+        "$ref": "#/$defs/AppRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/EmptyResponse"
+      }
+    },
+    "device.stop": {
+      "permission": "device.app",
+      "request": {
+        "$ref": "#/$defs/AppRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/EmptyResponse"
+      }
+    },
+    "vision.capture": {
+      "permission": "vision.read",
+      "request": {
+        "$ref": "#/$defs/CaptureRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/CaptureResponse"
+      }
+    },
+    "vision.detect": {
+      "permission": "vision.read",
+      "request": {
+        "$ref": "#/$defs/DetectRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/DetectResponse"
+      }
+    },
+    "vision.matchTemplates": {
+      "permission": "vision.read",
+      "request": {
+        "$ref": "#/$defs/MatchTemplatesRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/MatchTemplatesResponse"
+      }
+    },
+    "vision.detectClassify": {
+      "permission": "vision.read",
+      "request": {
+        "$ref": "#/$defs/DetectClassifyRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/DetectClassifyResponse"
+      }
+    },
+    "vision.classify": {
+      "permission": "vision.read",
+      "request": {
+        "$ref": "#/$defs/ClassifyRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/ClassifyResponse"
+      }
+    },
+    "storage.get": {
+      "permission": "storage",
+      "request": {
+        "$ref": "#/$defs/StorageGetRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/StorageGetResponse"
+      }
+    },
+    "storage.set": {
+      "permission": "storage",
+      "request": {
+        "$ref": "#/$defs/StorageSetRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/EmptyResponse"
+      }
+    }
+  },
+  "$defs": {
+    "DeviceId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "FrameId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "EmptyRequest": {
+      "type": "object",
+      "required": [],
+      "properties": {},
+      "additionalProperties": false
+    },
+    "EmptyResponse": {
+      "type": "object",
+      "required": [],
+      "properties": {},
+      "additionalProperties": false
+    },
+    "DevicesResponse": {
+      "type": "object",
+      "required": [
+        "devices"
+      ],
+      "properties": {
+        "devices": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "name",
+              "platform"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/DeviceId"
+              },
+              "name": {
+                "type": "string"
+              },
+              "platform": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "TapRequest": {
+      "type": "object",
+      "required": [
+        "deviceId",
+        "x",
+        "y"
+      ],
+      "properties": {
+        "deviceId": {
+          "$ref": "#/$defs/DeviceId"
+        },
+        "x": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "y": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "SwipeRequest": {
+      "type": "object",
+      "required": [
+        "deviceId",
+        "x1",
+        "y1",
+        "x2",
+        "y2"
+      ],
+      "properties": {
+        "deviceId": {
+          "$ref": "#/$defs/DeviceId"
+        },
+        "x1": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "y1": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "x2": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "y2": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "durationMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60000
+        }
+      },
+      "additionalProperties": false
+    },
+    "PressRequest": {
+      "type": "object",
+      "required": [
+        "deviceId",
+        "key"
+      ],
+      "properties": {
+        "deviceId": {
+          "$ref": "#/$defs/DeviceId"
+        },
+        "key": {
+          "enum": [
+            "back",
+            "home",
+            "recents",
+            "power",
+            "volume_up",
+            "volume_down",
+            "enter",
+            "delete"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "TextRequest": {
+      "type": "object",
+      "required": [
+        "deviceId",
+        "text"
+      ],
+      "properties": {
+        "deviceId": {
+          "$ref": "#/$defs/DeviceId"
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 4096
+        }
+      },
+      "additionalProperties": false
+    },
+    "AppRequest": {
+      "type": "object",
+      "required": [
+        "deviceId",
+        "appId"
+      ],
+      "properties": {
+        "deviceId": {
+          "$ref": "#/$defs/DeviceId"
+        },
+        "appId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    "Region": {
+      "type": "object",
+      "required": [
+        "id",
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "id": {
+          "enum": [
+            "hand",
+            "self",
+            "up",
+            "down",
+            "bottom"
+          ]
+        },
+        "x": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "y": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "width": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        },
+        "height": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        }
+      },
+      "additionalProperties": false,
+      "description": "Normalized frame region; x + width <= 1 and y + height <= 1 are enforced by the host."
+    },
+    "Template": {
+      "type": "object",
+      "required": [
+        "id",
+        "rank",
+        "imageBase64",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "rank": {
+          "enum": [
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            17,
+            20,
+            30
+          ]
+        },
+        "imageBase64": {
+          "type": "string",
+          "maxLength": 65536
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2048
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2048
+        },
+        "mode": {
+          "enum": [
+            "binary",
+            "grayscale",
+            "color"
+          ]
+        },
+        "matchWidth": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8192
+        },
+        "matchHeight": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8192
+        },
+        "regionIds": {
+          "type": "array",
+          "maxItems": 5,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "hand",
+              "self",
+              "up",
+              "down",
+              "bottom"
+            ]
+          }
+        },
+        "matching": {
+          "type": "object",
+          "required": [
+            "confidence",
+            "dedupIou"
+          ],
+          "properties": {
+            "confidence": {
+              "type": "number",
+              "minimum": 0.5,
+              "maximum": 1
+            },
+            "dedupIou": {
+              "type": "number",
+              "minimum": 0.1,
+              "maximum": 0.9
+            },
+            "scaleMin": {
+              "type": "number"
+            },
+            "scaleMax": {
+              "type": "number"
+            },
+            "scaleStep": {
+              "type": "number"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "ClockRegion": {
+      "type": "object",
+      "required": [
+        "id",
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "id": {
+          "enum": [
+            "self",
+            "up",
+            "down"
+          ]
+        },
+        "x": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "y": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "width": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        },
+        "height": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "Box": {
+      "type": "object",
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "regionId": {
+          "enum": [
+            "hand",
+            "self",
+            "up",
+            "down",
+            "bottom"
+          ],
+          "default": "hand"
+        },
+        "x": {
+          "type": "number",
+          "minimum": -1000000,
+          "maximum": 1000000
+        },
+        "y": {
+          "type": "number",
+          "minimum": -1000000,
+          "maximum": 1000000
+        },
+        "width": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1000000
+        },
+        "height": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1000000
+        }
+      },
+      "additionalProperties": false
+    },
+    "Detections": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      },
+      "description": "Method-specific detections."
+    },
+    "Timings": {
+      "type": "object",
+      "required": [
+        "classifyMs",
+        "totalMs"
+      ],
+      "properties": {
+        "locateMs": {
+          "type": "number",
+          "minimum": 0
+        },
+        "classifyMs": {
+          "type": "number",
+          "minimum": 0
+        },
+        "totalMs": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "CaptureRequest": {
+      "type": "object",
+      "required": [
+        "deviceId"
+      ],
+      "properties": {
+        "deviceId": {
+          "$ref": "#/$defs/DeviceId"
+        }
+      },
+      "additionalProperties": false
+    },
+    "DetectRequest": {
+      "type": "object",
+      "required": [
+        "deviceId",
+        "modelId",
+        "regions"
+      ],
+      "properties": {
+        "deviceId": {
+          "$ref": "#/$defs/DeviceId"
+        },
+        "modelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "regions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "items": {
+            "$ref": "#/$defs/Region"
+          }
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "MatchTemplatesRequest": {
+      "type": "object",
+      "required": [
+        "deviceId",
+        "regions",
+        "templates"
+      ],
+      "properties": {
+        "deviceId": {
+          "$ref": "#/$defs/DeviceId"
+        },
+        "regions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "items": {
+            "$ref": "#/$defs/Region"
+          }
+        },
+        "templates": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/Template"
+          }
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 1
+        },
+        "frameId": {
+          "$ref": "#/$defs/FrameId"
+        }
+      },
+      "additionalProperties": false
+    },
+    "DetectClassifyRequest": {
+      "type": "object",
+      "required": [
+        "deviceId",
+        "locatorModel",
+        "classifierModel"
+      ],
+      "properties": {
+        "deviceId": {
+          "$ref": "#/$defs/DeviceId"
+        },
+        "locatorModel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "classifierModel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "regions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "items": {
+            "$ref": "#/$defs/Region"
+          }
+        },
+        "locatorConfidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "iou": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 0.9
+        },
+        "imgsz": {
+          "enum": [
+            480,
+            640,
+            800,
+            960,
+            1280
+          ]
+        },
+        "minConfidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "minMargin": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "pad": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 0.3
+        },
+        "cropTop": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 1
+        },
+        "frameId": {
+          "$ref": "#/$defs/FrameId"
+        },
+        "clockRegions": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "$ref": "#/$defs/ClockRegion"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ClassifyRequest": {
+      "type": "object",
+      "required": [
+        "deviceId",
+        "classifierModel",
+        "boxes"
+      ],
+      "properties": {
+        "deviceId": {
+          "$ref": "#/$defs/DeviceId"
+        },
+        "classifierModel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "boxes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/Box"
+          }
+        },
+        "minConfidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "minMargin": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "pad": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 0.3
+        },
+        "cropTop": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 1
+        },
+        "frameId": {
+          "$ref": "#/$defs/FrameId"
+        }
+      },
+      "additionalProperties": false
+    },
+    "CaptureResponse": {
+      "type": "object",
+      "required": [
+        "frameId",
+        "width",
+        "height",
+        "image"
+      ],
+      "properties": {
+        "frameId": {
+          "$ref": "#/$defs/FrameId"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "image": {
+          "type": "string",
+          "description": "Base64-encoded JPEG or PNG frame; at most 4 MiB encoded."
+        }
+      },
+      "additionalProperties": false
+    },
+    "DetectResponse": {
+      "type": "object",
+      "required": [
+        "frameId",
+        "width",
+        "height",
+        "image",
+        "detections"
+      ],
+      "properties": {
+        "frameId": {
+          "$ref": "#/$defs/FrameId"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "image": {
+          "type": "string",
+          "description": "Base64-encoded JPEG or PNG frame; at most 4 MiB encoded."
+        },
+        "detections": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "Method-specific detections."
+        }
+      },
+      "additionalProperties": false
+    },
+    "MatchTemplatesResponse": {
+      "type": "object",
+      "required": [
+        "frameId",
+        "width",
+        "height",
+        "image",
+        "detections",
+        "ambiguous"
+      ],
+      "properties": {
+        "frameId": {
+          "$ref": "#/$defs/FrameId"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "image": {
+          "type": "string",
+          "description": "Base64-encoded JPEG or PNG frame; at most 4 MiB encoded."
+        },
+        "detections": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "Method-specific detections."
+        },
+        "ambiguous": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "DetectClassifyResponse": {
+      "type": "object",
+      "required": [
+        "frameId",
+        "width",
+        "height",
+        "image",
+        "detections",
+        "ambiguous",
+        "rejected",
+        "located",
+        "timings",
+        "turnClock"
+      ],
+      "properties": {
+        "frameId": {
+          "$ref": "#/$defs/FrameId"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "image": {
+          "type": "string",
+          "description": "Base64-encoded JPEG or PNG frame; at most 4 MiB encoded."
+        },
+        "detections": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "Method-specific detections."
+        },
+        "ambiguous": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rejected": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "located": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "timings": {
+          "$ref": "#/$defs/Timings"
+        },
+        "turnClock": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ClassifyResponse": {
+      "type": "object",
+      "required": [
+        "frameId",
+        "width",
+        "height",
+        "image",
+        "detections",
+        "ambiguous",
+        "rejected",
+        "timings"
+      ],
+      "properties": {
+        "frameId": {
+          "$ref": "#/$defs/FrameId"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "image": {
+          "type": "string",
+          "description": "Base64-encoded JPEG or PNG frame; at most 4 MiB encoded."
+        },
+        "detections": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "Method-specific detections."
+        },
+        "ambiguous": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rejected": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "timings": {
+          "$ref": "#/$defs/Timings"
+        }
+      },
+      "additionalProperties": false
+    },
+    "StorageGetRequest": {
+      "type": "object",
+      "required": [
+        "key"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]{1,128}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "StorageGetResponse": {
+      "type": "object",
+      "required": [
+        "value"
+      ],
+      "properties": {
+        "value": {}
+      },
+      "additionalProperties": false
+    },
+    "StorageSetRequest": {
+      "type": "object",
+      "required": [
+        "key",
+        "value"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]{1,128}$"
+        },
+        "value": {}
+      },
+      "additionalProperties": false
+    }
+  }
+}
