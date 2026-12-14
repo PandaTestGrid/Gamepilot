@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from ..model_components.archive import component_id, relative_path, token
+from .compat import validate_requirement
 from .views import HOST_PANEL_VIEWS
 
 MAX_ZIP_BYTES = 128 * 1024**2
@@ -135,6 +136,10 @@ def _parse_v2_metadata(manifest: dict[str, Any]) -> None:
             raise ValueError("Invalid extension engines")
         if not isinstance(engines["gamepilot"], str) or not engines["gamepilot"].strip():
             raise ValueError("Invalid extension engines")
+        try:
+            validate_requirement(engines["gamepilot"])
+        except ValueError as exc:
+            raise ValueError("Invalid extension engines") from exc
     platforms = manifest.get("platforms")
     if platforms is not None and (
         not isinstance(platforms, list)

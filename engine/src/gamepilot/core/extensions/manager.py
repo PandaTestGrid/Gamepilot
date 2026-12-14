@@ -18,6 +18,7 @@ from ..model_components.archive import component_id
 from ..model_components.archive import parse_manifest as parse_component
 from ..model_components.manager import ModelComponents
 from .archive import MAX_PANEL_HTML_BYTES, current_platform, extract, parse_manifest
+from .compat import check_engines
 from .perf import PERF_CONTROL, PERF_METHODS
 from .views import HOST_PANEL_VIEWS
 from .vision_methods import VISION_EXPENSIVE, VISION_METHODS
@@ -128,6 +129,7 @@ class Extensions:
             platforms = manifest.get("platforms")
             if platforms and current_platform() not in platforms:
                 raise ValueError(f"扩展不支持当前平台（需要 {', '.join(platforms)}）")
+            check_engines(manifest)
             ident = manifest["id"]
             nested = None
             if "component" in manifest:

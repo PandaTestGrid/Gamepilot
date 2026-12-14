@@ -1,6 +1,6 @@
 [project]
 name = "gamepilot-engine"
-version = "0.0.1"
+version = "0.1.2"
 description = "GamePilot 引擎：感知 + 决策 + 执行 + 事件（不含任何 UI 逻辑）"
 readme = "README.md"
 requires-python = ">=3.13"
