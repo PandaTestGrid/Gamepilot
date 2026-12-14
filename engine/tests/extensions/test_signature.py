@@ -19,22 +19,15 @@ def _b64(value: bytes) -> str:
 
 def _manifest(checksum: str) -> dict:
     return {
-        "schemaVersion": 2,
+        "manifestVersion": 1,
+        "apiVersion": 1,
         "id": "signed.demo",
         "name": "Signed Demo",
         "version": "1.0.0",
-        "apiVersion": 1,
+        "engines": {"gamepilot": ">=0.2.0"},
+        "platforms": ["macos-arm64", "macos-x64", "windows-x64", "linux-x64"],
         "permissions": ["storage"],
-        "panels": [
-            {
-                "id": "main",
-                "title": "Main",
-                "renderer": "web",
-                "entry": "ui/index.html",
-                "location": "center",
-            }
-        ],
-        "commands": [{"id": "open", "title": "Open", "panel": "main"}],
+        "contributes": {"panels": [{"id": "main", "title": "Main", "entry": "ui/index.html"}]},
         "checksums": {"ui/index.html": checksum},
     }
 

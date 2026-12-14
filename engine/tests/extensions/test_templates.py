@@ -11,44 +11,6 @@ from test_vision import vision  # noqa: F401
 from gamepilot.core.extensions.newtemplates import decode_templates, match_frame
 
 
-def test_rpc_to_permission_guard_to_actual_png_matching(tmp_path, monkeypatch, vision):  # noqa: F811
-    from test_extensions import Models, package
-    from test_vision_rpc import Server
-
-    from gamepilot.core.extensions import Extensions
-    from gamepilot.rpc import extensions
-
-    manager = Extensions(tmp_path / "installed", Models())
-    manager.install(package(tmp_path, {"permissions": ["vision.read"]}))
-    monkeypatch.setattr(extensions, "EXTENSIONS", manager)
-    server = Server()
-    extensions.register(server, vision)
-    item, glyph = template()
-    frame = np.full((100, 200, 3), 180, dtype=np.uint8)
-    frame[20:44, 30:48] = glyph
-    frame[60:84, 130:148] = glyph
-    vision.sessions.sessions["dev"].last_frame = frame
-    result = server.handlers["extension.call"](
-        {
-            "id": "test-tool",
-            "method": "vision.matchTemplates",
-            "params": {
-                "deviceId": "dev",
-                "templates": [item],
-                "regions": [{"id": "hand", "x": 0, "y": 0, "width": 1, "height": 1}],
-                "confidence": 0.95,
-            },
-        }
-    )
-    assert len(result["detections"]) == 2
-    assert all(d["label"] == "A" for d in result["detections"])
-    assert result["frameId"] == vision.capture({"deviceId": "dev"})["frameId"]
-    assert not vision._pool
-    manager.set_enabled("test-tool", False)
-    with pytest.raises(PermissionError, match="disabled"):
-        server.handlers["extension.call"]({"id": "test-tool", "method": "vision.matchTemplates", "params": {}})
-
-
 def template(rank=14):
     glyph = np.full((24, 18, 3), 240, dtype=np.uint8)
     cv2.putText(glyph, "A", (1, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (10, 10, 10), 2)

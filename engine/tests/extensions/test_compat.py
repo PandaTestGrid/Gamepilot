@@ -16,26 +16,17 @@ from gamepilot.core.extensions.compat import check_engines, is_compatible, parse
 def package(tmp_path: Path, engines: dict | None) -> Path:
     files = {"ui/index.html": b"<!doctype html><title>test</title>"}
     manifest = {
-        "schemaVersion": 2,
+        "manifestVersion": 1,
+        "apiVersion": 1,
         "id": "compat-tool",
         "name": "Compat tool",
         "version": "1.0.0",
-        "apiVersion": 1,
+        "engines": engines or {"gamepilot": ">=0.1.0"},
+        "platforms": ["macos-arm64", "macos-x64", "windows-x64", "linux-x64"],
         "permissions": [],
-        "panels": [
-            {
-                "id": "main",
-                "title": "Test",
-                "renderer": "web",
-                "entry": "ui/index.html",
-                "location": "center",
-            }
-        ],
-        "commands": [{"id": "open", "title": "Open", "panel": "main"}],
+        "contributes": {"panels": [{"id": "main", "title": "Test", "entry": "ui/index.html"}]},
         "checksums": {path: hashlib.sha256(data).hexdigest() for path, data in files.items()},
     }
-    if engines is not None:
-        manifest["engines"] = engines
     source = tmp_path / "compat.zip"
     with zipfile.ZipFile(source, "w") as archive:
         archive.writestr("extension.json", json.dumps(manifest))
@@ -74,12 +65,12 @@ def test_engine_requirement_rejects_invalid_syntax(requirement: str) -> None:
 
 
 def test_host_version_is_semver() -> None:
-    assert parse_version(__version__) == parse_version("0.1.2")
+    assert parse_version(__version__) == parse_version("0.2.0")
 
 
 def test_manifest_validates_engine_range_and_install_checks_host(tmp_path: Path) -> None:
     manager = Extensions(tmp_path / "installed")
-    compatible = package(tmp_path, {"gamepilot": ">=0.1.0"})
+    compatible = package(tmp_path, {"gamepilot": ">=0.2.0"})
     manager.install(compatible)
     assert manager.list()["extensions"][0]["id"] == "compat-tool"
 
@@ -105,7 +96,7 @@ def test_check_engines_accepts_missing_and_rejects_old_host() -> None:
 
 def test_enable_rejects_installed_extension_for_newer_host(tmp_path: Path) -> None:
     manager = Extensions(tmp_path / "installed")
-    manager.install(package(tmp_path, {"gamepilot": ">=0.1.0"}))
+    manager.install(package(tmp_path, {"gamepilot": ">=0.2.0"}))
     manager.set_enabled("compat-tool", False)
     manifest_path = Path(manager.list()["extensions"][0]["path"]) / "extension.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
