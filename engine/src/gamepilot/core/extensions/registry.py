@@ -17,7 +17,7 @@ from typing import Any
 
 from ..model_components.archive import component_id, token
 from . import EXTENSIONS
-from .archive import _SUPPORTED_PLATFORMS, MAX_ZIP_BYTES
+from .archive import _SUPPORTED_PLATFORMS, MAX_ZIP_BYTES, current_platform
 
 OFFICIAL_REGISTRY_URL = (
     "https://raw.githubusercontent.com/PandaTestGrid/gamepilot-extensions/refs/heads/main/registry/index.json"
@@ -74,6 +74,26 @@ def _permissions(value: Any) -> list[str]:
     return value
 
 
+def _asset(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ValueError("扩展平台包无效")
+    platform = value.get("platform")
+    if not isinstance(platform, str) or platform not in _SUPPORTED_PLATFORMS:
+        raise ValueError("扩展平台列表无效")
+    digest = value.get("sha256")
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError("扩展校验值无效")
+    size = value.get("size")
+    if type(size) is not int or size <= 0 or size > MAX_ZIP_BYTES:
+        raise ValueError("扩展包大小无效")
+    return {
+        "platform": platform,
+        "download": _url(value.get("download")),
+        "sha256": digest,
+        "size": size,
+    }
+
+
 def _entry(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError("扩展索引条目无效")
@@ -110,6 +130,15 @@ def _entry(value: Any) -> dict[str, Any]:
         "sha256": digest,
         "size": size,
     }
+    assets = value.get("assets")
+    if assets is not None:
+        if not isinstance(assets, list) or not assets:
+            raise ValueError("扩展平台包无效")
+        parsed_assets = [_asset(item) for item in assets]
+        asset_platforms = [item["platform"] for item in parsed_assets]
+        if len(set(asset_platforms)) != len(asset_platforms) or set(asset_platforms) != set(platforms):
+            raise ValueError("扩展平台包与平台列表不匹配")
+        result["assets"] = parsed_assets
     for key in ("description", "publisher", "homepage", "minGamepilot"):
         item = value.get(key)
         if item is not None:
@@ -117,7 +146,6 @@ def _entry(value: Any) -> dict[str, Any]:
                 raise ValueError("扩展索引字段无效")
             result[key] = item
     return result
-
 
 def parse_index(data: bytes) -> dict[str, Any]:
     if len(data) > MAX_INDEX_BYTES:
@@ -182,6 +210,14 @@ def install(
     entry = next((item for item in source["extensions"] if item["id"] == extension_id), None)
     if entry is None:
         raise ValueError("扩展仓库中没有这个扩展")
+    platform = current_platform()
+    assets = entry.get("assets")
+    if assets:
+        entry = next((item for item in assets if item["platform"] == platform), None)
+        if entry is None:
+            raise ValueError("扩展不支持当前平台")
+    elif platform not in entry["platforms"]:
+        raise ValueError("扩展不支持当前平台")
     if callback:
         callback({"state": "installing", "stage": "下载扩展", "progress": 0})
     target = manager if manager is not None else EXTENSIONS

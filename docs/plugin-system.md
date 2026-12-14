@@ -86,7 +86,7 @@ https://github.com/PandaTestGrid/gamepilot-extensions
 registry/index.json
 ```
 
-索引条目包含 `download`、`sha256`、`size`、`platforms`、`permissions`。宿主只允许 HTTPS 的 GitHub 域名，下载后核对 SHA-256，再交给安装器。
+索引条目包含 `download`、`sha256`、`size`、`platforms`、`permissions`。同一版本有多个平台包时，使用 `assets` 列出每个平台的 `{platform, download, sha256, size}`，其平台集合必须与 `platforms` 一致；宿主按当前平台选择对应资产，缺省时继续使用顶层单包字段。宿主只允许 HTTPS 的 GitHub 域名，下载后核对 SHA-256，再交给安装器。
 
 ## 开发和打包
 
