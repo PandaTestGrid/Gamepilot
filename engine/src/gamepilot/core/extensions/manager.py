@@ -236,7 +236,9 @@ class Extensions:
         if type(enabled) is not bool:
             raise ValueError("enabled must be boolean")
         with self._lock:
-            _, _, metadata = self._read(ident)
+            _package, manifest, metadata = self._read(ident)
+            if enabled:
+                check_engines(manifest)
             metadata["enabled"] = enabled
             self._atomic(self._base(ident) / "current.json", metadata)
             if not enabled:

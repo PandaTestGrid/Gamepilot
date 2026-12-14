@@ -101,3 +101,15 @@ def test_check_engines_accepts_missing_and_rejects_old_host() -> None:
     check_engines({}, "0.1.2")
     with pytest.raises(ValueError, match="当前版本"):
         check_engines({"engines": {"gamepilot": ">=0.2.0"}}, "0.1.2")
+
+
+def test_enable_rejects_installed_extension_for_newer_host(tmp_path: Path) -> None:
+    manager = Extensions(tmp_path / "installed")
+    manager.install(package(tmp_path, {"gamepilot": ">=0.1.0"}))
+    manager.set_enabled("compat-tool", False)
+    manifest_path = Path(manager.list()["extensions"][0]["path"]) / "extension.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["engines"]["gamepilot"] = ">=9.0.0"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="当前版本"):
+        manager.set_enabled("compat-tool", True)
