@@ -14,8 +14,10 @@ export function ExtensionManagerPane(): ReactNode {
   const [dropError, setDropError] = useState('');
   const filtered = manager.extensions.filter(item => `${item.name} ${item.id}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   const installed = new Set(manager.extensions.map(item => item.id));
-  const available = manager.registry.filter(item => !installed.has(item.id) && `${item.name} ${item.id}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
-  const registryById = new Map(manager.registry.map(item => [item.id, item]));
+  const supported = (platforms: string[]): boolean => !manager.platform || platforms.includes(manager.platform);
+  const compatible = manager.registry.filter(item => supported(item.platforms));
+  const available = compatible.filter(item => !installed.has(item.id) && `${item.name} ${item.id}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const registryById = new Map(compatible.map(item => [item.id, item]));
   return <ExtensionDropZone onZip={(path) => { setDropError(''); manager.setPending(path); }} onReject={setDropError}>
     <PanelShell title="扩展" actions={<>
       <GhostButton disabled={manager.busy || (manager.manual && !manager.source.trim())} onClick={() => { setDropError(''); void manager.choose(); }}><Plus size={12} />安装 ZIP…</GhostButton>
@@ -32,7 +34,7 @@ export function ExtensionManagerPane(): ReactNode {
         {manager.error ? <div role="alert" className="break-words px-2 py-1 text-failed">{manager.error}</div> : null}
         {dropError ? <div role="alert" className="break-words px-2 py-1 text-failed">{dropError}</div> : null}
         <details open className="group">
-          <summary className="cursor-pointer border-b border-line px-2 py-1 text-dim">扩展仓库 <span className="text-faint">{manager.registryLoading ? '…' : manager.registry.length}</span></summary>
+          <summary className="cursor-pointer border-b border-line px-2 py-1 text-dim">扩展仓库 <span className="text-faint">{manager.registryLoading ? '…' : compatible.length}</span></summary>
           {manager.registryError ? <div className="px-2 py-1 text-faint">{manager.registryError}</div> : null}
           {available.length ? <ul aria-label="扩展仓库" className="divide-y divide-line">{available.map(item => <li key={item.id} className="p-2">
             <div className="flex items-start gap-2"><Package size={24} strokeWidth={1.25} className="mt-0.5 shrink-0 text-faint" />

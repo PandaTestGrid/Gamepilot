@@ -20,6 +20,6 @@ export interface RegistryExtension {
   platforms: string[]; permissions: string[]; download: string; sha256: string; size: number;
   description?: string; publisher?: string; homepage?: string; minGamepilot?: string;
 }
-export interface ExtensionRegistry { schemaVersion: 1; extensions: RegistryExtension[] }
+export interface ExtensionRegistry { schemaVersion: 1; extensions: RegistryExtension[]; platform?: string }
 export const getExtensionRegistry = (): Promise<ExtensionRegistry> => rpc('extension.registry');
 export const installRegistryExtension = (id: string): Promise<{ accepted: boolean }> => rpc('extension.registry.install', { id });

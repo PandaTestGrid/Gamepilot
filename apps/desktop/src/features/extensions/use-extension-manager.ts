@@ -32,6 +32,7 @@ export function useExtensionManagement() {
   const [registry, setRegistry] = useState<RegistryExtension[]>([]);
   const [registryLoading, setRegistryLoading] = useState(false);
   const [registryError, setRegistryError] = useState('');
+  const [platform, setPlatform] = useState('');
   const subscription = useRef<Promise<() => void> | null>(null);
   const alive = useRef(false);
   const requestEpoch = useRef(0);
@@ -39,7 +40,7 @@ export function useExtensionManagement() {
     setRegistryLoading(true);
     try {
       const result = await getExtensionRegistry();
-      if (alive.current) { setRegistry(Array.isArray(result?.extensions) ? result.extensions : []); setRegistryError(''); }
+      if (alive.current) { setRegistry(Array.isArray(result?.extensions) ? result.extensions : []); setPlatform(result?.platform ?? ''); setRegistryError(''); }
     } catch (cause) {
       if (alive.current) setRegistryError(messageOf(cause));
     } finally {
@@ -117,5 +118,5 @@ export function useExtensionManagement() {
       setRemoveId(null); changed();
     } catch (cause) { setError(messageOf(cause)); } finally { setBusy(false); }
   };
-  return { extensions, busy, error, status, source, setSource, manual, pending, setPending, removeId, setRemoveId, registry, registryLoading, registryError, refresh, refreshRegistry, choose, install, installFromRegistry, rollback, mutate };
+  return { extensions, busy, error, status, source, setSource, manual, pending, setPending, removeId, setRemoveId, registry, registryLoading, registryError, platform, refresh, refreshRegistry, choose, install, installFromRegistry, rollback, mutate };
 }

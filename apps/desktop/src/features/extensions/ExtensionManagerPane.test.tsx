@@ -34,6 +34,17 @@ it('offers a registry update for an older installed version', async () => {
   fireEvent.click(screen.getByRole('button', { name: '更新' }));
   await waitFor(() => expect(installRegistryExtension).toHaveBeenCalledWith('test.model'));
 });
+it('hides registry extensions for other platforms', async () => {
+  vi.mocked(getExtensionRegistry).mockResolvedValue({ schemaVersion: 1, platform: 'macos-arm64', extensions: [
+    { id: 'other', name: 'Other', version: '1.0', apiVersion: 1, platforms: ['windows-x64'], permissions: [], download: 'https://github.com/PandaTestGrid/gamepilot-extensions/releases/download/v1.0/other.zip', sha256: 'b'.repeat(64), size: 1 },
+    { id: 'local', name: 'Local', version: '1.0', apiVersion: 1, platforms: ['macos-arm64'], permissions: [], download: 'https://github.com/PandaTestGrid/gamepilot-extensions/releases/download/v1.0/local.zip', sha256: 'c'.repeat(64), size: 1 },
+  ] });
+  render(<ExtensionManagerPane />); await screen.findByText('Test');
+  expect(await screen.findByText('Local')).toBeInTheDocument();
+  expect(screen.queryByText('Other')).not.toBeInTheDocument();
+  expect(screen.getByText('扩展仓库').textContent).toContain('1');
+});
+
 it('explains a stale engine when the install rejects new permissions', async () => {
   render(<ExtensionManagerPane />); await screen.findByText('Test');
   fireEvent.click(screen.getByRole('button', { name: '安装 ZIP…' }));

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..core.extensions import EXTENSIONS
 from ..core.extensions import registry as extension_registry
+from ..core.extensions.archive import current_platform
 from ..core.extensions.perf import PERF_METHODS, PerfService
 from ..core.extensions.vision_methods import VISION_METHODS
 from ..protocol import (
@@ -68,7 +69,9 @@ def register(server: RpcServer, vision_provider=None, input_provider=None) -> No
 
     @server.method(METHOD_EXTENSION_REGISTRY)
     def extension_registry_index(_params: dict[str, Any]) -> dict[str, Any]:
-        return extension_registry.fetch_index()
+        index = extension_registry.fetch_index()
+        index["platform"] = current_platform()
+        return index
 
     @server.method(METHOD_EXTENSION_REGISTRY_INSTALL)
     def install_extension_from_registry(params: dict[str, Any]) -> dict[str, Any]:
