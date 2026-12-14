@@ -20,6 +20,7 @@ from ..protocol import (
     METHOD_EXTENSION_REGISTRY,
     METHOD_EXTENSION_REGISTRY_INSTALL,
     METHOD_EXTENSION_REMOVE,
+    METHOD_EXTENSION_ROLLBACK,
     NOTIFY_EXTENSION_PROGRESS,
 )
 from .params import require_str
@@ -95,6 +96,15 @@ def register(server: RpcServer, vision_provider=None, input_provider=None) -> No
     def remove_extension(params: dict[str, Any]) -> dict[str, Any]:
         EXTENSIONS.remove(require_str(params, "id"))
         return {"removed": True}
+
+    @server.method(METHOD_EXTENSION_ROLLBACK)
+    def rollback_extension(params: dict[str, Any]) -> dict[str, Any]:
+        if not _INSTALL_LOCK.acquire(blocking=False):
+            raise ValueError("扩展正在安装")
+        try:
+            return EXTENSIONS.rollback(require_str(params, "id"))
+        finally:
+            _INSTALL_LOCK.release()
 
     @server.method(METHOD_EXTENSION_ENABLE)
     def enable_extension(params: dict[str, Any]) -> dict[str, Any]:

@@ -88,6 +88,35 @@ def manager(tmp_path):
     return Extensions(tmp_path / "installed", Models())
 
 
+def test_rollback_restores_previous_package_and_component(manager, tmp_path):
+    manager.install(package(tmp_path, {"version": "1.0"}, nested=True))
+    manager.install(package(tmp_path, {"version": "2.0"}, nested=True))
+    entry = manager.list()["extensions"][0]
+    assert entry["version"] == "2.0" and entry["previousVersion"] == "1.0"
+    result = manager.rollback("test-tool")
+    assert result["version"] == "1.0" and result["previousVersion"] == "2.0"
+    entry = manager.list()["extensions"][0]
+    assert entry["version"] == "1.0" and entry["previousVersion"] == "2.0"
+    result = manager.rollback("test-tool")
+    assert result["version"] == "2.0" and result["previousVersion"] == "1.0"
+
+
+def test_rollback_requires_previous_version(manager, tmp_path):
+    manager.install(package(tmp_path, {"version": "1.0"}))
+    with pytest.raises(ValueError, match="没有可回滚的版本"):
+        manager.rollback("test-tool")
+
+
+def test_rollback_component_failure_keeps_current(manager, tmp_path):
+    manager.install(package(tmp_path, {"version": "1.0"}, nested=True))
+    manager.install(package(tmp_path, {"version": "2.0"}, nested=True))
+    manager._models.fail = True
+    with pytest.raises(ValueError, match="nested install failed"):
+        manager.rollback("test-tool")
+    entry = manager.list()["extensions"][0]
+    assert entry["version"] == "2.0"
+
+
 def test_install_panel_config_enable_persistence(manager, tmp_path):
     events = []
     manager.install(package(tmp_path), events.append)

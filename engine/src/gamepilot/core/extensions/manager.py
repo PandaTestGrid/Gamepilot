@@ -14,7 +14,7 @@ from pathlib import Path
 
 from ...config import config_dir
 from ..model_components import MODEL_COMPONENTS
-from ..model_components.archive import component_id
+from ..model_components.archive import component_id, token
 from ..model_components.archive import parse_manifest as parse_component
 from ..model_components.manager import ModelComponents
 from .archive import MAX_PANEL_HTML_BYTES, current_platform, extract, parse_manifest
@@ -57,17 +57,20 @@ class Extensions:
             raise ValueError("Extension directory cannot be a link")
         return base
 
+    def _read_version(self, base, ident, version):
+        package = base / token(version)
+        if package.is_symlink() or not package.is_dir():
+            raise ValueError("Extension package does not exist")
+        manifest = parse_manifest((package / "extension.json").read_bytes())
+        if manifest["id"] != ident or manifest["version"] != version:
+            raise ValueError("Invalid extension metadata")
+        return package, manifest
+
     def _read(self, ident):
         base = self._base(ident)
         metadata = json.loads((base / "current.json").read_text(encoding="utf-8"))
-        from ..model_components.archive import token
-
-        version = token(metadata["version"])
-        package = base / version
-        if package.is_symlink():
-            raise ValueError("Extension package cannot be a link")
-        manifest = parse_manifest((package / "extension.json").read_bytes())
-        if manifest["id"] != ident or manifest["version"] != version or type(metadata.get("enabled")) is not bool:
+        package, manifest = self._read_version(base, ident, metadata.get("version"))
+        if type(metadata.get("enabled")) is not bool:
             raise ValueError("Invalid extension metadata")
         return package, manifest, metadata
 
@@ -91,14 +94,20 @@ class Extensions:
                     try:
                         package, manifest, metadata = self._read(base.name)
                         public = {k: v for k, v in manifest.items() if k not in {"checksums", "component"}}
-                        extensions.append(
-                            {
-                                **public,
-                                "enabled": metadata["enabled"],
-                                "installed": True,
-                                "path": str(package.resolve()),
-                            }
-                        )
+                        entry = {
+                            **public,
+                            "enabled": metadata["enabled"],
+                            "installed": True,
+                            "path": str(package.resolve()),
+                        }
+                        previous = metadata.get("previousVersion")
+                        if isinstance(previous, str):
+                            try:
+                                if (base / token(previous)).is_dir():
+                                    entry["previousVersion"] = previous
+                            except ValueError:
+                                pass
+                        extensions.append(entry)
                     except (OSError, ValueError, KeyError, TypeError):
                         continue
             return {"extensions": extensions, "root": str(self.root.resolve())}
@@ -185,6 +194,13 @@ class Extensions:
                         "installedAt": time.time(),
                         "ownedComponent": owned,
                     }
+                    if previous and previous["version"] != manifest["version"]:
+                        metadata["previousVersion"] = previous["version"]
+                        metadata["previousOwnedComponent"] = previous.get("ownedComponent")
+                    elif previous and "previousVersion" in previous:
+                        metadata["previousVersion"] = previous["previousVersion"]
+                        if "previousOwnedComponent" in previous:
+                            metadata["previousOwnedComponent"] = previous["previousOwnedComponent"]
                     self._atomic(base / "current.json", metadata)
                 except BaseException:
                     if newly_installed is not None:
@@ -266,6 +282,66 @@ class Extensions:
         """性能采集代理。测试里会多次注册，允许后者替换前者。"""
         with self._lock:
             self._perf = provider
+
+    def rollback(self, ident):
+        with self._lock:
+            base = self._base(ident)
+            package, manifest, metadata = self._read(ident)
+            previous_version = metadata.get("previousVersion")
+            if not isinstance(previous_version, str) or not previous_version or previous_version == metadata["version"]:
+                raise ValueError("没有可回滚的版本")
+            previous_package, previous_manifest = self._read_version(base, ident, previous_version)
+            platforms = previous_manifest.get("platforms")
+            if platforms and current_platform() not in platforms:
+                raise ValueError(f"扩展不支持当前平台（需要 {', '.join(platforms)}）")
+            check_engines(previous_manifest)
+            previous_owned = metadata.get("previousOwnedComponent")
+            component = previous_manifest.get("modelComponent")
+            existing = {item["id"] for item in self._models.list()["components"]}
+            owned = None
+            if component:
+                if previous_owned is not None and previous_owned != component:
+                    raise ValueError("Invalid extension metadata")
+                nested = previous_manifest.get("component")
+                source = previous_package / nested if isinstance(nested, str) else None
+                owns_previous = previous_owned == component or (
+                    previous_owned is None and metadata.get("ownedComponent") == component
+                )
+                if owns_previous or component not in existing:
+                    if source is None or source.is_symlink() or not source.is_file():
+                        raise ValueError("Required model component is not installed")
+                    self._models.install(source)
+                    owned = component
+            self._revoke(ident)
+            new_metadata = {
+                "version": previous_version,
+                "enabled": metadata["enabled"],
+                "installedAt": time.time(),
+                "ownedComponent": owned,
+                "previousVersion": metadata["version"],
+                "previousOwnedComponent": metadata.get("ownedComponent"),
+            }
+            try:
+                self._atomic(base / "current.json", new_metadata)
+            except BaseException:
+                current_component = manifest.get("component")
+                if (
+                    owned is not None
+                    and isinstance(current_component, str)
+                    and manifest.get("modelComponent") == metadata.get("ownedComponent")
+                ):
+                    with contextlib.suppress(Exception):
+                        self._models.install(package / current_component)
+                raise
+        self._stop_perf(ident)
+        return {
+            "id": ident,
+            "name": previous_manifest["name"],
+            "version": previous_version,
+            "previousVersion": manifest["version"],
+            "installed": True,
+            "enabled": new_metadata["enabled"],
+        }
 
     def _stop_perf(self, ident):
         provider = self._perf

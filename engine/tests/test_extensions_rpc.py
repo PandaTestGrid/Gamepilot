@@ -45,6 +45,10 @@ def rpc(monkeypatch):
         def set_enabled(self, ident, enabled):
             self.calls.append(("enable", ident, enabled))
 
+        def rollback(self, ident):
+            self.calls.append(("rollback", ident))
+            return {"id": ident, "version": "1.0"}
+
         def read_panel(self, ident, panel):
             return {"html": "<main>test</main>"}
 
@@ -96,6 +100,7 @@ def test_management_and_async_install(rpc):
     with pytest.raises(ValueError):
         server.handlers["extension.enable"]({"id": "demo", "enabled": "yes"})
     assert server.handlers["extension.remove"]({"id": "demo"}) == {"removed": True}
+    assert server.handlers["extension.rollback"]({"id": "demo"}) == {"id": "demo", "version": "1.0"}
     assert server.handlers["extension.install"]({"source": "demo.zip"}) == {"accepted": True}
     assert server.done.wait(2)
     assert server.events[-1][0] == "extension.progress"

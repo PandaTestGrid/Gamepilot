@@ -1,12 +1,12 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { ExtensionManagerPane } from './ExtensionManagerPane';
-import { listExtensions, installExtension, enableExtension, removeExtension, getExtensionRegistry, installRegistryExtension } from '@/lib/rpc/extensions';
+import { listExtensions, installExtension, enableExtension, removeExtension, rollbackExtension, getExtensionRegistry, installRegistryExtension } from '@/lib/rpc/extensions';
 import { onEngineNotification, type EngineNotification } from '@/lib/rpc/transport';
 import { pickFileResult } from '@/lib/window/native-dialog';
 import { useExtensionWorkbench } from './extension-workbench.store';
 import { useNativeFileDrop } from '@/lib/use-native-file-drop';
-vi.mock('@/lib/rpc/extensions', () => ({ listExtensions: vi.fn(), installExtension: vi.fn(), enableExtension: vi.fn(), removeExtension: vi.fn(), getExtensionRegistry: vi.fn(), installRegistryExtension: vi.fn() }));
+vi.mock('@/lib/rpc/extensions', () => ({ listExtensions: vi.fn(), installExtension: vi.fn(), enableExtension: vi.fn(), removeExtension: vi.fn(), rollbackExtension: vi.fn(), getExtensionRegistry: vi.fn(), installRegistryExtension: vi.fn() }));
 vi.mock('@/lib/rpc/transport', () => ({ onEngineNotification: vi.fn() }));
 vi.mock('@/lib/window/native-dialog', () => ({ pickFileResult: vi.fn() }));
 vi.mock('@/lib/use-native-file-drop', () => ({ useNativeFileDrop: vi.fn() }));
@@ -17,7 +17,7 @@ beforeEach(() => {
   vi.clearAllMocks(); useExtensionWorkbench.setState({ panels: [] });
   vi.mocked(listExtensions).mockResolvedValue({ extensions: [extension], root: '' });
   vi.mocked(installExtension).mockResolvedValue({ accepted: true });
-  vi.mocked(enableExtension).mockResolvedValue({}); vi.mocked(removeExtension).mockResolvedValue({ removed: true });
+  vi.mocked(enableExtension).mockResolvedValue({}); vi.mocked(removeExtension).mockResolvedValue({ removed: true }); vi.mocked(rollbackExtension).mockResolvedValue({ id: 'test.model', version: '1.1', previousVersion: '1.2', installed: true, enabled: true });
   vi.mocked(onEngineNotification).mockImplementation(handler => { notify = handler; return Promise.resolve(vi.fn()); });
   vi.mocked(pickFileResult).mockResolvedValue({ kind: 'picked', path: '/tool.zip' });
 });
@@ -128,4 +128,12 @@ it('falls back to manual ZIP path and does not emit list-refresh mutation events
   expect(within(screen.getByTestId('extension-manager')).getByText('C:\\tool.zip')).toBeInTheDocument();
   expect(installExtension).not.toHaveBeenCalled();
   view.unmount(); window.removeEventListener('gamepilot:extensions-changed', changed);
+});
+
+it('rolls back to the remembered previous version', async () => {
+  vi.mocked(listExtensions).mockResolvedValue({ root: '', extensions: [{ ...extension, previousVersion: '1.1' }] });
+  render(<ExtensionManagerPane />); await screen.findByText('Test');
+  fireEvent.click(screen.getByLabelText('管理 Test'));
+  fireEvent.click(screen.getByRole('button', { name: '回滚到 1.1' }));
+  await waitFor(() => expect(rollbackExtension).toHaveBeenCalledWith('test.model'));
 });

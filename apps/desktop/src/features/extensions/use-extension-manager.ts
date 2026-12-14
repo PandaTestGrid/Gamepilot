@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { listExtensions, installExtension, removeExtension, enableExtension, getExtensionRegistry, installRegistryExtension, type ExtensionInfo, type RegistryExtension } from '@/lib/rpc/extensions';
+import { listExtensions, installExtension, removeExtension, enableExtension, rollbackExtension, getExtensionRegistry, installRegistryExtension, type ExtensionInfo, type RegistryExtension } from '@/lib/rpc/extensions';
 import { onEngineNotification } from '@/lib/rpc/transport';
 import { pickFileResult } from '@/lib/window/native-dialog';
 import { messageOf } from '@/lib/errors';
@@ -100,6 +100,15 @@ export function useExtensionManagement() {
     try { await subscription.current; const result = await installExtension(pending); if (!result.accepted) throw new Error('安装未接受'); setPending(null); }
     catch (cause) { setBusy(false); setError(describeInstallError(messageOf(cause))); }
   };
+  const rollback = async (item: ExtensionInfo): Promise<void> => {
+    setBusy(true); setError(null); setStatus(`回滚到 ${item.previousVersion ?? ''}…`);
+    try {
+      const result = await rollbackExtension(item.id);
+      useExtensionWorkbench.getState().closeExtension(item.id);
+      changed();
+      setStatus(`已回滚到 ${result.version}`);
+    } catch (cause) { setStatus(''); setError(messageOf(cause)); } finally { setBusy(false); }
+  };
   const mutate = async (item: ExtensionInfo, remove: boolean): Promise<void> => {
     setBusy(true); setError(null);
     try {
@@ -108,5 +117,5 @@ export function useExtensionManagement() {
       setRemoveId(null); changed();
     } catch (cause) { setError(messageOf(cause)); } finally { setBusy(false); }
   };
-  return { extensions, busy, error, status, source, setSource, manual, pending, setPending, removeId, setRemoveId, registry, registryLoading, registryError, refresh, refreshRegistry, choose, install, installFromRegistry, mutate };
+  return { extensions, busy, error, status, source, setSource, manual, pending, setPending, removeId, setRemoveId, registry, registryLoading, registryError, refresh, refreshRegistry, choose, install, installFromRegistry, rollback, mutate };
 }
