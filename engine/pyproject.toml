@@ -9,6 +9,8 @@ dependencies = [
   "numpy>=1.26",
   # AI 会话走 OpenAI 兼容 HTTP（流式 SSE）
   "requests>=2.31",
+  # Ed25519 publisher signatures for extension manifests
+  "cryptography>=46",
   # 5.x 在 Py3.13/Windows 上曾出现只装 dist-info、无 cv2 的坏包；先钉在 4.x
   "opencv-python-headless>=4.9,<5",
   "pillow>=10",

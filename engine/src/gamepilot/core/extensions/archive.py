@@ -13,6 +13,7 @@ from typing import Any
 
 from ..model_components.archive import component_id, relative_path, token
 from .compat import validate_requirement
+from .signature import verify_signature
 from .views import HOST_PANEL_VIEWS
 
 MAX_ZIP_BYTES = 128 * 1024**2
@@ -243,6 +244,7 @@ def extract(source: Path, staging: Path) -> dict[str, Any]:
         if "extension.json" not in files or files["extension.json"].file_size > MAX_MANIFEST_BYTES:
             raise ValueError("Missing/oversized extension manifest")
         manifest = parse_manifest(archive.read(files["extension.json"]))
+        verify_signature(manifest)
         if set(files) - {"extension.json"} != set(manifest["checksums"]):
             raise ValueError("Checksums must cover all extension files")
         folded_files = {name.casefold() for name in files}
