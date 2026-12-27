@@ -6,6 +6,7 @@
  */
 import { create } from 'zustand';
 
+import { dispatchAutomationInput, interruptHttpAutomation } from '@/lib/ai/automation-input';
 import { permissionAutoConfirms } from '@/lib/ai/agent-tool-permissions';
 import { ensureEgressConsent } from '@/lib/ai/egress-consent';
 import { recordTiming } from '@/lib/ai/latency';
@@ -383,6 +384,7 @@ export const useVoiceStore = create<VoiceState>()((set, get) => ({
         }
         return;
       }
+      if (dispatchAutomationInput(text)) return;
       if (useVoiceModelStore.getState().protocol === 'http') {
         // HTTP LLM mode is a cascade: local/remote STT -> HTTP vision Agent. Attach the
         // current screen (with the user's markup) so the model can see what was pointed at.
@@ -476,6 +478,7 @@ export const useVoiceStore = create<VoiceState>()((set, get) => ({
   init: async () => {
     const unlisten = await onEngineNotification((notification) => {
       if (notification.method === 'voice.ptt') {
+        if (interruptHttpAutomation(notification.params.state)) return;
         if (useLiveVideoStore.getState().active) {
           if (notification.params.state === 'down') useLiveVideoStore.getState().interrupt();
           return;

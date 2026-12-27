@@ -27,6 +27,10 @@ import { CatCompanionPane } from './companion/CatCompanionPane';
 import { AiComposerActiveModes } from './composer/AiComposerActiveModes';
 import { AiVoiceConversation } from './composer/AiVoiceConversation';
 import { AiLiveCall } from './call/AiLiveCall';
+import { AiHttpAutomationCall } from './call/AiHttpAutomationCall';
+import { useHttpAutomationStore } from '@/stores/httpAutomation.store';
+import { useDualBrainStore } from '@/stores/dualBrain.store';
+import { dispatchAutomationInput, startAutomationConversation } from '@/lib/ai/automation-input';
 import { AiTaskQueue } from './tasks/AiTaskQueue';
 import { AiTaskSendControls } from './tasks/AiTaskSendControls';
 import { useSlashCommands, type SlashCommandItem } from './composer/use-slash-commands';
@@ -86,7 +90,10 @@ export function AiChatPane(): ReactNode {
   const continuous = useVoiceStore((state) => state.continuous);
   const analyser = useVoiceStore((state) => state.analyser);
   const toggleContinuous = useVoiceStore((state) => state.toggleContinuous);
-  const liveActive = useLiveVideoStore((state) => state.active);
+  const realtimeActive = useLiveVideoStore((state) => state.active);
+  const httpActive = useHttpAutomationStore((state) => state.active);
+  const liveActive = realtimeActive || httpActive;
+  const fastSlow = useDualBrainStore((state) => state.enabled);
   const liveStart = useLiveVideoStore((state) => state.start);
   const [draft, setDraft] = useState('');
   const [pluginMode, setPluginMode] = useState(false);
@@ -186,6 +193,7 @@ export function AiChatPane(): ReactNode {
 
   const submit = (mode: AgentTaskMode = 'queue'): void => {
     if (!draft.trim() && !screenshot) return;
+    if (!pluginMode && !screenshot && dispatchAutomationInput(draft)) { setDraft(''); clearScreenshot(); return; }
     const receipt = submitTask({
       text: draft,
       ...(screenshot ? { images: [screenshot] } : {}),
@@ -204,11 +212,15 @@ export function AiChatPane(): ReactNode {
   const reasoningEffort = normalizeReasoningEffort(activeModel?.reasoningEffort);
   const startVoiceConversation = (): void => {
     setAddMenuOpen(false);
-    toggleContinuous();
+    if (fastSlow) {
+      void startAutomationConversation().catch((error: unknown) => useToastStore.getState().push(error instanceof Error ? error.message : String(error)));
+    } else toggleContinuous();
   };
   const startLiveCall = (): void => {
     setAddMenuOpen(false);
-    void liveStart();
+    if (fastSlow) {
+      void startAutomationConversation().catch((error: unknown) => useToastStore.getState().push(error instanceof Error ? error.message : String(error)));
+    } else void liveStart();
   };
   const stats = useMemo(() => {
     const userTurns = messages.filter((message) => message.role === 'user').length;
@@ -276,7 +288,9 @@ export function AiChatPane(): ReactNode {
         </div>
         {paneMode === 'action' ? (
           <ActionModelPanel />
-        ) : liveActive ? (
+        ) : httpActive ? (
+          <AiHttpAutomationCall />
+        ) : realtimeActive ? (
           <AiLiveCall />
         ) : paneMode === 'cat' ? (
           <CatCompanionPane />

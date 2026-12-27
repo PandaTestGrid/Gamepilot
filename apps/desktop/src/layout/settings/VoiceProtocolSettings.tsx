@@ -7,9 +7,10 @@ import {
   isModelBestBase,
 } from '@/lib/voice/live-model-profiles';
 import { useAiModelsStore } from '@/stores/aiModels.store';
-import { useDualBrainStore } from '@/stores/dualBrain.store';
 import { useLiveVideoStore } from '@/stores/liveVideo.store';
+import { useHttpAutomationStore } from '@/stores/httpAutomation.store';
 import { useVoiceModelStore } from '@/stores/voiceModel.store';
+import { VoiceBrainModeSettings } from './VoiceBrainModeSettings';
 import { LiveVoiceSettings } from './LiveVoiceSettings';
 import { SegmentedChoice } from './SegmentedChoice';
 
@@ -108,9 +109,8 @@ export function VoiceProtocolSettings(): ReactNode {
   const protocol = useVoiceModelStore((state) => state.protocol);
   const setProtocol = useVoiceModelStore((state) => state.setProtocol);
   const liveBaseUrl = useLiveVideoStore((state) => state.baseUrl);
-  const liveActive = useLiveVideoStore((state) => state.active);
-  const dualBrain = useDualBrainStore((state) => state.enabled);
-  const setDualBrain = useDualBrainStore((state) => state.setEnabled);
+  const active = useLiveVideoStore((state) => state.active);
+  const httpActive = useHttpAutomationStore((state) => state.active);
   const provider = providerOf(liveBaseUrl);
   const options: Array<{ value: ApiProtocol; label: string; testId: string }> = [
     { value: 'http', label: 'HTTP LLM', testId: 'voice-protocol-http' },
@@ -151,26 +151,9 @@ export function VoiceProtocolSettings(): ReactNode {
     <section className="space-y-2 rounded-sm border border-line bg-canvas/40 p-2.5">
       <p className="text-badge text-fg">视觉推理与实时 API</p>
       <Row label="协议">
-        <SegmentedChoice label="协议" value={selected} options={options} onChange={selectProtocol} />
+        <SegmentedChoice label="协议" value={selected} options={options.map((option) => ({ ...option, disabled: active || httpActive }))} onChange={selectProtocol} />
       </Row>
-      {protocol === 'realtime' ? (
-        <Row label="实时双脑">
-          <label
-            className="flex h-6 items-center justify-between gap-2 rounded-sm border border-line bg-canvas px-1.5 text-badge text-fg"
-            title={liveActive ? '通话中不可切换' : '快脑使用双工模型，慢脑使用当前 AI 模型'}
-          >
-            <span>慢脑：当前 AI 模型</span>
-            <input
-              data-testid="dual-brain-toggle"
-              type="checkbox"
-              checked={dualBrain}
-              disabled={liveActive}
-              onChange={(event) => setDualBrain(event.target.checked)}
-              className="size-3.5 accent-[var(--color-brand)]"
-            />
-          </label>
-        </Row>
-      ) : null}
+      <VoiceBrainModeSettings />
       {protocol === 'http' ? <HttpLlmFields /> : <LiveVoiceSettings />}
     </section>
   );

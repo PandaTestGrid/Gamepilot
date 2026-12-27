@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AiVoiceConversation } from '@/layout/ai/composer/AiVoiceConversation';
+import { useDualBrainStore } from '@/stores/dualBrain.store';
 import { useVoiceModelStore } from '@/stores/voiceModel.store';
 
 const waveform = vi.hoisted(() => ({ props: null as Record<string, unknown> | null }));
@@ -27,6 +28,7 @@ const props = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  useDualBrainStore.setState({ enabled: false });
   waveform.props = null;
   useVoiceModelStore.setState({ protocol: 'realtime' });
 });
@@ -94,6 +96,15 @@ describe('麦克风语音对话', () => {
     expect(screen.getByTestId('ai-voice-conversation')).toHaveAttribute('data-phase', 'replying');
     expect(screen.getByRole('status')).toHaveTextContent('AI 回复中…');
     expect(waveform.props).toEqual(expect.objectContaining({ active: false, processing: true }));
+  });
+
+  it('HTTP 快慢脑显示单工自动化入口而非双工协议入口', async () => {
+    useVoiceModelStore.setState({ protocol: 'http' });
+    useDualBrainStore.setState({ enabled: true });
+    render(<AiVoiceConversation {...props} />);
+    await userEvent.setup().click(screen.getByRole('button', { name: '开始单工自动化' }));
+    expect(props.onStartDuplex).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('button', { name: '开始音视频双工' })).toBeNull();
   });
 
   it('HTTP LLM 协议下只保留麦克风语音入口，不启动实时双工', () => {

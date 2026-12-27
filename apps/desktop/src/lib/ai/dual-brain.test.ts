@@ -6,6 +6,8 @@ import {
   noteDualBrainCaption,
   noteDualBrainTurnCompleted,
   startDualBrainSession,
+  suspendDualBrainGoal,
+  noteDualBrainToolCall,
 } from '@/lib/ai/dual-brain';
 import { useDualBrainStore } from '@/stores/dualBrain.store';
 
@@ -70,6 +72,33 @@ afterEach(() => {
 });
 
 describe('实时双脑控制器', () => {
+  it('截图准备期间暂停，不再发起慢脑或注入迟到建议', async () => {
+    let resolve!: (text: string) => void;
+    mocks.capture.mockReturnValueOnce(new Promise<string>((yes) => { resolve = yes; }));
+    noteDualBrainCaption({ text: '打开设置', final: true });
+    await settle(200);
+    suspendDualBrainGoal();
+    resolve('data:image/jpeg;base64,OLD');
+    await settle(100);
+    expect(mocks.chatOnce).not.toHaveBeenCalled();
+    expect(mocks.notice).not.toHaveBeenCalled();
+  });
+
+  it('快脑开始新动作使动作前的慢脑完成判断失效', async () => {
+    let resolve!: (result: { content: string }) => void;
+    mocks.chatOnce.mockReturnValueOnce(new Promise<{ content: string }>((yes) => { resolve = yes; }));
+    const onVerified = vi.fn(() => Promise.resolve());
+    startDualBrainSession('live-1', () => 'listening', onVerified);
+    noteDualBrainCaption({ text: '打开设置', final: true });
+    await settle(200);
+    noteDualBrainToolCall('tap_screen', '{"x":0.2,"y":0.3}');
+    resolve({ content: '{"decision":"complete","task_completed":true,"next_step":"","reason":"旧图"}' });
+    await settle(100);
+    expect(onVerified).not.toHaveBeenCalled();
+    expect(mocks.notice).not.toHaveBeenCalled();
+    expect(useDualBrainStore.getState().decision).not.toBe('complete');
+  });
+
   it('把用户最终转写作为目标，异步让慢脑规划并注入内部提示', async () => {
     noteDualBrainCaption({ text: '打开设置把蓝牙关掉', final: true });
     await settle(250);

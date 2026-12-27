@@ -28,6 +28,7 @@ type TimelineKind = DualBrainTimelineEntry['kind'];
 interface ActiveSession {
   readonly sessionId: string;
   readonly getPhase: () => string;
+  readonly onVerified?: () => Promise<void>;
 }
 
 interface InFlight {
@@ -54,6 +55,9 @@ let pendingTrigger: SlowTrigger | null = null;
 let lastRequestAt = 0;
 let injectionStreak = 0;
 let noticeSeq = 0;
+let suspended = false;
+let activeActions = 0;
+let lastActionTs = 0;
 
 function setError(message: string): void {
   if (active) useDualBrainStore.getState().setError(message);
@@ -82,14 +86,14 @@ function cancelInFlight(): void {
   current?.controller.abort();
 }
 
-function ensureScreenAllowed(baseUrl: string, permission: AgentToolPermission): Promise<boolean> {
+function ensureScreenAllowed(baseUrl: string, permission: AgentToolPermission, signal?: AbortSignal): Promise<boolean> {
   if (!baseUrl.trim()) return Promise.resolve(false);
   if (permissionAutoConfirms(permission)) return Promise.resolve(true);
   const ensure = ensureEgressConsent as unknown as (...args: unknown[]) => Promise<boolean>;
   // Working tree passes permission as the third arg; older builds accept (url, kind, signal).
   const call = ensure.length >= 4
-    ? ensure(baseUrl, 'screen', permission)
-    : ensure(baseUrl, 'screen');
+    ? ensure(baseUrl, 'screen', permission, signal)
+    : ensure(baseUrl, 'screen', signal);
   return Promise.resolve(call).catch(() => false);
 }
 
@@ -105,23 +109,25 @@ async function deliverNotice(
   expectedEpoch: number,
   expectedProgress: number,
   content: string,
+  valid: () => boolean,
 ): Promise<boolean> {
   const deadline = Date.now() + NOTICE_WAIT_MS;
+  if (!valid()) return false;
   while (Date.now() < deadline) {
-    if (!active || active.sessionId !== session.sessionId || epoch !== expectedEpoch) return false;
+    if (!valid() || !active || suspended || active.sessionId !== session.sessionId || epoch !== expectedEpoch) return false;
     if (progress !== expectedProgress) return false;
     if (session.getPhase() !== 'speaking') break;
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
-  if (!active || active.sessionId !== session.sessionId || epoch !== expectedEpoch) return false;
+  if (!valid() || !active || suspended || active.sessionId !== session.sessionId || epoch !== expectedEpoch) return false;
   if (progress !== expectedProgress) return false;
   if (useChatStore.getState().tasks.active) return false;
 
   const deviceId = useDeviceStore.getState().activeId;
   if (deviceId) {
     try {
-      const dataUrl = await annotatedFrameDataUrl(deviceId);
-      if (!active || active.sessionId !== session.sessionId || epoch !== expectedEpoch) return false;
+      const dataUrl = await annotatedFrameDataUrl(deviceId, { fresh: true, afterTs: lastActionTs });
+      if (!valid() || !active || suspended || active.sessionId !== session.sessionId || epoch !== expectedEpoch) return false;
       if (progress !== expectedProgress) return false;
       const base64 = dataUrl ? frameBase64Of(dataUrl) : null;
       if (base64) await liveVideoPushFrame(session.sessionId, base64).catch(() => undefined);
@@ -129,7 +135,7 @@ async function deliverNotice(
       // The notice can still be delivered without the extra frame.
     }
   }
-  if (!active || active.sessionId !== session.sessionId || epoch !== expectedEpoch) return false;
+  if (!valid() || !active || suspended || active.sessionId !== session.sessionId || epoch !== expectedEpoch) return false;
   if (progress !== expectedProgress) return false;
   try {
     await liveVideoBrainNotice(session.sessionId, content, `n${++noticeSeq}`);
@@ -145,13 +151,14 @@ function maybeInject(
   requestEpoch: number,
   requestProgress: number,
   decision: DualBrainDecision,
+  valid: () => boolean,
 ): void {
   if (decision.decision !== 'plan' && decision.decision !== 'verify') return;
   if (decision.taskCompleted || !decision.nextStep) return;
   if (injectionStreak >= MAX_INJECTION_STREAK) return;
   if (useChatStore.getState().tasks.active) return;
   const content = formatSlowBrainNotice(decision);
-  void deliverNotice(session, requestEpoch, requestProgress, content).then((sent) => {
+  void deliverNotice(session, requestEpoch, requestProgress, content, valid).then((sent) => {
     if (
       sent &&
       active?.sessionId === session.sessionId &&
@@ -164,7 +171,7 @@ function maybeInject(
 }
 
 function scheduleSlow(trigger: SlowTrigger, delayMs = 250): void {
-  if (!active || !goal.trim()) return;
+  if (!active || suspended || activeActions > 0 || !goal.trim()) return;
   if (useChatStore.getState().tasks.active) return;
   pendingTrigger = trigger;
   if (inFlight) return;
@@ -180,104 +187,60 @@ function scheduleSlow(trigger: SlowTrigger, delayMs = 250): void {
 
 async function runSlowBrain(trigger: SlowTrigger): Promise<void> {
   const session = active;
-  if (!session || !goal.trim() || inFlight) return;
-  if (useChatStore.getState().tasks.active) return;
+  if (!session || suspended || activeActions > 0 || !goal.trim() || inFlight) return;
   const model = useAiModelsStore.getState().active();
-  if (!model || !model.baseUrl.trim() || !model.model.trim()) {
-    setError('未配置可用的 AI 模型');
-    return;
-  }
-  const permission = useChatStore.getState().permission;
-  const allowed = await ensureScreenAllowed(model.baseUrl, permission);
-  if (!active || active.sessionId !== session.sessionId) return;
-  if (!allowed) {
-    setError('未允许把画面发送给慢脑模型');
-    return;
-  }
   const deviceId = useDeviceStore.getState().activeId;
-  if (!deviceId) {
-    setError('没有可用的设备画面');
-    return;
-  }
-  let frameDataUrl: string | null;
-  try {
-    frameDataUrl = await annotatedFrameDataUrl(deviceId);
-  } catch (error) {
-    setError(`读取画面失败：${error instanceof Error ? error.message : String(error)}`);
-    return;
-  }
-  if (!frameDataUrl) {
-    setError('没有可用的设备画面');
-    return;
-  }
-  if (!active || active.sessionId !== session.sessionId) return;
-
+  const permission = useChatStore.getState().permission;
+  if (!model?.baseUrl.trim() || !model.model.trim() || !deviceId) { setError('未配置慢脑模型或设备'); return; }
   const requestEpoch = epoch;
   const requestProgress = progress;
+  const requestGoal = goal;
+  const afterTs = lastActionTs;
   const controller = new AbortController();
   inFlight = { controller, epoch: requestEpoch, progress: requestProgress };
-  lastRequestAt = Date.now();
-  useDualBrainStore.getState().setThinking();
-  devLog(`双脑慢脑开始 ${trigger}（时间线 ${timeline.length} 条）`);
-
+  const current = (): boolean => {
+    const latest = useAiModelsStore.getState().active();
+    return !controller.signal.aborted && !suspended && activeActions === 0 && active === session &&
+      epoch === requestEpoch && progress === requestProgress && useDeviceStore.getState().activeId === deviceId &&
+      useChatStore.getState().permission === permission && latest?.id === model.id && latest.model === model.model &&
+      latest.baseUrl === model.baseUrl && latest.apiKey === model.apiKey;
+  };
   try {
-    const result = await chatOnce(
-      {
-        baseUrl: model.baseUrl,
-        apiKey: model.apiKey,
-        model: model.model,
-        messages: buildSlowBrainMessages({
-          goal,
-          trigger,
-          timeline: timeline.slice(-24),
-          frameDataUrl,
-        }),
-        temperature: 0.1,
-        maxTokens: 1200,
-        reasoningEffort: 'low',
-      },
-      { signal: controller.signal, timeoutMs: 30_000 },
-    );
-    if (controller.signal.aborted) return;
-    if (!active || active.sessionId !== session.sessionId || epoch !== requestEpoch) return;
-    if (progress !== requestProgress) {
-      // The fast brain moved while slow brain was thinking; discard the stale plan.
-      scheduleSlow('verify', 200);
-      return;
-    }
+    if (!current() || useChatStore.getState().tasks.active) return;
+    const allowed = await ensureScreenAllowed(model.baseUrl, permission, controller.signal);
+    if (!current()) return;
+    if (!allowed) { setError('未允许把画面发送给慢脑模型'); return; }
+    const frameDataUrl = await annotatedFrameDataUrl(deviceId, { fresh: true, afterTs });
+    if (!current()) return;
+    if (!frameDataUrl) { setError('没有可用的新画面'); return; }
+    lastRequestAt = Date.now();
+    useDualBrainStore.getState().setThinking();
+    const result = await chatOnce({ baseUrl: model.baseUrl, apiKey: model.apiKey, model: model.model,
+      messages: buildSlowBrainMessages({ goal: requestGoal, trigger, timeline: timeline.slice(-24), frameDataUrl }),
+      temperature: 0.1, maxTokens: 1200, reasoningEffort: 'low',
+    }, { signal: controller.signal, timeoutMs: 30_000 });
+    if (!current()) return;
     const decision = parseSlowBrainResult(result.content ?? '');
-    addTimeline(
-      'slow',
-      decision.taskCompleted
-        ? '复核完成'
-        : decision.nextStep || decision.reason || decision.decision,
-    );
-    useDualBrainStore.getState().setResult(
-      decision.decision,
-      decision.taskCompleted ? '已完成' : decision.nextStep || decision.reason,
-    );
-    devLog(`双脑慢脑结果 ${decision.decision}${decision.nextStep ? `：${decision.nextStep.slice(0, 120)}` : ''}`);
-    if (active?.sessionId === session.sessionId) {
-      maybeInject(session, requestEpoch, requestProgress, decision);
-    }
+    addTimeline('slow', decision.nextStep || decision.reason || decision.decision);
+    useDualBrainStore.getState().setResult(decision.decision, decision.taskCompleted ? '已完成' : decision.nextStep || decision.reason);
+    if (decision.decision === 'complete' && decision.taskCompleted) {
+      suspended = true;
+      clearPending();
+      await session.onVerified?.();
+    } else maybeInject(session, requestEpoch, requestProgress, decision, current);
   } catch (error) {
-    if (controller.signal.aborted) return;
-    if (active?.sessionId === session.sessionId && epoch === requestEpoch) {
-      setError(error instanceof Error ? error.message : String(error));
-    }
+    if (current()) setError(error instanceof Error ? error.message : String(error));
   } finally {
     if (inFlight?.controller === controller) {
       inFlight = null;
-      if (active?.sessionId === session.sessionId && epoch === requestEpoch && pendingTrigger) {
-        const next = pendingTrigger;
-        pendingTrigger = null;
-        scheduleSlow(next, 250);
+      if (current() && pendingTrigger) {
+        const next = pendingTrigger; pendingTrigger = null; scheduleSlow(next, 250);
       }
     }
   }
 }
 
-export function startDualBrainSession(sessionId: string, getPhase: () => string): void {
+export function startDualBrainSession(sessionId: string, getPhase: () => string, onVerified?: () => Promise<void>): void {
   if (!useDualBrainStore.getState().enabled) return;
   cancelInFlight();
   epoch += 1;
@@ -288,7 +251,9 @@ export function startDualBrainSession(sessionId: string, getPhase: () => string)
   lastFinal = { text: '', at: 0 };
   lastRequestAt = 0;
   injectionStreak = 0;
-  active = { sessionId, getPhase };
+  suspended = false;
+  activeActions = 0; lastActionTs = 0;
+  active = { sessionId, getPhase, onVerified };
   useDualBrainStore.getState().beginSession(sessionId);
 }
 
@@ -301,6 +266,7 @@ export function endDualBrainSession(sessionId?: string): void {
   epoch += 1;
   cancelInFlight();
   active = null;
+  suspended = false;
   timeline = [];
   goal = '';
   assistantBuffer = '';
@@ -311,10 +277,12 @@ export function endDualBrainSession(sessionId?: string): void {
 export function noteDualBrainCaption(caption: { readonly text: string; readonly final: boolean }): void {
   if (!active) return;
   const text = caption.text.trim();
-  if (!text || !caption.final) return;
+  if (!caption.final) { suspendDualBrainGoal(); return; }
+  if (!text) return;
   const now = Date.now();
   if (lastFinal.text === text && now - lastFinal.at < 2000) return;
   lastFinal = { text, at: now };
+  suspended = false;
   // A new user goal invalidates any slow-brain work for the previous goal.
   epoch += 1;
   cancelInFlight();
@@ -343,11 +311,16 @@ export function noteDualBrainTurnCompleted(): void {
 
 export function noteDualBrainToolCall(toolName: string, args: string): void {
   if (!active) return;
+  activeActions++;
+  progress++;
+  cancelInFlight();
   addTimeline('tool_call', `${toolName} ${args}`);
 }
 
 export function noteDualBrainToolResult(toolName: string, content: string): void {
   if (!active) return;
+  activeActions = Math.max(0, activeActions - 1);
+  lastActionTs = Date.now() / 1000;
   let ok = true;
   let text = content;
   try {
@@ -371,3 +344,17 @@ export function noteDualBrainToolResult(toolName: string, content: string): void
 export function isDualBrainActive(): boolean {
   return Boolean(active);
 }
+
+/** Suspend stale planning on speech onset, stop or manual takeover; keep the goal for explicit resume. */
+export function suspendDualBrainGoal(): void {
+  if (!active) return;
+  suspended = true;
+  activeActions = 0;
+  lastFinal = { text: '', at: 0 };
+  epoch++;
+  cancelInFlight();
+}
+
+export function currentDualBrainGoal(): string { return goal; }
+
+export function isDualBrainSuspended(): boolean { return Boolean(active && suspended); }

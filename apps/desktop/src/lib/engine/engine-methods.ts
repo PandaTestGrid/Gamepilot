@@ -65,6 +65,9 @@ export const REQUIRED_ENGINE_METHODS: readonly string[] = [
   'window.list',
   // AI 会话（OpenAI 兼容流式回复 + 模型列表）
   'ai.chat',
+  // 单工/双工自动化的原子新帧及文字目标
+  'live.video.frame',
+  'live.video.instruction',
   'ai.models',
   // 语音转文字（设置 → 语音；音频随请求传入，不落盘）
   'ai.stt',

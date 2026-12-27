@@ -26,6 +26,7 @@ from websockets.exceptions import InvalidStatus
 
 from .live_brain_notice import format_dual_brain_notice
 from .live_device_tools import LIVE_DEVICE_TOOLS
+from .live_instruction import format_live_instruction
 from .live_key_tools import HELD_KEY_TOOLS
 from .live_tap import TAP_FORMAT, TAP_TOOL, provider_tap_error, tap_arguments
 from .live_task_notice import format_task_notice
@@ -858,6 +859,11 @@ class LiveVideoHub:
         sender(frame)
         self._touch(session_id)
         return True
+
+    def send_instruction(self, session_id: str, text: str) -> None:
+        session = self._get(session_id)
+        session.send_task_notice(f"user-{uuid.uuid4().hex}", format_live_instruction(text))
+        self._touch(session_id)
 
     def send_brain_notice(self, session_id: str, notice_id: str, content: str) -> None:
         session = self._get(session_id)

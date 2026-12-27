@@ -11,6 +11,7 @@ interface PendingCall {
   readonly resolve: (payload: AiChatEventPayload) => void;
   readonly reject: (error: Error) => void;
   readonly timer: ReturnType<typeof setTimeout>;
+  readonly onDelta?: (payload: AiChatEventPayload) => void;
   accumulated: string;
   reasoning: string;
 }
@@ -27,9 +28,19 @@ function ensureListener(): Promise<void> {
     if (payload.kind === 'delta') {
       entry.accumulated += payload.content ?? '';
       entry.reasoning += payload.reasoning ?? '';
+      try {
+        entry.onDelta?.(payload);
+      } catch (error) {
+        entry.reject(error instanceof Error ? error : new Error(String(error)));
+        void aiChatCancel(payload.requestId).catch(() => undefined);
+      }
       return;
     }
     if (payload.kind === 'done') {
+      if (payload.cancelled) {
+        entry.reject(new DOMException('已取消', 'AbortError'));
+        return;
+      }
       clearTimeout(entry.timer);
       pending.delete(payload.requestId);
       entry.resolve({
@@ -64,6 +75,7 @@ function newRequestId(): string {
 export interface ChatOnceOptions {
   readonly signal?: AbortSignal;
   readonly timeoutMs?: number;
+  readonly onDelta?: (payload: AiChatEventPayload) => void;
 }
 
 export async function chatOnce(
@@ -72,6 +84,7 @@ export async function chatOnce(
 ): Promise<AiChatEventPayload> {
   if (options.signal?.aborted) throw new DOMException('已取消', 'AbortError');
   await ensureListener();
+  if (options.signal?.aborted) throw new DOMException('已取消', 'AbortError');
   const requestId = newRequestId();
   const timeoutMs = options.timeoutMs ?? 30_000;
   const done = new Promise<AiChatEventPayload>((resolve, reject) => {
@@ -93,6 +106,7 @@ export async function chatOnce(
         entry.reject(new Error('慢脑模型响应超时'));
         void aiChatCancel(requestId).catch(() => undefined);
       }, timeoutMs),
+      onDelta: options.onDelta,
       accumulated: '',
       reasoning: '',
     };
@@ -103,15 +117,13 @@ export async function chatOnce(
     options.signal?.addEventListener('abort', onAbort, { once: true });
     pending.set(requestId, entry);
   });
-  try {
-    await aiChat({ ...params, requestId });
-  } catch (error) {
-    const entry = pending.get(requestId);
-    if (entry) {
-      entry.reject(error instanceof Error ? error : new Error(String(error)));
-      void done.catch(() => undefined);
+  // Do not hold cancellation hostage to a slow RPC acknowledgement.
+  void aiChat({ ...params, requestId }).then(() => {
+    if (options.signal?.aborted || !pending.has(requestId)) {
+      void aiChatCancel(requestId).catch(() => undefined);
     }
-    throw error;
-  }
+  }).catch((error: unknown) => {
+    pending.get(requestId)?.reject(error instanceof Error ? error : new Error(String(error)));
+  });
   return done;
 }

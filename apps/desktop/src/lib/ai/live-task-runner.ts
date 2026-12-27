@@ -50,7 +50,8 @@ export class LiveTaskRunner {
     return this.held.label;
   }
 
-  constructor(private readonly report: Report, private readonly reportOutcome?: ReportOutcome) {}
+  constructor(private readonly report: Report, private readonly reportOutcome?: ReportOutcome,
+    private readonly options: { readonly delegateTasks?: boolean } = {}) {}
 
   private get directRunning(): boolean {
     return !!this.work && !this.work.controller.signal.aborted;
@@ -85,6 +86,12 @@ export class LiveTaskRunner {
       this.last.status = paused ? 'paused' : 'cancelled';
     }
     this.report(null, reason);
+  }
+
+  async stopAndDrain(reason = '任务已停止'): Promise<void> {
+    this.stop(reason);
+    await this.work?.done;
+    await this.held.pendingRelease;
   }
 
   dispose(): void {
@@ -139,6 +146,7 @@ export class LiveTaskRunner {
       return JSON.stringify({ status: 'ok', heldKeys: this.held.keys });
     }
     if (name === 'delegate_task') {
+      if (this.options.delegateTasks === false) throw new Error('快慢脑模式不创建后台 Agent 任务');
       const { message, mode: explicitMode, task_id: targetId } = argsOf(json);
       const mode = explicitMode === undefined ? 'queue' : explicitMode;
       if (typeof message !== 'string' || !message.trim()) throw new Error('delegate_task 需要非空 message');
@@ -200,6 +208,7 @@ export class LiveTaskRunner {
     readonly targetId?: string; readonly resume?: boolean; readonly dedupe?: boolean;
     readonly afterToolReply?: Promise<boolean>;
   } = {}): Promise<string> {
+    if (this.options.delegateTasks === false) throw new Error('快慢脑模式不创建后台 Agent 任务');
     if (this.closed || this.blocked) throw new Error('已停止操作，等待用户新指令');
     const deviceId = useDeviceStore.getState().activeId;
     if (!deviceId) throw new Error('请先连接并选择设备');

@@ -279,7 +279,13 @@ RPC 立即读取各来源的当前快照；分辨率、多屏 `dumpsys`、模拟
 > 帧推送限频；adb PNG 通道约 ~550ms/帧（~1.8fps）。
 > UI 不要假设固定帧率。真实时投屏要等 scrcpy 通道（H.264，目标 30~60ms）。
 
-### 双工任务与输入所有权
+### 单工 / 双工快慢脑与输入所有权
+
+- 设置的「快慢脑」与协议独立：HTTP LLM、ModelBest 和 Google Live 均支持；关闭后保留普通 Agent/双工行为。
+- HTTP 快脑通过 `ai.chat` 请求（无 tools、`reasoningEffort=off`、768 tokens）流式输出一条 JSONL 动作，完整行到达立即由同一个 LiveTaskRunner 执行；动作后读取真正更新的原子帧。每轮最多12步，快脑 done/动作后 answer/错误/预算触发低思考慢脑验收，无完成证据不报完成。语音和文字不经过 `delegate_task`。
+- `live.video.frame` `{deviceId, afterIndex?, afterTs?}` → `{image,index,ts,width,height}`：现有采集流的同一不可变帧编码为 JPEG，时间戳为源采集 Unix 秒；严格超过动作完成时间及帧号，帧龄≤2秒，最多600ms等新帧，无合格帧报错，不用旧画面补点。
+- `live.video.instruction` `{sessionId,text}`：将输入框文字作为用户最新目标送给实时快脑，与语音同优先级，不提交后台任务。交接期间暂停旧执行，失败保持暂停。
+
 
 - `live.video.start` / `live.video.push` / `live.video.interrupt` / `live.video.stop`：启动、推送音画、打断语音、结束会话；`live.video.start` 可选 `deviceKind` 让默认提示按当前平台说明直连工具，可选 `dualBrain: true` 启用实时双脑（快脑直接操作，慢脑异步提供内部计划/复核）；该模式不给快脑下发 `delegate_task` / `task_control`。事件走 `live.video.event`；`tool_error` 仅提示无效调用，不触发设备操作。
 - `live.video.push_frame` `{sessionId, frameBase64}`：Google Live 在动作后立即补发最新截图，不等下一段音频；不支持独立发帧的协议返回 `{pushed: false}`。

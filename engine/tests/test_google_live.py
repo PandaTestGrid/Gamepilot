@@ -289,6 +289,12 @@ def test_hub_routes_google_live_audio_video_tools_interrupt_and_close(monkeypatc
     assert "先确认当前画面上的按钮位置" in brain_notice
     assert hub.push_frame(session_id, base64.b64encode(frame).decode()) is True
 
+    hub.send_instruction(session_id, "打开设置")
+    instruction = socket.sent[-1]["realtimeInput"]["text"]
+    assert instruction.startswith("【GamePilot 用户文字指令】")
+    assert "打开设置" in instruction
+    assert "后台任务结果" not in instruction
+
     before = len(events)
     hub.interrupt(session_id)
     wait_for(events, "interrupted", after=before)

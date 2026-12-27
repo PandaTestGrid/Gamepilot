@@ -86,6 +86,16 @@ export function liveVideoBrainNotice(
   });
 }
 
+/** Image and source sequence/timestamp are encoded from the same immutable engine frame. */
+export function liveVideoFrame(deviceId: string, afterIndex?: number, afterTs?: number): Promise<{ image: string; index: number; ts: number }> {
+  return rpc('live.video.frame', { deviceId, afterIndex, afterTs });
+}
+
+/** Send a typed goal to the same realtime fast brain as microphone input. */
+export function liveVideoInstruction(sessionId: string, text: string): Promise<unknown> {
+  return rpc('live.video.instruction', { sessionId, text });
+}
+
 export function liveVideoStop(sessionId: string): Promise<unknown> {
   return rpc('live.video.stop', { sessionId });
 }

@@ -60,3 +60,8 @@ export const STOP_TOOLS = new Set(['stop_workflow_run', 'stop_background_task'])
 export function toolNeedsInputLock(name: string): boolean {
   return CONTROL_TOOLS.has(name) && !STOP_TOOLS.has(name);
 }
+
+/** 完全权限下自动允许 AI 触发的确认，其余权限逐次确认。 */
+export function permissionAutoConfirms(permission: AgentToolPermission): boolean {
+  return permission === 'full';
+}

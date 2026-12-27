@@ -57,7 +57,7 @@ describe('HTTP LLM 语音模型设置', () => {
     expect(useAiModelsStore.getState().models[0]?.apiKey).toBe('');
   });
 
-  it('实时协议可开启双脑，切到 HTTP LLM 后隐藏开关', async () => {
+  it('快慢脑同时支持实时双工及 HTTP 单工，切协议保留开关状态', async () => {
     const user = userEvent.setup();
     render(<VoiceSettings />);
     const toggle = await screen.findByTestId('dual-brain-toggle');
@@ -67,7 +67,11 @@ describe('HTTP LLM 语音模型设置', () => {
     expect(window.localStorage.getItem('gamepilot.dual-brain.v1')).toBe('1');
 
     await user.click(screen.getByTestId('voice-protocol-http'));
-    expect(screen.queryByTestId('dual-brain-toggle')).toBeNull();
+    expect(screen.getByTestId('dual-brain-toggle')).toBeChecked();
+    expect(screen.getByText('HTTP 单工')).toBeInTheDocument();
+    await user.click(screen.getByTestId('voice-protocol-google'));
+    expect(screen.getByTestId('dual-brain-toggle')).toBeChecked();
+    expect(screen.getByText('实时双工')).toBeInTheDocument();
   });
 
   it('切回小钢炮恢复实时模型配置', async () => {

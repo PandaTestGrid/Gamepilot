@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from ..core.live_frame import capture_live_frame
 from ..core.live_tap import TAP_FORMAT
 from ..core.live_video import LiveVideoConfig, LiveVideoHub
 from ..protocol import (
     METHOD_LIVE_VIDEO_BRAIN_NOTICE,
+    METHOD_LIVE_VIDEO_FRAME,
+    METHOD_LIVE_VIDEO_INSTRUCTION,
     METHOD_LIVE_VIDEO_INTERRUPT,
     METHOD_LIVE_VIDEO_PUSH,
     METHOD_LIVE_VIDEO_PUSH_FRAME,
@@ -235,6 +238,23 @@ def register(server: RpcServer, manager: SessionManager) -> None:
             optional_str(params, "noticeId") or "latest",
             require_str(params, "content"),
         )
+        return {"ok": True}
+
+    @server.method(METHOD_LIVE_VIDEO_FRAME)
+    def _frame(params: dict[str, Any]) -> dict[str, Any]:
+        after_index = params.get("afterIndex")
+        after_ts = params.get("afterTs")
+        if after_ts is not None and (isinstance(after_ts, bool) or not isinstance(after_ts, (int, float))):
+            raise ValueError("afterTs 必须是秒制时间戳")
+        return capture_live_frame(
+            manager.get(require_str(params, "deviceId")),
+            after_index=after_index if after_index is not None else -1,
+            after_ts=after_ts if after_ts is not None else 0,
+        )
+
+    @server.method(METHOD_LIVE_VIDEO_INSTRUCTION)
+    def _instruction(params: dict[str, Any]) -> dict[str, Any]:
+        HUB.send_instruction(require_str(params, "sessionId"), require_str(params, "text"))
         return {"ok": True}
 
     @server.method(METHOD_LIVE_VIDEO_STOP)
