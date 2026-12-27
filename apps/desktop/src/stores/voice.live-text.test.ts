@@ -111,7 +111,7 @@ beforeEach(() => {
 });
 
 describe('语音实时文字', () => {
-  it('输入的实时结果随说话更新，停止后清空并发送最终文本', async () => {
+  it('输入的实时结果随说话更新，停止后清空实时文字并把最终文本放进输入框', async () => {
     const unlisten = await useVoiceStore.getState().init();
     const send = vi.spyOn(useChatStore.getState(), 'send').mockImplementation(() => undefined);
     const handler = handlers.at(-1)!;
@@ -131,10 +131,12 @@ describe('语音实时文字', () => {
     expect(useVoiceStore.getState().liveText).toBe('打开设置 然后点确定');
 
     handler({ method: 'voice.ptt', params: { state: 'up' } });
-    await waitFor(() => expect(send).toHaveBeenCalledWith('打开设置'));
+    await waitFor(() => expect(useVoiceStore.getState().dictationText).toBe('打开设置'));
+    expect(useVoiceStore.getState().lastDictation).toBe('打开设置');
     await waitFor(() => expect(useVoiceStore.getState().transcribing).toBe(false));
     expect(useVoiceStore.getState().liveText).toBe('');
     expect(stopped).toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
     send.mockRestore();
     unlisten();
   });

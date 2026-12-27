@@ -9,6 +9,9 @@ export type ScreenAction =
 
 const MAX_LINE = 16_384;
 const STRING_VERBS = new Set(['say', 'reply', 'answer', 'popup', 'speak', 'type', 'open_app', 'open_url', 'done', 'escalate', 'plan']);
+// A closing quote followed by another command verb means the model packed several commands
+// into one line; a quoted phrase inside the spoken text is fine and stays literal.
+const NEXT_COMMAND = /^\s+(?:say|reply|answer|popup|speak|type|open_app|open_url|done|escalate|plan|noop|press|hotkey|move|click|double_click|right_click|drag|scroll|mouse_down|mouse_up|wait|pen|draw|line|polyline|curve|marker|highlight|circle|ellipse|label|annotate|clear|clear_ink|clear_overlay|clear_draw)\b/i;
 const NUMERIC_VERBS = new Set(['move', 'click', 'double_click', 'right_click', 'drag', 'scroll', 'mouse_down', 'mouse_up', 'wait']);
 const INK_VERBS: Readonly<Record<string, 'pen' | 'marker' | 'circle' | 'ellipse' | 'label' | 'clear'>> = {
   pen: 'pen', draw: 'pen', line: 'pen', polyline: 'pen', curve: 'pen',
@@ -50,14 +53,18 @@ function stringBody(body: string, allowEmpty = false): string {
     if (value.length < 2 || value.at(-1) !== quote) throw new Error('文本引号未闭合');
     let output = '';
     let escaped = false;
-    for (const char of value.slice(1, -1)) {
+    const inner = value.slice(1, -1);
+    for (let index = 0; index < inner.length; index++) {
+      const char = inner[index]!;
       if (escaped) {
         const escape = ({ n: '\n', t: '\t', r: '\r' } as Readonly<Record<string, string>>)[char];
         output += escape ?? (char === quote || char === '\\' ? char : `\\${char}`);
         escaped = false;
       } else if (char === '\\') escaped = true;
-      else if (char === quote) throw new Error('文本包含未转义的引号或多条命令');
-      else output += char;
+      else if (char === quote) {
+        if (NEXT_COMMAND.test(inner.slice(index + 1))) throw new Error('文本包含未转义的引号或多条命令');
+        output += char;
+      } else output += char;
     }
     if (escaped) throw new Error('文本转义不完整');
     text = output;

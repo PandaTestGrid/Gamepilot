@@ -86,6 +86,12 @@ describe('plain-text action grammar', () => {
     expect(() => parseScreenActionLine('click 100 200\nclick 300 400')).toThrow();
   });
 
+  it('keeps quoted phrases inside spoken text while still rejecting commands packed on one line', () => {
+    expect(parseScreenActionLine('say "你可以说“打开设置”"')).toMatchObject({ kind: 'say', text: '你可以说"打开设置"' });
+    expect(parseScreenActionLine('say "他说"你好"然后走了"')).toMatchObject({ kind: 'say', text: '他说"你好"然后走了' });
+    expect(() => parseScreenActionLine('say "第一句" done "第二句"')).toThrow('文本包含未转义的引号或多条命令');
+  });
+
   it('stream parser waits for complete lines and handles split unicode/CRLF chunks', () => {
     const parser = new ActionLineParser();
     expect(parser.feed('say "你')).toEqual([]);

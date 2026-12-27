@@ -105,7 +105,7 @@ beforeEach(() => {
 });
 
 describe('语音流式字幕', () => {
-  it('真实音频进入 LiveInputTranscript 后更新 liveText，并正常发送最终文本', async () => {
+  it('真实音频进入 LiveInputTranscript 后更新 liveText，最终文本放进输入框', async () => {
     const unlisten = await useVoiceStore.getState().init();
     const send = vi.spyOn(useChatStore.getState(), 'send').mockImplementation(() => undefined);
     const handler = handlers.at(-1)!;
@@ -122,9 +122,11 @@ describe('语音流式字幕', () => {
     await waitFor(() => expect(useVoiceStore.getState().liveText).toBe('实时字幕'));
 
     handler({ method: 'voice.ptt', params: { state: 'up' } });
-    await waitFor(() => expect(send).toHaveBeenCalledWith('实时字幕'));
+    await waitFor(() => expect(useVoiceStore.getState().dictationText).toBe('实时字幕'));
+    expect(useVoiceStore.getState().lastDictation).toBe('实时字幕');
     await waitFor(() => expect(useVoiceStore.getState().transcribing).toBe(false));
     expect(useVoiceStore.getState().liveText).toBe('');
+    expect(send).not.toHaveBeenCalled();
     send.mockRestore();
     unlisten();
   });

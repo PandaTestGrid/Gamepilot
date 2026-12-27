@@ -18,11 +18,13 @@ export function AiLiveTranscript({
   phase,
   model,
   issue,
+  logLabel = '双工对话记录',
 }: {
   readonly entries: readonly LiveTranscriptEntry[];
   readonly phase: LiveVideoPhase;
   readonly model: string;
   readonly issue?: string | null;
+  readonly logLabel?: string;
 }): ReactNode {
   const logRef = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
@@ -69,7 +71,7 @@ export function AiLiveTranscript({
       <div
         ref={logRef}
         role="log"
-        aria-label="双工对话记录"
+        aria-label={logLabel}
         aria-relevant="additions text"
         data-fade-top="false"
         data-fade-bottom="false"

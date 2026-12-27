@@ -1,4 +1,4 @@
-/** HTTP LLM 语音模式：识别结果连同当前带标注画面交给本地 AI Agent。 */
+/** HTTP LLM 语音听写：识别结果只放进主输入框，不提交 Agent、不带截图、不启动电话。 */
 import { waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -100,16 +100,11 @@ beforeEach(() => {
   vi.mocked(annotatedFrameDataUrl).mockResolvedValue('data:image/jpeg;base64,MARKED');
 });
 
-describe('HTTP LLM 语音发送', () => {
-  it('把带标注的画面和识别文本一起提交给 AI Agent，而不是普通文本消息', async () => {
+describe('HTTP LLM 语音听写', () => {
+  it('HTTP LLM 下听写也只产出输入文字，不提交 Agent、不附带画面、不启动电话', async () => {
+    useVoiceModelStore.setState({ protocol: 'http' });
     const unlisten = await useVoiceStore.getState().init();
-    const submitTask = vi
-      .spyOn(useChatStore.getState(), 'submitTask')
-      .mockReturnValue({
-        status: 'running',
-        taskId: 'task-1',
-        completion: Promise.resolve({ status: 'completed', text: '完成' }),
-      });
+    const submitTask = vi.spyOn(useChatStore.getState(), 'submitTask');
     const send = vi.spyOn(useChatStore.getState(), 'send').mockImplementation(() => undefined);
     const handler = handlers.at(-1)!;
 
@@ -117,12 +112,12 @@ describe('HTTP LLM 语音发送', () => {
     await waitFor(() => expect(useVoiceStore.getState().recording).toBe(true));
     handler({ method: 'voice.ptt', params: { state: 'up' } });
 
-    await waitFor(() => expect(submitTask).toHaveBeenCalledWith({
-      text: '点这个按钮',
-      images: ['data:image/jpeg;base64,MARKED'],
-    }));
-    expect(annotatedFrameDataUrl).toHaveBeenCalledWith('device-1');
+    await waitFor(() => expect(useVoiceStore.getState().dictationText).toBe('点这个按钮'));
+    expect(useVoiceStore.getState().lastDictation).toBe('点这个按钮');
+    expect(submitTask).not.toHaveBeenCalled();
+    expect(annotatedFrameDataUrl).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
+    expect(useChatStore.getState().messages).toHaveLength(0);
     expect(useVoiceStore.getState().continuous).toBe(false);
     submitTask.mockRestore();
     send.mockRestore();
