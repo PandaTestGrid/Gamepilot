@@ -38,6 +38,11 @@ DIGITIZER_MAX = 65535
 
 # 单次 HID 调用的等待上限：交互路径要"快速失败"，不能把 RPC 挂到超时
 HID_CALL_TIMEOUT = 2.0
+# 虚拟键盘逐字符节奏与超时：长文本不能沿用触摸的 2 秒上限。
+HID_TEXT_BASE_TIMEOUT = 4.0
+HID_TEXT_CHAR_DELAY = 0.04
+HID_TEXT_INTER_DELAY = 0.02
+HID_TEXT_TIMEOUT_PER_CHAR = 0.15
 
 
 #: iOS 27 之前 `startmediastream` 会被设备拒绝（错误码 9021）。这条流同时是
@@ -246,22 +251,66 @@ class HidBridge:
         await self._indigo.send_button(usage_page, usage_code, HID_BUTTON_STATE_UP)
 
     def text(self, value: str) -> None:
-        self.run(self._atext(value), timeout=HID_CALL_TIMEOUT)
+        timeout = HID_TEXT_BASE_TIMEOUT + HID_TEXT_TIMEOUT_PER_CHAR * len(value)
+        self.run(self._atext(value), timeout=timeout)
 
     async def _atext(self, value: str) -> None:
-        from pymobiledevice3.remote.core_device.hid_service import ASCII_TO_HID
+        from pymobiledevice3.remote.core_device.hid_service import ASCII_TO_HID, KEY_LEFT_SHIFT
 
         if self._uhs is None:
             raise RuntimeError("iOS 文本输入不可用（HID 未连上）")
+        if not value:
+            return
+        # HID 键盘只有 US 布局的 ASCII 键位；中文、日文、emoji 等
+        # 走设备粘贴板 + Cmd+V，避免静默跳过字符却报告成功。
+        if any(char not in ASCII_TO_HID for char in value):
+            await self._apaste_text(value)
+            return
         if self._keyboard_id is None:
             self._keyboard_id = await self._uhs.create_keyboard_service()
-        usages: list[tuple[int, bool]] = []
-        for char in value:
-            mapped = ASCII_TO_HID.get(char)
-            if mapped is None:
-                continue
-            usage, shift = mapped
-            usages.append((usage, shift))
-            await self._uhs.send_keyboard(self._keyboard_id, usages=[u for u, _ in usages], modifier=shift)
-            usages.clear()
-            await asyncio_sleep(0.03)
+        try:
+            for char in value:
+                usage, shift = ASCII_TO_HID[char]
+                if shift:
+                    # iOS 会忽略与字符同帧到达的 Shift，先单独发一帧修饰键。
+                    await self._uhs.send_keyboard(self._keyboard_id, (KEY_LEFT_SHIFT,))
+                    await asyncio_sleep(HID_TEXT_CHAR_DELAY)
+                    await self._uhs.send_keyboard(self._keyboard_id, (KEY_LEFT_SHIFT, usage))
+                else:
+                    await self._uhs.send_keyboard(self._keyboard_id, (usage,))
+                await asyncio_sleep(HID_TEXT_CHAR_DELAY)
+                await self._uhs.send_keyboard(self._keyboard_id, ())
+                await asyncio_sleep(HID_TEXT_INTER_DELAY)
+        finally:
+            with contextlib_suppress():
+                await self._uhs.send_keyboard(self._keyboard_id, ())
+
+    async def _apaste_text(self, value: str) -> None:
+        """非 ASCII 文本：写入设备粘贴板，再用虚拟键盘发 Cmd+V。"""
+        from pymobiledevice3.remote.core_device.hid_service import KEY_LEFT_GUI, KEY_V
+        from pymobiledevice3.remote.core_device.pasteboard_service import PasteboardService
+
+        if self._uhs is None:
+            raise RuntimeError("iOS 文本输入不可用（HID 未连上）")
+        if self._session is None:
+            raise RuntimeError("iOS 文本输入不可用（隧道未就绪）")
+        rsd = self._session.rsd()
+        if rsd is None:
+            raise RuntimeError("iOS 文本输入不可用（隧道未就绪）")
+        if self._keyboard_id is None:
+            self._keyboard_id = await self._uhs.create_keyboard_service()
+        try:
+            async with PasteboardService(rsd) as pasteboard:
+                await pasteboard.set_text(value)
+        except Exception as exc:
+            raise RuntimeError(f"写入 iOS 粘贴板失败，无法输入非 ASCII 文本：{exc}") from exc
+        await asyncio_sleep(0.05)
+        try:
+            # 与 Shift 一样，先在单独一帧建立修饰键，再按 V。
+            await self._uhs.send_keyboard(self._keyboard_id, (KEY_LEFT_GUI,))
+            await asyncio_sleep(HID_TEXT_CHAR_DELAY)
+            await self._uhs.send_keyboard(self._keyboard_id, (KEY_LEFT_GUI, KEY_V))
+            await asyncio_sleep(HID_TEXT_CHAR_DELAY)
+        finally:
+            with contextlib_suppress():
+                await self._uhs.send_keyboard(self._keyboard_id, ())
