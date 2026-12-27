@@ -48,6 +48,9 @@ vi.mock('@/lib/ai/http-automation', () => ({
     pause = mocks.pause;
     resume = mocks.resume;
     close = mocks.close;
+    speechEnded = vi.fn();
+    speaking = vi.fn();
+    partial = vi.fn();
   },
   abortableDelay: mocks.delay,
 }));
@@ -62,7 +65,6 @@ vi.mock('@/lib/ai/live-task-runner', () => ({
   },
   taskCommand: (text: string) => ({ 停止: 'stop', 暂停: 'pause', 继续: 'resume', 进度: 'status' })[text.trim()] ?? null,
 }));
-vi.mock('@/lib/ai/http-fast-brain', () => ({ runHttpFastTurn: mocks.fast }));
 vi.mock('@/lib/ai/ai-chat-once', () => ({ chatOnce: mocks.chat }));
 vi.mock('@/lib/ai/egress-consent', () => ({ ensureEgressConsent: mocks.consent }));
 vi.mock('@/lib/rpc', () => ({
@@ -173,7 +175,7 @@ beforeEach(async () => {
   mocks.submit.mockResolvedValue();
   mocks.resume.mockResolvedValue();
   mocks.fast.mockResolvedValue({ kind: 'answer', text: '你好' });
-  mocks.chat.mockResolvedValue({ kind: 'done', content: '{"decision":"none","task_completed":false,"next_step":"","reason":""}' });
+  mocks.chat.mockResolvedValue({ kind: 'done', content: '{"task_completed":false,"should_continue":false,"next_action_plan":"等待确认"}' });
   mocks.stt.mockResolvedValue({ text: ' 打开设置 ' });
   mocks.record.mockImplementation((options: VoiceRecorderOptions) => {
     mocks.recorderOptions = options;
@@ -359,12 +361,13 @@ describe('HTTP automation writer, microphone and stopping safety', () => {
     await useHttpAutomationStore.getState().start(false);
     const input = { goal: '打开设置', frame: { dataUrl: 'FRAME', index: 1, ts: 1 }, timeline: [], signal: new AbortController().signal };
     const execute = vi.fn<(...args: string[]) => Promise<string>>().mockResolvedValue('ok');
+    mocks.chat.mockResolvedValueOnce({ kind: 'done', content: 'done "准备就绪"' });
     await deps().fast({ ...input, execute });
-    expect(mocks.fast).toHaveBeenCalledWith({ model: useAiModelsStore.getState().active(), goal: input.goal, frameDataUrl: 'FRAME', timeline: [], signal: input.signal, execute });
+    expect(mocks.chat.mock.calls[0]?.[0]).toMatchObject({ automationMode: 'fast', reasoningEffort: 'off', maxTokens: 768 });
     await deps().slow({ ...input, trigger: 'verify' });
-    const request = mocks.chat.mock.calls[0]![0] as { reasoningEffort: string; maxTokens: number; messages: unknown[]; tools?: unknown };
+    const request = mocks.chat.mock.calls[1]![0] as { reasoningEffort: string; maxTokens: number; messages: unknown[]; tools?: unknown };
     expect(request.reasoningEffort).toBe('low');
-    expect(request.maxTokens).toBe(1200);
+    expect(request.maxTokens).toBe(6144);
     expect(request).not.toHaveProperty('tools');
     expect(JSON.stringify(request.messages)).toContain('FRAME');
   });

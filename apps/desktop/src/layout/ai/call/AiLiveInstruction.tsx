@@ -19,7 +19,7 @@ export function AiLiveInstruction(): ReactNode {
   const toggleDryRun = useDryRunStore((state) => state.toggle);
 
   const submit = (mode: AgentTaskMode = 'queue'): void => {
-    if (!draft.trim()) return;
+    if (!draft.trim() || useLiveVideoStore.getState().phase === 'connecting') return;
     if (mode === 'queue') submitInstruction(draft);
     else submitInstruction(draft, true, mode);
     setDraft('');
@@ -47,7 +47,7 @@ export function AiLiveInstruction(): ReactNode {
         }}
         className="min-w-0 flex-1 resize-none bg-transparent text-body leading-6 text-fg outline-none placeholder:text-dim"
       />
-      <AiTaskSendControls inCall busy={Boolean(current || activity)} hasDraft={Boolean(draft.trim())}
+      <AiTaskSendControls inCall busy={Boolean(owner && (current || activity))} hasDraft={Boolean(draft.trim())}
         canSteer={Boolean(current?.steerable && !current.stopping)} taskId={current?.id} submit={submit} />
     </div>
   );

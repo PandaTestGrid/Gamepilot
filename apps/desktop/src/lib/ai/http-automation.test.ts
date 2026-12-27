@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { HttpAutomation, type HttpAutomationDependencies, type AutomationFrame } from './http-automation';
-import type { HttpFastResult } from './http-fast-brain';
+import type { FastOutcome } from './http-automation';
 
 const frame = (index = 1, ts = index): AutomationFrame => ({ index, ts, dataUrl: 'data:image/jpeg;base64,FRAME' });
 const verified = { decision: 'complete' as const, taskCompleted: true, nextStep: '', reason: '画面确认完成' };
@@ -16,7 +16,7 @@ function setup(overrides: Partial<HttpAutomationDependencies> = {}) {
   return { runtime: new HttpAutomation(deps), deps, report, cancelActions, capture, execute, slow, fast };
 }
 
-async function action(input: Parameters<HttpAutomationDependencies['fast']>[0]): Promise<HttpFastResult> {
+async function action(input: Parameters<HttpAutomationDependencies['fast']>[0]): Promise<FastOutcome> {
   return { kind: 'action', tool: 'tap_screen', content: await input.execute('tap_screen', '{"x":0.2,"y":0.3}') };
 }
 
@@ -25,7 +25,7 @@ describe('HTTP 单工快慢脑直接动作闭环', () => {
     const check = deferred<typeof verified>();
     const s = setup({ slow: (input) => input.trigger === 'verify' ? check.promise : Promise.resolve({ decision: 'none', taskCompleted: false, nextStep: '', reason: '' }) });
     const work = s.runtime.submit('打开设置');
-    await vi.waitFor(() => expect(s.report).toHaveBeenCalledWith({ phase: 'thinking', activity: '慢脑验收中' }));
+    await vi.waitFor(() => expect(s.report).toHaveBeenCalledWith({ phase: 'thinking', activity: '慢脑验收中', slow: 'thinking' }));
     expect(s.report.mock.calls.some(([value]) => value.assistant === '画面确认完成')).toBe(false);
     check.resolve(verified);
     await work;
@@ -48,7 +48,8 @@ describe('HTTP 单工快慢脑直接动作闭环', () => {
     s.fast.mockResolvedValue({ kind: 'answer', text: '你好' });
     await s.runtime.submit('你好');
     expect(s.execute).not.toHaveBeenCalled();
-    expect(s.report).toHaveBeenCalledWith({ phase: 'listening', activity: null, assistant: '你好' });
+    expect(s.slow).toHaveBeenCalledTimes(1);
+    expect(s.report).toHaveBeenCalledWith({ phase: 'listening', activity: null, assistant: '画面确认完成' });
     expect(s.cancelActions).toHaveBeenCalled();
   });
 
@@ -58,11 +59,12 @@ describe('HTTP 单工快慢脑直接动作闭环', () => {
     await s.runtime.submit('点设置');
     expect(s.capture).toHaveBeenCalledWith(expect.any(AbortSignal), frame(5, 20));
     const requests = s.capture.mock.calls as unknown as Array<[AbortSignal, AutomationFrame | undefined]>;
-    expect(requests.filter(([, after]) => after?.ts === 20).length).toBeGreaterThanOrEqual(2);
+    expect(requests.filter(([, after]) => after?.ts === 20)).toHaveLength(1);
+    expect(s.slow.mock.calls[0]?.[0].frame).toEqual(frame());
   });
 
   it('暂停会取消旧 fast，迟到动作没有执行权限', async () => {
-    const late = deferred<HttpFastResult>();
+    const late = deferred<FastOutcome>();
     let old!: Parameters<HttpAutomationDependencies['fast']>[0];
     const s = setup({ fast: (input) => { old = input; return late.promise; } });
     const work = s.runtime.submit('点设置');
@@ -79,7 +81,7 @@ describe('HTTP 单工快慢脑直接动作闭环', () => {
     const release = deferred<void>();
     const s = setup();
     s.cancelActions.mockResolvedValueOnce(undefined).mockReturnValueOnce(release.promise);
-    const old = deferred<HttpFastResult>();
+    const old = deferred<FastOutcome>();
     s.fast.mockReturnValueOnce(old.promise).mockResolvedValueOnce({ kind: 'answer', text: '新目标' });
     const first = s.runtime.submit('旧目标');
     await vi.waitFor(() => expect(s.fast).toHaveBeenCalledTimes(1));

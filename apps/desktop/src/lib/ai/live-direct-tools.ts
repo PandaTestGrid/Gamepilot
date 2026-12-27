@@ -27,6 +27,7 @@ export async function executeLiveDirectTool(input: {
   readonly permission: AgentToolPermission;
   readonly signal: AbortSignal;
   readonly tapGuard: LiveTapGuard;
+  readonly externalFeedback?: boolean;
   readonly held: LiveHeldKeys;
 }): Promise<{ content: string; feedback: string | null }> {
   if (!isLiveDirectTool(input.toolName)) throw new Error(`不支持的实时直控工具：${input.toolName}`);
@@ -78,12 +79,16 @@ export async function executeLiveDirectTool(input: {
     if (!heldOwner && toolNeedsInputLock(input.toolName)) {
       await inputLock.acquire(deviceId, input.toolName, false);
     }
-    const verify = tap ? await input.tapGuard.prepare(tap) : null;
+    const verify = tap && !input.externalFeedback ? await input.tapGuard.prepare(tap) : null;
     if (input.signal.aborted) throw new Error('实时操作已取消');
     if (useDeviceStore.getState().activeId !== deviceId) throw new Error('当前设备已切换，已停止本次操作');
     const outcome = await executeToolCall(call, input.permission, input.signal, {
       deviceInputOwner: heldOwner ?? inputLock.owner,
     });
+    if (input.externalFeedback && tap && (JSON.parse(input.argumentsJson) as { clicks?: number }).clicks === 2) {
+      if (input.signal.aborted || useDeviceStore.getState().activeId !== deviceId) throw new Error('双击已中断');
+      await executeToolCall(call, input.permission, input.signal, { deviceInputOwner: heldOwner ?? inputLock.owner });
+    }
     const observation = verify ? await verify(input.signal) : null;
     useAgentAuditStore.getState().record({
       tool: input.toolName,

@@ -57,21 +57,20 @@ describe('HTTP LLM 语音模型设置', () => {
     expect(useAiModelsStore.getState().models[0]?.apiKey).toBe('');
   });
 
-  it('快慢脑同时支持实时双工及 HTTP 单工，切协议保留开关状态', async () => {
+  it('协议选择不同执行器；后台 Agent 必须明确选择', async () => {
     const user = userEvent.setup();
     render(<VoiceSettings />);
-    const toggle = await screen.findByTestId('dual-brain-toggle');
-    expect(toggle).not.toBeChecked();
-    await user.click(toggle);
-    expect(useDualBrainStore.getState().enabled).toBe(true);
+    await user.click(screen.getByRole('button', { name: '双工 · 实时直控' }));
     expect(window.localStorage.getItem('gamepilot.dual-brain.v1')).toBe('1');
-
+    expect(screen.queryByTestId('live-video-agent')).toBeNull();
     await user.click(screen.getByTestId('voice-protocol-http'));
-    expect(screen.getByTestId('dual-brain-toggle')).toBeChecked();
-    expect(screen.getByText('HTTP 单工')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '单工 · 快执行与复核' })).toHaveAttribute('aria-pressed', 'true');
     await user.click(screen.getByTestId('voice-protocol-google'));
-    expect(screen.getByTestId('dual-brain-toggle')).toBeChecked();
-    expect(screen.getByText('实时双工')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '双工 · 实时直控' })).toHaveAttribute('aria-pressed', 'true');
+    await user.click(screen.getByRole('button', { name: '后台 Agent' }));
+    await user.click(screen.getByTestId('voice-protocol-http'));
+    expect(useDualBrainStore.getState().enabled).toBe(false);
+    expect(window.localStorage.getItem('gamepilot.dual-brain.v1')).toBe('0');
   });
 
   it('切回小钢炮恢复实时模型配置', async () => {

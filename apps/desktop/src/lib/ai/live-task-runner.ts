@@ -141,6 +141,7 @@ export class LiveTaskRunner {
   }
 
   async run(id: string, name: string, json: string, activity: string, afterToolReply?: Promise<boolean>): Promise<string> {
+    if (this.options.delegateTasks === false && name === 'task_control') throw new Error('直控会话不管理后台任务');
     if (name === 'task_control') return this.control(String(argsOf(json).op), afterToolReply);
     if (name === 'get_input_state') {
       return JSON.stringify({ status: 'ok', heldKeys: this.held.keys });
@@ -190,7 +191,7 @@ export class LiveTaskRunner {
     };
     const pending = executeLiveDirectTool({
       toolCallId: id, toolName: name, argumentsJson: json, signal: controller.signal,
-      permission: useChatStore.getState().permission, tapGuard: this.guard, held: this.held,
+      permission: useChatStore.getState().permission, tapGuard: this.guard, held: this.held, externalFeedback: this.options.delegateTasks === false,
     });
     work.done = pending.then(finish, finish);
     try {

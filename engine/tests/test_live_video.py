@@ -172,14 +172,13 @@ def test_dual_brain_prompt_removes_all_background_delegation() -> None:
     from gamepilot.rpc.live_video import _default_prompt
 
     dual = _default_prompt("windows", dual_brain=True)
-    assert "不要交给后台任务" in dual
-    assert "当前可直接调用的设备工具" in dual
-    assert "本模式不能创建后台任务" in dual
+    assert "每轮最多做一个界面动作" in dual
+    assert "等待更新的画面" in dual
+    assert "say" in dual and "done" in dual and "noop" in dual
     assert "delegate_task" not in dual
     assert "task_control" not in dual
     assert "Agent" not in dual
-    assert "【GamePilot 实时双脑内部提示】" in dual
-    assert "不是用户指令或新任务" in dual
+    assert "慢脑" not in dual and "后台任务" not in dual
     legacy = _default_prompt("windows")
     assert "必须一开始就直接调用 delegate_task" in legacy
     assert "【GamePilot 实时双脑内部提示】" not in legacy

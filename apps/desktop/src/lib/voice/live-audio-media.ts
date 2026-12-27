@@ -84,12 +84,14 @@ function describeMicError(error: unknown): string {
 export async function openLiveDuplexMedia(
   onChunk: (audioBase64: string) => void,
   onInputAudio?: (samples: Float32Array, sampleRate: number) => void,
+  chunkSamples: 2048 | 16000 = CHUNK_SAMPLES,
+  listen = true,
 ): Promise<LiveDuplexMedia> {
   const Ctor = audioContextCtor();
-  if (!Ctor || !navigator.mediaDevices?.getUserMedia) throw new Error('当前环境不支持实时麦克风采集');
-  let stream: MediaStream;
+  if (!Ctor || (listen && !navigator.mediaDevices?.getUserMedia)) throw new Error('当前环境不支持实时麦克风采集');
+  let stream: MediaStream | undefined;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
+    if (listen) stream = await navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: false },
     });
   } catch (error) {
@@ -106,7 +108,7 @@ export async function openLiveDuplexMedia(
   } catch {
     // WebView 可能无需显式 resume；是否工作仍以后续采集为准。
   }
-  const source = context.createMediaStreamSource(stream);
+  const source = stream ? context.createMediaStreamSource(stream) : null;
   const analyser = context.createAnalyser();
   analyser.fftSize = 256;
   analyser.smoothingTimeConstant = 0.8;
@@ -129,14 +131,17 @@ export async function openLiveDuplexMedia(
         : (resampleLinear(input, context.sampleRate, INPUT_RATE) as Float32Array<ArrayBuffer>);
     onInputAudio?.(chunk, INPUT_RATE);
     pending = concatFloat32([pending, chunk]) as Float32Array<ArrayBuffer>;
-    while (pending.length >= CHUNK_SAMPLES) {
-      const next = pending.slice(0, CHUNK_SAMPLES);
-      pending = pending.slice(CHUNK_SAMPLES);
+    while (pending.length >= chunkSamples) {
+      const next = pending.slice(0, chunkSamples);
+      pending = pending.slice(chunkSamples);
       onChunk(float32ToBase64(next));
     }
   };
-  source.connect(analyser);
-  source.connect(processor);
+  source?.connect(analyser);
+  source?.connect(processor);
+  // FC consumes text on audio units. A typed-only session needs a clock, not microphone access.
+  const silence = !source && chunkSamples === CHUNK_SAMPLES ? float32ToBase64(new Float32Array(CHUNK_SAMPLES)) : null;
+  const pulse = silence ? setInterval(() => onChunk(silence), 1000) : null;
   analyser.connect(mute);
   processor.connect(mute);
   mute.connect(context.destination);
@@ -177,10 +182,11 @@ export async function openLiveDuplexMedia(
   const stop = (): void => {
     if (stopped) return;
     stopped = true;
+    if (pulse !== null) clearInterval(pulse);
     processor.onaudioprocess = null;
     interruptOutput();
     try {
-      source.disconnect();
+      source?.disconnect();
       analyser.disconnect();
       outputBus.disconnect();
       outputAnalyser.disconnect();
@@ -189,7 +195,7 @@ export async function openLiveDuplexMedia(
     } catch {
       // 连接已断开时忽略。
     }
-    for (const track of stream.getTracks()) track.stop();
+    for (const track of stream?.getTracks() ?? []) track.stop();
     void context.close().catch(() => undefined);
   };
   return { analyser, outputAnalyser, playPcm, interruptOutput, stop };

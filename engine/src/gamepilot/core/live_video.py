@@ -26,7 +26,7 @@ from websockets.exceptions import InvalidStatus
 
 from .live_brain_notice import format_dual_brain_notice
 from .live_device_tools import LIVE_DEVICE_TOOLS
-from .live_instruction import format_live_instruction
+from .live_instruction import format_live_instruction, realtime_tools, realtime_turn_content, validate_turn_frame
 from .live_key_tools import HELD_KEY_TOOLS
 from .live_tap import TAP_FORMAT, TAP_TOOL, provider_tap_error, tap_arguments
 from .live_task_notice import format_task_notice
@@ -212,17 +212,11 @@ class LiveVideoConfig:
     dual_brain: bool = False
 
 
-_DUAL_BRAIN_HIDDEN_TOOLS = frozenset({"delegate_task", "task_control"})
-
-
 def _session_tools(config: LiveVideoConfig) -> list[dict[str, Any]]:
-    """Dual-brain fast brain acts directly; it cannot start or control background Agent tasks."""
+    """The direct bridge uses explicit turn markers instead of task delegation."""
     if not config.dual_brain:
         return _REALTIME_TOOLS
-    return [
-        tool for tool in _REALTIME_TOOLS
-        if tool.get("function", {}).get("name") not in _DUAL_BRAIN_HIDDEN_TOOLS
-    ]
+    return realtime_tools([*_DEVICE_TOOLS, *LIVE_DEVICE_TOOLS, *HELD_KEY_TOOLS])
 
 
 @dataclasses.dataclass(frozen=True)
@@ -413,6 +407,7 @@ class LiveVideoSession:
         self._pending_input_id: str | None = None
         self._queued_units: deque[_QueuedUnit] = deque()
         self._force_listen_pending = False
+        self._turn_frame: str | None = None
 
     def emit(self, payload: dict[str, Any]) -> None:
         outgoing = {"sessionId": self.id, **payload}
@@ -616,11 +611,13 @@ class LiveVideoSession:
         with self._unit_lock:
             force_listen = self._force_listen_pending
             self._force_listen_pending = False
+            frame = self._turn_frame or unit.frame_base64
+            self._turn_frame = None
         input_payload: dict[str, Any] = {
             "input_id": unit.input_id,
             "audio_base64": unit.audio_base64,
             "sample_rate": 16_000,
-            "video_frames": [unit.frame_base64],
+            "video_frames": [frame],
         }
         if force_listen:
             input_payload["force_listen"] = True
@@ -681,6 +678,23 @@ class LiveVideoSession:
             raise RuntimeError("实时音视频会话未就绪")
         asyncio.run_coroutine_threadsafe(self._send_task_notice(event_id, content), loop).result(timeout=5.0)
 
+    async def _send_turn(self, content: str, frame: str | None) -> None:
+        # FC v5 consumes text on the next ACK-gated unit. Preserve queued audio,
+        # but never pair the new text with frames captured before this turn.
+        with self._unit_lock:
+            self._turn_frame = frame
+            if frame:
+                self._queued_units = deque(dataclasses.replace(unit, frame_base64=frame) for unit in self._queued_units)
+            self._force_listen_pending = False
+        self._suppress_output.clear()
+        await self._send_task_notice(f"turn-{uuid.uuid4().hex}", content)
+
+    def send_turn(self, content: str, frame: str | None) -> None:
+        loop = self._loop
+        if self._closing or self._socket is None or loop is None or loop.is_closed():
+            raise RuntimeError("实时音视频会话未就绪")
+        asyncio.run_coroutine_threadsafe(self._send_turn(content, frame), loop).result(timeout=5.0)
+
     def send_audio_video(self, pcm: bytes, jpeg: bytes) -> None:
         if not pcm:
             raise ValueError("音视频双工每帧必须包含音频")
@@ -725,6 +739,7 @@ class LiveVideoSession:
             return
         with self._unit_lock:
             self._force_listen_pending = True
+            self._turn_frame = None
         self._suppress_output.set()
         logger.info("用户打断实时音视频输出，等待下一 unit 携带 force_listen")
         self.emit({"type": "interrupted"})
@@ -860,9 +875,20 @@ class LiveVideoHub:
         self._touch(session_id)
         return True
 
-    def send_instruction(self, session_id: str, text: str) -> None:
+    def send_instruction(self, session_id: str, text: str, frame_base64: str | None = None) -> None:
         session = self._get(session_id)
-        session.send_task_notice(f"user-{uuid.uuid4().hex}", format_live_instruction(text))
+        if session.config.dual_brain:
+            frame = validate_turn_frame(frame_base64) if frame_base64 else None
+            session.send_turn(realtime_turn_content(text, continuation=False), frame)
+        else:
+            session.send_task_notice(f"user-{uuid.uuid4().hex}", format_live_instruction(text))
+        self._touch(session_id)
+
+    def continue_turn(self, session_id: str, frame_base64: str, prompt: str) -> None:
+        session = self._get(session_id)
+        if not session.config.dual_brain:
+            raise ValueError("普通双工会话不支持画面续环")
+        session.send_turn(realtime_turn_content(prompt, continuation=True), validate_turn_frame(frame_base64))
         self._touch(session_id)
 
     def send_brain_notice(self, session_id: str, notice_id: str, content: str) -> None:

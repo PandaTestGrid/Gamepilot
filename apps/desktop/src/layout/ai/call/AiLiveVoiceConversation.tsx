@@ -20,12 +20,14 @@ export function AiLiveVoiceConversation({
   phase,
   analyser,
   hasTask = false,
+  textOnly = false,
   onInterrupt,
   onStop,
 }: {
   readonly phase: LiveVideoPhase;
   readonly analyser: AnalyserNode | null;
   readonly hasTask?: boolean;
+  readonly textOnly?: boolean;
   readonly onInterrupt: () => void;
   readonly onStop: () => void;
 }): ReactNode {
@@ -72,7 +74,7 @@ export function AiLiveVoiceConversation({
             aria-label="实时音频波形"
           />
         )}
-        <p className="text-body leading-4 text-fg" role="status">{LABELS[phase]}</p>
+        <p className="text-body leading-4 text-fg" role="status">{listening && textOnly ? '文字指令' : LABELS[phase]}</p>
       </div>
       <button
         type="button"

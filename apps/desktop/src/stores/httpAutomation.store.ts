@@ -1,9 +1,13 @@
 /** HTTP automation session binding: microphone, fresh device frames, safety and one device writer. */
 import { create } from 'zustand';
 import { HttpAutomation, abortableDelay, type AutomationFrame, type AutomationPhase, type AutomationUpdate } from '@/lib/ai/http-automation';
-import { runHttpFastTurn } from '@/lib/ai/http-fast-brain';
-import { chatOnce } from '@/lib/ai/ai-chat-once';
-import { buildSlowBrainMessages, parseSlowBrainResult } from '@/lib/ai/dual-brain-prompt';
+import { ActionDialogue } from '@/lib/ai/action-dialogue';
+import { ScreenWatch } from '@/lib/ai/screen-watch';
+import { SpeechDispatch } from '@/lib/ai/speech-dispatch';
+import { devicePlatform } from '@/lib/ai/live-device-tools';
+import { deviceCommand } from '@/lib/ai/device-command';
+import { useDryRunStore } from '@/stores/dryRun.store';
+import { speakReply, stopSpeaking } from '@/lib/voice/tts';
 import { LiveTaskRunner, taskCommand } from '@/lib/ai/live-task-runner';
 import { ensureAutomationConsent } from '@/lib/ai/automation-consent';
 import { redactSecrets } from '@/lib/ai/redact';
@@ -40,6 +44,9 @@ interface HttpAutomationState {
   readonly stop: () => Promise<void>;
 }
 let runtime: HttpAutomation | null = null;
+let speech: SpeechDispatch | null = null;
+let watch: ScreenWatch | null = null;
+let openingMic: Promise<void> | null = null;
 let runner: LiveTaskRunner | null = null;
 let mic: VoiceRecorder | null = null;
 let captions: LiveInputTranscript | null = null;
@@ -58,6 +65,7 @@ function report(update: AutomationUpdate): void {
   useHttpAutomationStore.setState((state) => ({ ...patch,
     ...(assistant ? { transcript: [...state.transcript, { role: 'assistant' as const, text: assistant }] } : {}),
   }));
+  if (assistant && useVoiceStore.getState().speakReplies) speakReply(assistant, useVoiceStore.getState().language);
   if (slow === 'thinking') useDualBrainStore.getState().setThinking();
   else if (slow) useDualBrainStore.getState().setResult(slow.decision, slow.nextStep || slow.reason);
 }
@@ -67,7 +75,11 @@ export const useHttpAutomationStore = create<HttpAutomationState>((set, get) => 
   liveText: '', listening: false, analyser: null, transcript: [],
   start: (listen = true) => {
     if (startPending) return startPending;
-    if (get().active) return listen && !get().listening && attachMicrophone ? attachMicrophone() : Promise.resolve();
+    if (get().active) {
+      if (!listen || get().listening || !attachMicrophone) return Promise.resolve();
+      openingMic ??= attachMicrophone().finally(() => { openingMic = null; });
+      return openingMic;
+    }
     const mine = ++generation;
     const controller = new AbortController();
     setup = controller;
@@ -113,24 +125,26 @@ export const useHttpAutomationStore = create<HttpAutomationState>((set, get) => 
         if (requestSignal.aborted) throw new DOMException('已取消', 'AbortError');
         return { dataUrl, index: frame.index, ts: frame.ts };
       };
+      const platform = devicePlatform(device.devices.find((item) => item.id === deviceId));
+      const dialogue = new ActionDialogue(model, platform);
+      const observer = new ScreenWatch({
+        capture,
+        mode: () => {
+          if (!current() || get().phase === 'paused' || get().phase === 'error') return 'paused';
+          if (speech?.speaking) return 'speaking';
+          if (runtime?.busy) return get().activity === '慢脑验收中' ? 'thinking' : 'active';
+          return get().listening ? 'idle' : 'paused';
+        },
+        onProbe: (frame, ratio) => current() && runtime ? runtime.observe(frame, ratio) : Promise.resolve(false),
+      });
+      watch = observer;
       const writer = new LiveTaskRunner((activity, feedback) => { if (current()) set({ activity, feedback }); }, undefined, { delegateTasks: false });
       runner = writer;
       runtime = new HttpAutomation({
         capture,
-        fast: (input) => {
-          guard();
-          return runHttpFastTurn({ model, goal: input.goal, frameDataUrl: input.frame.dataUrl,
-            timeline: input.timeline, signal: input.signal, execute: input.execute });
-        },
-        slow: async (input) => {
-          guard();
-          const result = await chatOnce({ baseUrl: model.baseUrl, apiKey: model.apiKey, model: model.model,
-            messages: buildSlowBrainMessages({ goal: input.goal, frameDataUrl: input.frame.dataUrl,
-              timeline: input.timeline, trigger: input.trigger }), reasoningEffort: 'low', maxTokens: 1200, temperature: 0.1,
-          }, { signal: input.signal });
-          guard();
-          return parseSlowBrainResult(result.content ?? '');
-        },
+        watch: observer,
+        fast: (input) => { guard(); return dialogue.fast(input); },
+        slow: async (input) => { guard(); return await dialogue.review(input); },
         execute: async (tool, json, requestSignal) => {
           guard();
           writer.acceptInstruction();
@@ -139,7 +153,10 @@ export const useHttpAutomationStore = create<HttpAutomationState>((set, get) => 
           try {
             if (requestSignal.aborted) throw new DOMException('已取消', 'AbortError');
             let content: string;
-            try { content = await writer.run(crypto.randomUUID(), tool, json, tool); }
+            try {
+              const mapped = deviceCommand(platform, tool, json);
+              content = await writer.run(crypto.randomUUID(), mapped.name, mapped.json, mapped.name);
+            }
             catch (error) { content = JSON.stringify({ status: 'error', message: failure(error) }); }
             guard();
             if (requestSignal.aborted) throw new DOMException('已取消', 'AbortError');
@@ -147,11 +164,13 @@ export const useHttpAutomationStore = create<HttpAutomationState>((set, get) => 
             return { content, after: { dataUrl: '', index: source?.index ?? -1, ts: Date.now() / 1000 } };
           } finally { requestSignal.removeEventListener('abort', abort); }
         },
-        cancelActions: () => writer.stopAndDrain(),
+        cancelActions: () => writer.stopAndDrain(''),
         report: (update) => { if (current()) report(update); },
       });
       set({ active: true, sessionId, phase: 'listening', feedback: null, activity: null, transcript: [] });
       useDualBrainStore.getState().beginSession(sessionId);
+      speech = new SpeechDispatch(runtime, (text) => { if (current()) get().submit(text); });
+      detach.push(useDryRunStore.subscribe((next, old) => { if (next.enabled !== old.enabled) get().pause(); }));
       detach.push(useDeviceStore.subscribe((next) => {
         if (next.activeId !== deviceId || next.devices.find((item) => item.id === deviceId)?.status !== 'connected') void get().stop();
       }));
@@ -166,40 +185,37 @@ export const useHttpAutomationStore = create<HttpAutomationState>((set, get) => 
       });
       if (!current()) { offEngine(); return; }
       detach.push(offEngine);
+      observer.start();
       attachMicrophone = async () => {
         if (get().listening) return;
         guard();
-      const recognition = resolveVoiceConfig(useVoiceStore.getState(), model);
-      if (!recognition.ok) throw new Error(recognition.error);
-      const config = recognition.config;
-      if (config.protocol !== 'local' && !await ensureAutomationConsent(config.baseUrl, 'audio', permission, signal)) {
-        throw new Error('未允许向识别服务发送语音');
-      }
-      if (!current()) return;
-      guard();
-      captions = new LiveInputTranscript({
-        activity: { thresholdDbfs: -45, silenceEndMs: 650 }, partialIntervalFrames: config.protocol === 'local' ? 16 : 32,
-        recognize: async (samples, rate) => {
-          guard();
-          const result = await aiStt({ ...config, audioBase64: bytesToBase64(encodeWavPcm16(samples, rate)) });
-          guard();
-          return cleanTranscript(result.text);
-        },
-        onUpdate: (caption) => {
-          if (!current()) return;
-          set({ liveText: caption.text });
-          if (!caption.final) {
-            if (get().phase === 'thinking' || get().phase === 'acting') get().pause();
-          } else if (caption.text.trim()) {
-            get().submit(caption.text);
-            set({ liveText: '' });
-          }
-        },
-      });
-      const opened = await startVoiceRecording({ onAudio: (samples, rate) => { if (current()) captions?.observe(samples, rate); } });
-      if (!current()) { opened.cancel(); return; }
-      mic = opened;
-      set({ listening: true, analyser: opened.analyser });
+        const recognition = resolveVoiceConfig(useVoiceStore.getState(), model);
+        if (!recognition.ok) throw new Error(recognition.error);
+        const config = recognition.config;
+        if (config.protocol !== 'local' && !await ensureAutomationConsent(config.baseUrl, 'audio', permission, signal)) {
+          throw new Error('未允许向识别服务发送语音');
+        }
+        if (!current()) return;
+        guard();
+        captions = new LiveInputTranscript({
+          activity: { thresholdDbfs: -45, silenceEndMs: 650 }, partialIntervalFrames: 13, requireFinalRecognition: true,
+          onIssue: (issue) => { if (current() && issue) set({ feedback: issue }); },
+          recognize: async (samples, rate) => {
+            guard();
+            const result = await aiStt({ ...config, audioBase64: bytesToBase64(encodeWavPcm16(samples, rate)) });
+            guard();
+            return cleanTranscript(result.text);
+          },
+          onUpdate: (caption) => {
+            if (!current()) return;
+            set({ liveText: caption.final ? '' : caption.text });
+            speech?.update(caption, useVoiceStore.getState().early !== 'off');
+          },
+        });
+        const opened = await startVoiceRecording({ streamOnly: true, onAudio: (samples, rate) => { if (current()) captions?.observe(samples, rate); } });
+        if (!current()) { opened.cancel(); return; }
+        mic = opened;
+        set({ listening: true, analyser: opened.analyser });
       };
       if (listen) await attachMicrophone();
     })().catch(async (error: unknown) => {
@@ -214,19 +230,26 @@ export const useHttpAutomationStore = create<HttpAutomationState>((set, get) => 
   },
   submit: (text) => {
     if (!get().active || !runtime || !text.trim()) return;
+    speech?.interrupt();
+    stopSpeaking();
     const op = taskCommand(text);
     if (op === 'stop' || op === 'pause') { get().pause(); return; }
     if (op === 'resume') { get().resume(); return; }
     if (op === 'status') { set({ feedback: get().activity ?? '等待指令' }); return; }
     set((state) => ({ transcript: [...state.transcript, { role: 'user', text: text.trim() }] }));
+    useDualBrainStore.getState().setResult('none', '');
     void runtime.submit(text).catch((error: unknown) => set({ feedback: failure(error), phase: 'error' }));
   },
-  pause: () => runtime?.pause(),
+  pause: () => { speech?.interrupt(); stopSpeaking(); runtime?.pause(); },
   resume: () => { void runtime?.resume().catch((error: unknown) => set({ feedback: failure(error) })); },
   stop: async () => {
     generation++;
     setup?.abort(); setup = null;
     attachMicrophone = null;
+    openingMic = null;
+    speech = null;
+    watch?.stop(); watch = null;
+    stopSpeaking();
     captions?.stop(); captions = null;
     mic?.cancel(); mic = null;
     for (const dispose of detach) dispose();

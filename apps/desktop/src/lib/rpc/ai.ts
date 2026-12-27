@@ -33,6 +33,8 @@ export interface AiChatStartParams {
   readonly toolChoice?: string;
   /** 推理等级；不传 = 跟随服务端，`off` = 关闭思考 */
   readonly reasoningEffort?: string;
+  /** 设备直控：流式动作、非流式 JSON 验收或无思考补答。省略时保留原会话协议。 */
+  readonly automationMode?: 'fast' | 'reflect' | 'rescue';
 }
 
 export function aiChat(params: AiChatStartParams): Promise<{ requestId: string }> {

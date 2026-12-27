@@ -88,12 +88,16 @@ export function liveVideoBrainNotice(
 
 /** Image and source sequence/timestamp are encoded from the same immutable engine frame. */
 export function liveVideoFrame(deviceId: string, afterIndex?: number, afterTs?: number): Promise<{ image: string; index: number; ts: number }> {
-  return rpc('live.video.frame', { deviceId, afterIndex, afterTs });
+  return rpc('live.video.frame', { deviceId, afterIndex, afterTs, timeoutMs: 400 });
 }
 
 /** Send a typed goal to the same realtime fast brain as microphone input. */
-export function liveVideoInstruction(sessionId: string, text: string): Promise<unknown> {
-  return rpc('live.video.instruction', { sessionId, text });
+export function liveVideoInstruction(sessionId: string, text: string, frameBase64?: string): Promise<unknown> {
+  return rpc('live.video.instruction', { sessionId, text, ...(frameBase64 ? { frameBase64 } : {}) });
+}
+
+export function liveVideoContinue(sessionId: string, frameBase64: string, prompt: string): Promise<unknown> {
+  return rpc('live.video.continue', { sessionId, frameBase64, prompt });
 }
 
 export function liveVideoStop(sessionId: string): Promise<unknown> {

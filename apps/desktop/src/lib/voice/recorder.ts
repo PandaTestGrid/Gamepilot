@@ -40,6 +40,8 @@ export interface VoiceRecorderOptions {
   readonly silenceEndMs?: number;
   /** 实时字幕：送入已重采样到 16 kHz 的音频块，不额外占用第二路麦克风 */
   readonly onAudio?: (samples: Float32Array, sampleRate: number) => void;
+  /** Continuous recognition consumes samples directly; do not retain a full call as a WAV. */
+  readonly streamOnly?: boolean;
 }
 
 type AudioContextCtor = typeof AudioContext;
@@ -117,7 +119,7 @@ export async function startVoiceRecording(options: VoiceRecorderOptions = {}): P
   mute.gain.value = 0;
   processor.onaudioprocess = (event) => {
     const data = new Float32Array(event.inputBuffer.getChannelData(0));
-    chunks.push(data);
+    if (!options.streamOnly) chunks.push(data);
     if (options.onAudio) {
       queueMicrotask(() => {
         options.onAudio?.(resampleLinear(data, sourceRate, VOICE_SAMPLE_RATE), VOICE_SAMPLE_RATE);

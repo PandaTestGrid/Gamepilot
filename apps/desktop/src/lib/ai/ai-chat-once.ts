@@ -53,7 +53,7 @@ function ensureListener(): Promise<void> {
     if (payload.kind === 'error') {
       clearTimeout(entry.timer);
       pending.delete(payload.requestId);
-      entry.reject(new Error(payload.error || '慢脑模型请求失败'));
+      entry.reject(new Error(payload.error || '模型请求失败'));
     }
   })
     .then(() => undefined)
@@ -67,9 +67,9 @@ function ensureListener(): Promise<void> {
 function newRequestId(): string {
   const cryptoObj = globalThis.crypto;
   if (cryptoObj && typeof cryptoObj.randomUUID === 'function') {
-    return `slow-${cryptoObj.randomUUID()}`;
+    return `automation-${cryptoObj.randomUUID()}`;
   }
-  return `slow-${Date.now()}_${Math.random().toString(16).slice(2)}`;
+  return `automation-${Date.now()}_${Math.random().toString(16).slice(2)}`;
 }
 
 export interface ChatOnceOptions {
@@ -103,7 +103,7 @@ export async function chatOnce(
         reject(error);
       },
       timer: setTimeout(() => {
-        entry.reject(new Error('慢脑模型响应超时'));
+        entry.reject(new Error('模型响应超时'));
         void aiChatCancel(requestId).catch(() => undefined);
       }, timeoutMs),
       onDelta: options.onDelta,

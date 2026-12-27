@@ -6,6 +6,14 @@ import { useVoiceModelStore } from '@/stores/voiceModel.store';
 import { useToastStore } from '@/stores/toast.store';
 
 let inputRevision = 0;
+let realtimeOpening: Promise<void> | null = null;
+
+function startTextSession(): Promise<void> {
+  if (!realtimeOpening) {
+    realtimeOpening = useLiveVideoStore.getState().start(false).finally(() => { realtimeOpening = null; });
+  }
+  return realtimeOpening;
+}
 
 export function startAutomationConversation(): Promise<void> {
   return useVoiceModelStore.getState().protocol === 'http'
@@ -21,7 +29,7 @@ export function dispatchAutomationInput(text: string): boolean {
   const protocol = useVoiceModelStore.getState().protocol;
   const start = protocol === 'http'
     ? useHttpAutomationStore.getState().start(false)
-    : useLiveVideoStore.getState().start();
+    : startTextSession();
   void start.then(() => {
     if (revision !== inputRevision || !useDualBrainStore.getState().enabled || useVoiceModelStore.getState().protocol !== protocol) return;
     if (protocol === 'http') useHttpAutomationStore.getState().submit(text);

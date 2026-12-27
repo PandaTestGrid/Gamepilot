@@ -390,7 +390,8 @@ class GoogleLiveSession:
                                         {"status": "error", "sent": False, "message": message}, ensure_ascii=False
                                     )
                                     await socket.send(json.dumps(
-                                        google_tool_response(call_id, name, error), ensure_ascii=False
+                                        google_tool_response(call_id, name, error, scheduling=self._tool_scheduling),
+                                        ensure_ascii=False,
                                     ))
                         continue
                     payloads = normalize_google_event(event)
@@ -420,18 +421,15 @@ class GoogleLiveSession:
             raise RuntimeError("Google Live 会话未就绪")
         self._suppress_output.clear()
         audio = base64.b64encode(pcm16).decode("ascii")
-        video = base64.b64encode(jpeg).decode("ascii")
         await socket.send(json.dumps(
             {"realtimeInput": {"audio": {"data": audio, "mimeType": "audio/pcm;rate=16000"}}},
             separators=(",", ":"),
         ))
-        await socket.send(json.dumps(
-            {"realtimeInput": {"video": {"data": video, "mimeType": "image/jpeg"}}},
-            separators=(",", ":"),
-        ))
+        if jpeg:
+            await self._send_frame(jpeg)
 
     def send_audio_video(self, pcm: bytes, jpeg: bytes) -> None:
-        if not jpeg:
+        if not jpeg and not self.config.dual_brain:
             raise ValueError("Google Live 需要 JPEG 画面")
         if len(jpeg) > 8 * 1_048_576:
             raise ValueError("实时音视频块过大")
@@ -462,11 +460,34 @@ class GoogleLiveSession:
             raise RuntimeError("Google Live 会话未就绪")
         asyncio.run_coroutine_threadsafe(self._send_frame(jpeg), loop).result(timeout=5.0)
 
+    @property
+    def _tool_scheduling(self) -> str:
+        # Direct mode sends its own next-turn request with the post-action frame.
+        return "SILENT" if self.config.dual_brain else "INTERRUPT"
+
+    async def _send_turn(self, content: str, frame: str | None) -> None:
+        socket = self._socket
+        if socket is None or self._closing:
+            raise RuntimeError("Google Live 会话未就绪")
+        parts: list[dict[str, Any]] = []
+        if frame:
+            parts.append({"inlineData": {"data": frame, "mimeType": "image/jpeg"}})
+        parts.append({"text": content})
+        turn = {"role": "user", "parts": parts}
+        self._suppress_output.clear()
+        await socket.send(json.dumps({"clientContent": {"turns": [turn], "turnComplete": True}}, ensure_ascii=False))
+
+    def send_turn(self, content: str, frame: str | None) -> None:
+        loop = self._loop
+        if self._closing or self._socket is None or loop is None or loop.is_closed():
+            raise RuntimeError("Google Live 会话未就绪")
+        asyncio.run_coroutine_threadsafe(self._send_turn(content, frame), loop).result(timeout=5.0)
+
     async def _send_tool_result(self, tool_call_id: str, name: str, content: str) -> None:
         socket = self._socket
         if socket is None:
             raise RuntimeError("Google Live 会话未就绪")
-        message = google_tool_response(tool_call_id, name, content)
+        message = google_tool_response(tool_call_id, name, content, scheduling=self._tool_scheduling)
         await socket.send(json.dumps(message, ensure_ascii=False, separators=(",", ":")))
 
     def send_tool_result(self, tool_call_id: str, content: str) -> None:

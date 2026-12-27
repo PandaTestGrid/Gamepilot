@@ -24,6 +24,7 @@ interface Options {
   readonly recognize?: (samples: Float32Array, sampleRate: number) => Promise<string>;
   readonly activity?: Partial<ActivityOptions>;
   readonly partialIntervalFrames?: number;
+  readonly requireFinalRecognition?: boolean;
 }
 
 interface VoiceTurn {
@@ -173,15 +174,15 @@ export class LiveInputTranscript {
           turn.text = text;
           if (!final) this.options.onUpdate({ id: turn.id, text, final: false });
         }
-        if (final) this.finish(turn);
+        if (final) this.finish(turn, this.options.requireFinalRecognition ? text : turn.text);
       } catch (error) {
         if (this.stopped || turn.finished) return;
         const reason = unavailableCaptionReason(error);
         if (reason) {
-          this.finish(turn);
+          this.finish(turn, this.options.requireFinalRecognition ? '' : turn.text);
           this.disableLocal(reason);
         } else if (final) {
-          this.finish(turn);
+          this.finish(turn, this.options.requireFinalRecognition ? '' : turn.text);
           this.options.onIssue?.('你的字幕识别失败，请重试');
         }
       }

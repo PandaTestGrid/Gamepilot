@@ -1,0 +1,288 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AiChatEventPayload, AiChatMessageParam } from '@/lib/rpc';
+import type { chatOnce } from './ai-chat-once';
+import { ActionDialogue } from './action-dialogue';
+import { HttpAutomation, type AutomationFrame, type HttpAutomationDependencies, type ReviewInput } from './http-automation';
+
+const mocks = vi.hoisted(() => ({ chat: vi.fn<typeof chatOnce>() }));
+vi.mock('./ai-chat-once', () => ({ chatOnce: mocks.chat }));
+
+type Request = Parameters<typeof chatOnce>[0] & { readonly automationMode?: string };
+type Mode = 'fast' | 'reflect' | 'rescue';
+interface Script { readonly mode: Mode; readonly content: string; readonly chunks?: readonly string[]; readonly pending?: Promise<AiChatEventPayload> }
+const model = { baseUrl: 'https://vision.example/v1', apiKey: 'fixture-key', model: 'fixture-vision' };
+const complete = JSON.stringify({ task_completed: true, should_continue: false, next_action_plan: '' });
+const continueWith = (plan: string) => JSON.stringify({ task_completed: false, should_continue: true, next_action_plan: plan });
+const frame = (index: number): AutomationFrame => ({ dataUrl: `data:image/jpeg;base64,FRAME-${index}`, index, ts: index });
+const payload = (content: string): AiChatEventPayload => ({ requestId: 'fixture', kind: 'done', content });
+function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>((yes) => { resolve = yes; }); return { resolve, promise }; }
+function serialized(messages: readonly AiChatMessageParam[]): string { return JSON.stringify(messages); }
+function requests(): Request[] { return mocks.chat.mock.calls.map(([request]) => request as Request); }
+
+function scripted(scripts: readonly Script[], events: string[] = []) {
+  const queue = [...scripts];
+  mocks.chat.mockImplementation((request, options) => {
+    const step = queue.shift();
+    if (!step) return Promise.reject(new Error('Fixture request budget exhausted'));
+    const mode = (request as Request).automationMode;
+    expect(mode).toBe(step.mode);
+    events.push(`model:${mode}`);
+    for (const content of step.chunks ?? []) options?.onDelta?.({ requestId: 'fixture', kind: 'delta', content });
+    return step.pending ?? Promise.resolve(payload(step.content));
+  });
+  return queue;
+}
+
+function integration(overrides: Partial<HttpAutomationDependencies> = {}) {
+  const dialogue = new ActionDialogue(model, 'android');
+  const events: string[] = [];
+  let index = 0;
+  const capture = vi.fn<HttpAutomationDependencies['capture']>((signal, after) => {
+    if (signal.aborted) return Promise.reject(new DOMException('cancelled', 'AbortError'));
+    index = Math.max(index + 1, Math.ceil((after?.index ?? 0) + 1), Math.ceil((after?.ts ?? 0) + 1));
+    events.push(`frame:${index}`);
+    return Promise.resolve(frame(index));
+  });
+  const execute = vi.fn<HttpAutomationDependencies['execute']>((tool, json, signal) => {
+    if (signal.aborted) return Promise.reject(new DOMException('cancelled', 'AbortError'));
+    events.push(`device:${tool}`);
+    return Promise.resolve({ content: `{"status":"ok","result":${JSON.stringify(json)}}`, after: frame(index) });
+  });
+  const cancelActions = vi.fn<HttpAutomationDependencies['cancelActions']>(() => { events.push('release'); return Promise.resolve(); });
+  const report = vi.fn<HttpAutomationDependencies['report']>();
+  const fast = vi.fn<HttpAutomationDependencies['fast']>((input) => dialogue.fast(input));
+  const slow = vi.fn<HttpAutomationDependencies['slow']>((input) => dialogue.review(input));
+  const deps = { capture, execute, cancelActions, report, fast, slow, ...overrides };
+  return { runtime: new HttpAutomation(deps), dialogue, events, capture, execute, cancelActions, report, fast, slow };
+}
+
+beforeEach(() => { vi.clearAllMocks(); });
+
+describe('HTTP real scheduler + plain-line dialogue + shared memory', () => {
+  it('runs fast actions with post-action frames, reflects only when the burst ends, brings plans back to fast and finally completes', async () => {
+    const s = integration();
+    const plan = '点击确认按钮，再核对蓝牙已关闭';
+    const remaining = scripted([
+      { mode: 'fast', content: 'click 100 200\n' },
+      { mode: 'fast', content: 'type "蓝牙"\n' },
+      { mode: 'fast', content: 'done "设置已找到"\n' },
+      { mode: 'reflect', content: continueWith(plan) },
+      { mode: 'fast', content: 'press enter\n' },
+      { mode: 'fast', content: 'done "请复核"\n' },
+      { mode: 'reflect', content: complete },
+    ], s.events);
+    await s.runtime.submit('打开设置关闭蓝牙');
+    expect(remaining).toHaveLength(0);
+    expect(requests().map((request) => request.automationMode)).toEqual(['fast', 'fast', 'fast', 'reflect', 'fast', 'fast', 'reflect']);
+    expect(s.execute.mock.calls.map(([tool]) => tool)).toEqual(['tap_screen', 'type_text', 'press_key']);
+    const firstReview = s.events.indexOf('model:reflect');
+    expect(s.events.slice(0, firstReview).filter((event) => event.startsWith('device:'))).toHaveLength(2);
+    expect(s.capture.mock.calls.filter(([, after]) => after !== undefined)).toHaveLength(3);
+    expect(serialized(requests()[4]!.messages)).toContain(`后续计划：${plan}`);
+    expect(s.slow).toHaveBeenCalledTimes(2);
+    expect(s.report).toHaveBeenCalledWith({ phase: 'listening', activity: null, feedback: '已完成' });
+    for (const request of requests()) {
+      expect(request.tools).toBeUndefined();
+      expect(request.baseUrl).toBe(model.baseUrl);
+      expect(request.model).toBe(model.model);
+      expect(request.maxTokens).toBe(request.automationMode === 'fast' ? 768 : 6144);
+      expect(request.reasoningEffort).toBe(request.automationMode === 'fast' ? 'off' : 'low');
+    }
+    // Both decoding policies retain the same committed prefix, not independently constructed prompts.
+    const initial = requests()[0]!.messages;
+    for (const request of requests().slice(1)) expect(request.messages.slice(0, initial.length)).toEqual(initial);
+    expect(requests()[3]!.messages[0]).toEqual(requests()[0]!.messages[0]);
+  });
+
+  it('does not start a parallel slow brain at goal launch, and executes a streamed action before model EOS', async () => {
+    const eos = deferred<AiChatEventPayload>();
+    const s = integration();
+    scripted([
+      { mode: 'fast', content: '', chunks: ['click 100 200\n'], pending: eos.promise },
+      { mode: 'fast', content: 'done "ready"\n' },
+      { mode: 'reflect', content: complete },
+    ], s.events);
+    const work = s.runtime.submit('打开设置');
+    await vi.waitFor(() => expect(s.execute).toHaveBeenCalledTimes(1));
+    expect(requests().map((request) => request.automationMode)).toEqual(['fast']);
+    expect(s.slow).not.toHaveBeenCalled();
+    expect(s.capture).toHaveBeenCalledTimes(1);
+    eos.resolve(payload('click 100 200\n'));
+    await work;
+    expect(requests().map((request) => request.automationMode)).toEqual(['fast', 'fast', 'reflect']);
+  });
+
+  it('streaming say is nonterminal, allowing the same generation to finish with done and invoke verification', async () => {
+    const s = integration();
+    scripted([
+      { mode: 'fast', content: 'say "已找到设置"\ndone "ready"\n', chunks: ['say "已找', '到设置"\n', 'done "ready"\n'] },
+      { mode: 'reflect', content: complete },
+    ]);
+    await s.runtime.submit('请找到设置');
+    expect(s.execute).not.toHaveBeenCalled();
+    expect(s.slow).toHaveBeenCalledTimes(1);
+    expect(s.report.mock.calls.filter(([update]) => update.assistant === '已找到设置')).toHaveLength(1);
+    expect(serialized(requests()[1]!.messages)).toContain('say \\"已找到设置\\"');
+    expect(serialized(requests()[1]!.messages)).toContain('done \\"ready\\"');
+  });
+
+  it.each(['type "秘密消息"', 'press enter', 'hotkey ctrl+s', 'click 500 500', 'done "completed"'])('partial speech rejects irreversible or unconfirmed output without reflection: %s', async (line) => {
+    const s = integration();
+    scripted([{ mode: 'fast', content: `${line}\n` }]);
+    expect(await s.runtime.partial('帮我打开微信')).toBe(false);
+    expect(s.execute).not.toHaveBeenCalled();
+    expect(s.slow).not.toHaveBeenCalled();
+    expect(requests()).toHaveLength(1);
+    expect(requests()[0]?.automationMode).toBe('fast');
+  });
+
+  it('partial reversible app preparation runs once, captures a newer frame, and does not enter reflection', async () => {
+    const s = integration();
+    scripted([{ mode: 'fast', content: 'open_app "WeChat"\n' }]);
+    expect(await s.runtime.partial('帮我打开微信，然后')).toBe(true);
+    expect(s.execute).toHaveBeenCalledWith('open_app', '{"app":"WeChat"}', expect.any(AbortSignal));
+    expect(s.capture).toHaveBeenCalledTimes(2);
+    expect(s.capture.mock.calls[1]?.[1]).toBeDefined();
+    expect(s.slow).not.toHaveBeenCalled();
+  });
+
+  it('watch noop and ignored partial probes do not pollute the committed memory prefix', async () => {
+    const s = integration();
+    scripted([
+      { mode: 'fast', content: 'say "开始关注下载进度"\ndone "watching"\n' },
+      { mode: 'reflect', content: complete },
+      { mode: 'fast', content: 'noop\n' },
+      { mode: 'fast', content: 'noop\n' },
+      { mode: 'fast', content: 'type "禁止"\n' },
+      { mode: 'fast', content: 'done "ready"\n' },
+      { mode: 'reflect', content: complete },
+    ]);
+    await s.runtime.submit('监控下载完成后提醒我');
+    expect(await s.runtime.observe(frame(50), 0.2)).toBe(false);
+    expect(await s.runtime.observe(frame(51), 0.3)).toBe(false);
+    expect(await s.runtime.partial('帮我打开微信')).toBe(false);
+    const firstWatch = requests()[2]!.messages;
+    const secondWatch = requests()[3]!.messages;
+    const ignoredPartial = requests()[4]!.messages;
+    expect(secondWatch.slice(0, -1)).toEqual(firstWatch.slice(0, -1));
+    expect(ignoredPartial.slice(0, -1)).toEqual(firstWatch.slice(0, -1));
+    await s.runtime.submit('新的完整目标');
+    expect(requests()[5]!.messages.slice(0, firstWatch.length - 1)).toEqual(firstWatch.slice(0, -1));
+    expect(s.slow).toHaveBeenCalledTimes(2);
+  });
+
+  it('pausing a pending fast request prevents late model output from causing device input or reflection', async () => {
+    const response = deferred<AiChatEventPayload>();
+    const s = integration();
+    scripted([{ mode: 'fast', content: '', pending: response.promise }]);
+    const work = s.runtime.submit('打开设置');
+    await vi.waitFor(() => expect(mocks.chat).toHaveBeenCalledTimes(1));
+    s.runtime.pause();
+    response.resolve(payload('click 100 200\n'));
+    await work;
+    expect(s.execute).not.toHaveBeenCalled();
+    expect(s.slow).not.toHaveBeenCalled();
+    expect(s.report).toHaveBeenCalledWith({ phase: 'paused', activity: null, feedback: '已暂停' });
+  });
+
+  it('replacing a goal drains the previous gesture and does not append a late old result after the new user goal', async () => {
+    const gesture = deferred<{ content: string; after: AutomationFrame }>();
+    const oldExecute = vi.fn<HttpAutomationDependencies['execute']>(() => gesture.promise);
+    const s = integration({ execute: oldExecute });
+    scripted([
+      { mode: 'fast', content: 'click 100 200\n', chunks: ['click 100 200\n'] },
+      { mode: 'fast', content: 'done "new"\n' },
+      { mode: 'reflect', content: complete },
+    ]);
+    const old = s.runtime.submit('旧目标');
+    await vi.waitFor(() => expect(oldExecute).toHaveBeenCalledTimes(1));
+    const next = s.runtime.submit('新目标');
+    expect(requests()).toHaveLength(1);
+    gesture.resolve({ content: '{"status":"ok","result":"OLD_GESTURE_RESULT"}', after: frame(1) });
+    await Promise.all([old, next]);
+    const review = s.slow.mock.calls[0]?.[0] as ReviewInput;
+    const lastUser = review.timeline.findLastIndex((entry) => entry.kind === 'user');
+    expect(review.timeline[lastUser]?.text).toBe('新目标');
+    expect(review.timeline.slice(lastUser + 1).some((entry) => entry.text.includes('OLD_GESTURE_RESULT'))).toBe(false);
+    expect(s.report.mock.calls.some(([update]) => update.assistant === '旧目标')).toBe(false);
+  });
+
+  it('repeated action signatures trigger reflection before the twelve-step burst limit', async () => {
+    const s = integration();
+    scripted([
+      { mode: 'fast', content: 'click 100 200\n' },
+      { mode: 'fast', content: 'click 100 200\n' },
+      { mode: 'reflect', content: complete },
+    ]);
+    await s.runtime.submit('打开设置');
+    expect(s.execute).toHaveBeenCalledTimes(2);
+    expect(requests().map((request) => request.automationMode)).toEqual(['fast', 'fast', 'reflect']);
+    expect(s.slow.mock.calls[0]?.[0].note).toContain('1 步循环');
+  });
+
+  it('twelve distinct GUI steps hit the fast burst boundary before reflection', async () => {
+    const s = integration();
+    scripted([
+      ...Array.from({ length: 12 }, (_, index): Script => ({ mode: 'fast', content: `click ${100 + index * 20} 200\n` })),
+      { mode: 'reflect', content: continueWith('核对最后一步，然后结束') },
+      { mode: 'fast', content: 'done "ready"\n' },
+      { mode: 'reflect', content: complete },
+    ]);
+    await s.runtime.submit('完成十二个不同界面步骤');
+    expect(requests().slice(0, 12).every((request) => request.automationMode === 'fast')).toBe(true);
+    expect(requests()[12]?.automationMode).toBe('reflect');
+    expect(s.slow.mock.calls[0]?.[0].step).toBe(12);
+    expect(s.execute).toHaveBeenCalledTimes(12);
+    expect(s.capture.mock.calls.filter(([, after]) => after !== undefined)).toHaveLength(12);
+  });
+
+  it('empty reflection uses a bounded no-thinking rescue with the identical memory prefix', async () => {
+    const s = integration();
+    scripted([
+      { mode: 'fast', content: 'done "review"\n' },
+      { mode: 'reflect', content: '' },
+      { mode: 'rescue', content: complete },
+    ]);
+    await s.runtime.submit('确认当前状态');
+    expect(requests().map((request) => request.automationMode)).toEqual(['fast', 'reflect', 'rescue']);
+    expect(requests()[1]?.maxTokens).toBe(6144);
+    expect(requests()[2]).toMatchObject({ maxTokens: 512, reasoningEffort: 'off' });
+    expect(requests()[2]?.messages).toEqual(requests()[1]?.messages);
+    expect(s.report).toHaveBeenCalledWith({ phase: 'listening', activity: null, feedback: '已完成' });
+  });
+
+  it('an empty rescue also fails visibly rather than inventing completion', async () => {
+    const s = integration();
+    scripted([
+      { mode: 'fast', content: 'done "review"\n' },
+      { mode: 'reflect', content: '' },
+      { mode: 'rescue', content: '' },
+    ]);
+    await s.runtime.submit('核对设置');
+    expect(requests().map((request) => request.automationMode)).toEqual(['fast', 'reflect', 'rescue']);
+    expect(s.report.mock.calls.some(([update]) => update.phase === 'error')).toBe(true);
+    expect(s.report.mock.calls.some(([update]) => update.feedback === '已完成')).toBe(false);
+  });
+
+  it.each([
+    { task_completed: true, should_continue: false, next_action_plan: '', extra: 'not allowed' },
+    { task_completed: true, should_continue: true, next_action_plan: 'click 100 200' },
+    { task_completed: false, should_continue: true },
+    { task_completed: 'true', should_continue: false, next_action_plan: '' },
+  ])('reflection must contain exactly the three valid fields and not silently complete: %j', async (invalid) => {
+    const s = integration();
+    scripted([{ mode: 'fast', content: 'done "review"\n' }, { mode: 'reflect', content: JSON.stringify(invalid) }]);
+    await s.runtime.submit('确认设置');
+    expect(s.report.mock.calls.some(([update]) => update.phase === 'error')).toBe(true);
+    expect(s.report.mock.calls.some(([update]) => update.feedback === '已完成')).toBe(false);
+    expect(s.execute).not.toHaveBeenCalled();
+  });
+
+  it('a slow plan requesting local command execution pauses instead of invoking a device or script tool', async () => {
+    const s = integration();
+    scripted([{ mode: 'fast', content: 'escalate "需要查看文件"\n' }, { mode: 'reflect', content: continueWith('run_bash inspect something') }]);
+    await s.runtime.submit('分析当前画面');
+    expect(s.execute).not.toHaveBeenCalled();
+    expect(s.report).toHaveBeenCalledWith({ phase: 'paused', activity: null, feedback: '需要用户处理本机命令' });
+  });
+});

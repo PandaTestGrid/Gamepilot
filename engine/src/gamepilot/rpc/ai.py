@@ -103,6 +103,10 @@ def register(server: RpcServer, manager: SessionManager) -> None:
         tools = tools_raw if isinstance(tools_raw, list) else None
         tool_choice = params.get("toolChoice")
         reasoning_effort = optional_str(params, "reasoningEffort")
+        automation_mode = ai_chat.check_automation_mode(params.get("automationMode"))
+        if automation_mode:
+            tools = None
+            tool_choice = None
         stop = JOBS.begin(request_id)
         logger.info("AI 会话开始: model=%s messages=%d tools=%d", model or "(默认)", len(messages), len(tools or []))
 
@@ -125,6 +129,7 @@ def register(server: RpcServer, manager: SessionManager) -> None:
                     tools=tools,
                     tool_choice=tool_choice,
                     reasoning_effort=reasoning_effort,
+                    **({"automation_mode": automation_mode} if automation_mode else {}),
                 )
                 emit(
                     {

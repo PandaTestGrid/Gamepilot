@@ -1,5 +1,6 @@
 /** Which protocol the voice assistant uses: HTTP vision LLM (cascade) or a realtime duplex model. */
 import { create } from 'zustand';
+import { useDualBrainStore } from './dualBrain.store';
 
 export type VoiceModelProtocol = 'http' | 'realtime';
 
@@ -23,6 +24,7 @@ export const useVoiceModelStore = create<VoiceModelState>((set) => ({
   setProtocol: (protocol) => {
     try {
       window.localStorage.setItem(STORAGE_KEY, protocol);
+      if (window.localStorage.getItem('gamepilot.dual-brain.v1') === null) useDualBrainStore.getState().setEnabled(true);
     } catch {
       // Storage failure does not stop this session from using the selected protocol.
     }

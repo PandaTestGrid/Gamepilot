@@ -1,4 +1,4 @@
-/** Persisted opt-in for realtime dual-brain: duplex fast brain + HTTP slow brain. */
+/** Direct voice mode preference and HTTP-only review status. Preserve existing storage keys. */
 import { create } from 'zustand';
 
 export type DualBrainStatus = 'idle' | 'thinking' | 'ready' | 'error';
@@ -7,7 +7,8 @@ const STORAGE_KEY = 'gamepilot.dual-brain.v1';
 
 function loadEnabled(): boolean {
   try {
-    return window.localStorage.getItem(STORAGE_KEY) === '1';
+    const value = window.localStorage.getItem(STORAGE_KEY);
+    return value === '1' || (value === null && window.localStorage.getItem('gamepilot.voice-model.protocol.v1') !== null);
   } catch {
     return false;
   }
@@ -38,8 +39,7 @@ export const useDualBrainStore = create<DualBrainState>((set, get) => ({
   error: null,
   setEnabled: (enabled) => {
     try {
-      if (enabled) window.localStorage.setItem(STORAGE_KEY, '1');
-      else window.localStorage.removeItem(STORAGE_KEY);
+      window.localStorage.setItem(STORAGE_KEY, enabled ? '1' : '0');
     } catch {
       // Storage is only a preference; the current session still follows this value.
     }

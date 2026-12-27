@@ -3,6 +3,7 @@ import { Plus, Trash2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import { cn } from '@/lib/utils';
+import { useDualBrainStore } from '@/stores/dualBrain.store';
 import { useAiModelsStore } from '@/stores/aiModels.store';
 import { useLiveVideoStore } from '@/stores/liveVideo.store';
 
@@ -37,6 +38,7 @@ export function LiveVoiceSettings(): ReactNode {
   const removeProfile = useLiveVideoStore((state) => state.removeProfile);
   const models = useAiModelsStore((state) => state.models);
   const activeModelId = useAiModelsStore((state) => state.activeId);
+  const direct = useDualBrainStore((state) => state.enabled);
   const agent = models.find((item) => item.id === activeModelId) ?? models[0] ?? null;
   const activeProfile = profiles.find((item) => item.id === activeProfileId) ?? profiles[0];
 
@@ -119,12 +121,12 @@ export function LiveVoiceSettings(): ReactNode {
           className={inputCls}
         />
       </Field>
-      <div className="flex items-center justify-between rounded-sm border border-line bg-canvas px-1.5 py-1 text-badge">
+      {!direct && <div className="flex items-center justify-between rounded-sm border border-line bg-canvas px-1.5 py-1 text-badge">
         <span className="text-fg">任务执行</span>
         <span data-testid="live-video-agent" className={agent ? 'text-dim' : 'text-failed'}>
           {agent?.label || '未配置 Agent'}
         </span>
-      </div>
+      </div>}
     </div>
   );
 }

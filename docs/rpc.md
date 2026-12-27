@@ -279,18 +279,15 @@ RPC 立即读取各来源的当前快照；分辨率、多屏 `dumpsys`、模拟
 > 帧推送限频；adb PNG 通道约 ~550ms/帧（~1.8fps）。
 > UI 不要假设固定帧率。真实时投屏要等 scrcpy 通道（H.264，目标 30~60ms）。
 
-### 单工 / 双工快慢脑与输入所有权
+### 语音直控与输入所有权
 
-- 设置的「快慢脑」与协议独立：HTTP LLM、ModelBest 和 Google Live 均支持；关闭后保留普通 Agent/双工行为。
-- HTTP 快脑通过 `ai.chat` 请求（无 tools、`reasoningEffort=off`、768 tokens）流式输出一条 JSONL 动作，完整行到达立即由同一个 LiveTaskRunner 执行；动作后读取真正更新的原子帧。每轮最多12步，快脑 done/动作后 answer/错误/预算触发低思考慢脑验收，无完成证据不报完成。语音和文字不经过 `delegate_task`。
-- `live.video.frame` `{deviceId, afterIndex?, afterTs?}` → `{image,index,ts,width,height}`：现有采集流的同一不可变帧编码为 JPEG，时间戳为源采集 Unix 秒；严格超过动作完成时间及帧号，帧龄≤2秒，最多600ms等新帧，无合格帧报错，不用旧画面补点。
-- `live.video.instruction` `{sessionId,text}`：将输入框文字作为用户最新目标送给实时快脑，与语音同优先级，不提交后台任务。交接期间暂停旧执行，失败保持暂停。
-
-
-- `live.video.start` / `live.video.push` / `live.video.interrupt` / `live.video.stop`：启动、推送音画、打断语音、结束会话；`live.video.start` 可选 `deviceKind` 让默认提示按当前平台说明直连工具，可选 `dualBrain: true` 启用实时双脑（快脑直接操作，慢脑异步提供内部计划/复核）；该模式不给快脑下发 `delegate_task` / `task_control`。事件走 `live.video.event`；`tool_error` 仅提示无效调用，不触发设备操作。
-- `live.video.push_frame` `{sessionId, frameBase64}`：Google Live 在动作后立即补发最新截图，不等下一段音频；不支持独立发帧的协议返回 `{pushed: false}`。
-- `live.video.brain_notice` `{sessionId, content, noticeId?}`：把后台慢脑的规划/复核作为内部提示发给快脑，不是用户指令；慢脑不直接操作设备。
-- 双工常规设备操作直连执行，不委派 Agent：`android_key`（back/home/recents/menu/volume_up/volume_down/volume_mute/power）、`android_launch_app`（按应用名或包名启动已安装 Android 应用）、`ios_key`（home/lock/volume_up/volume_down/mute/siri）、`swipe_direction`（up/down/left/right）、`windows_shortcut`（显示桌面/任务视图/切换或关闭窗口/资源管理器/运行/设置/锁屏/搜索/任务管理器/截图/复制粘贴等）、`macos_shortcut`（聚焦搜索/切换应用/关闭退出/复制粘贴/锁屏/截图/调度中心等）、`mouse_scroll`（Windows/macOS 窗口滚轮，direction 为 up/down）。默认模式下直连只用于用户完整目标本身就是一个动作；需要进入应用/系统继续操作（例如换壁纸、改亮度、连 Wi-Fi）时，第一步就由 `delegate_task` 交给 Agent，不先自行打开应用。启用 `dualBrain` 后，快脑直接执行多步界面操作，慢脑异步提供计划/复核提示；工具列表移除 `delegate_task` / `task_control`，需要后台 Agent 时切回普通双工。
+- 设置 → 语音：明确选择模型协议时默认直控，显式选择「后台 Agent」则保留旧路径。直控不创建后台任务，聊天插件命令是独立入口。文字启动不申请麦克风。
+- 单工：`ai.chat` 的可选 `automationMode` 取 `fast`（流式纯文本动作，768 tokens）、`reflect`（低思考、非流式 JSON，6144）、`rescue`（无思考、非流式 JSON，512）。三个阶段固定使用本次会话的同一个视觉模型，无 Agent tools。首轮不并发规划；每步一个界面动作，取新帧，最多 12 步一轮。完成候选、错误、循环或轮数上限才复核，继续时传回计划，单目标上限 36 轮。语音片段仅允许有限可逆准备。仅在主动开启监听的会话中，空闲画面变化才触发模型探测。
+- `live.video.frame` `{deviceId, afterIndex?, afterTs?, timeoutMs?}` → `{image,index,ts,width,height}`：同一采集帧的 JPEG 和元数据，时间戳为 Unix 秒；严格超过指定时间及帧号。等待 0–600ms，缺省 600ms，直控使用 400ms；超时不重复旧动作。
+- `live.video.start` / `live.video.push` / `live.video.interrupt` / `live.video.stop`：启动、推送音画、打断、结束会话。`dualBrain: true` 是兼容已有客户端的实时直控标记。事件走 `live.video.event`。不下发委派或任务管理工具，不请求 HTTP 复核。Google Live 直控支持仅音频块，画面独立节流；小钢炮仍按一秒音画单元发送。
+- `live.video.instruction` `{sessionId,text,frameBase64?}`：携当前设备画面开始新的文字目标。`live.video.continue` `{sessionId,frameBase64,prompt}`：等待本轮工具回执后，只有做过界面动作且未结束时才携更新画面请求同一实时模型继续。`say` 显示回复，`done` / `noop` 结束目标。Google 以完整用户回合发送，ModelBest 在后续音画单元消费。最多 36 个模型回合。
+- `live.video.push_frame`、`live.video.brain_notice` 为原客户端保留，当前直控不借助慢脑提示推进实时会话。
+- 双工常规设备操作直连执行，不委派 Agent：`android_key`（back/home/recents/menu/volume_up/volume_down/volume_mute/power）、`android_launch_app`（按应用名或包名启动已安装 Android 应用）、`ios_key`（home/lock/volume_up/volume_down/mute/siri）、`swipe_direction`（up/down/left/right）、`windows_shortcut`（显示桌面/任务视图/切换或关闭窗口/资源管理器/运行/设置/锁屏/搜索/任务管理器/截图/复制粘贴等）、`macos_shortcut`（聚焦搜索/切换应用/关闭退出/复制粘贴/锁屏/截图/调度中心等）、`mouse_scroll`（Windows/macOS 窗口滚轮，direction 为 up/down）。默认模式下直连只用于用户完整目标本身就是一个动作；需要进入应用/系统继续操作（例如换壁纸、改亮度、连 Wi-Fi）时，第一步就由 `delegate_task` 交给 Agent，不先自行打开应用。启用 `dualBrain` 后，实时模型按动作后的新画面逐轮推进；工具列表移除 `delegate_task` / `task_control`，需要后台 Agent 时切回普通双工。
 - `device.scroll` `{deviceId, x, y, deltaX?, deltaY, owner?}`：在归一化窗口坐标处滚动鼠标滚轮，`deltaY` 为正向上滚；Windows 使用窗口消息或 SendInput，macOS 使用 CGEvent 滚动事件。右键点击复用 `device.tap` 的 `button: "right"`（Windows/macOS 均支持）。
 - `delegate_task` 的 `mode` 为 `queue`（空闲启动、忙时排队）、`steer`（引导当前任务）、`replace`（取消并等待旧任务收尾后执行）。引导或替换运行中的 Agent 任务须传当前任务的 `task_id`。旧调用缺少 `mode` 时按 `queue` 处理。在 Agent 运行期间，设备直控不能隐式抢占它。
 - `live.video.tool_result` 每次工具调用只回填一次：委派返回 `taskId` 和 `running` / `queued` / `steering` / `replacing`。进度及队列状态通过 `task_control(status)` 查；其余操作是 `pause` / `resume` / `stop`。插话不停止后台 Agent，明确停止或挂断则阻止该通话的后续任务自动启动。

@@ -46,6 +46,7 @@ import { cn } from '@/lib/utils';
 import { useAiModelsStore } from '@/stores/aiModels.store';
 import { useChatStore } from '@/stores/chat.store';
 import { useUiStore } from '@/stores/ui.store';
+import { useVoiceModelStore } from '@/stores/voiceModel.store';
 import { useVoiceStore } from '@/stores/voice.store';
 import { useLiveVideoStore } from '@/stores/liveVideo.store';
 import { useDryRunStore } from '@/stores/dryRun.store';
@@ -94,6 +95,8 @@ export function AiChatPane(): ReactNode {
   const httpActive = useHttpAutomationStore((state) => state.active);
   const liveActive = realtimeActive || httpActive;
   const fastSlow = useDualBrainStore((state) => state.enabled);
+  const protocol = useVoiceModelStore((state) => state.protocol);
+  const realtimeModel = useLiveVideoStore((state) => state.model);
   const liveStart = useLiveVideoStore((state) => state.start);
   const [draft, setDraft] = useState('');
   const [pluginMode, setPluginMode] = useState(false);
@@ -193,6 +196,10 @@ export function AiChatPane(): ReactNode {
 
   const submit = (mode: AgentTaskMode = 'queue'): void => {
     if (!draft.trim() && !screenshot) return;
+    if (fastSlow && !pluginMode && screenshot) {
+      useToastStore.getState().push('直控使用当前设备画面。请移除附件，或选择后台 Agent 分析附件。');
+      return;
+    }
     if (!pluginMode && !screenshot && dispatchAutomationInput(draft)) { setDraft(''); clearScreenshot(); return; }
     const receipt = submitTask({
       text: draft,
@@ -490,7 +497,7 @@ export function AiChatPane(): ReactNode {
                         ? '识别中…'
                         : pluginMode
                           ? '描述要创建的插件…'
-                          : '发消息或创建任务，/ 调用指令'
+                          : fastSlow ? (protocol === 'http' ? '单工直控 · 输入设备指令' : '双工直控 · 输入设备指令') : '发消息或创建任务，/ 调用指令'
                   }
                   spellCheck={false}
                   aria-autocomplete="list"
@@ -627,7 +634,11 @@ export function AiChatPane(): ReactNode {
                           <option value="full">完全权限</option>
                         </select>
                       </label>
-                      {models.length > 0 ? (
+                      {fastSlow && !pluginMode && protocol === 'realtime' ? (
+                        <button type="button" className="ml-auto min-w-0 truncate text-badge text-dim hover:text-fg" onClick={toggleSettings}>
+                          {realtimeModel || '未配置双工模型'}
+                        </button>
+                      ) : models.length > 0 ? (
                         <AiModelPicker
                           models={models}
                           activeId={activeModel?.id ?? null}
