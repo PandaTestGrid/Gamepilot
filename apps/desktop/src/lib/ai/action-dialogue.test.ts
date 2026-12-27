@@ -136,6 +136,15 @@ describe('HTTP real scheduler + plain-line dialogue + shared memory', () => {
     expect(serialized(requests()[2]!.messages)).toContain('done \\"ready\\"');
   });
 
+  it('plain conversational fast output falls back to speech instead of a malformed-action error', async () => {
+    const s = integration();
+    scripted([{ mode: 'fast', content: '当然可以！你想让我做什么？\n' }]);
+    await s.runtime.submit('你能做什么');
+    expect(s.slow).not.toHaveBeenCalled();
+    expect(s.execute).not.toHaveBeenCalled();
+    expect(s.report.mock.calls.filter(([update]) => update.assistant === '当然可以！你想让我做什么？')).toHaveLength(1);
+  });
+
   it('a pure say/done answer skips verification, while noop still goes to the slow brain', async () => {
     const s = integration();
     scripted([{ mode: 'fast', content: 'say "你好"\ndone "answered"\n' }]);

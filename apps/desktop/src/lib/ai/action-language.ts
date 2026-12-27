@@ -283,10 +283,35 @@ export function parseScreenActionLines(text: string): ScreenAction[] {
   return actions;
 }
 
+export interface ActionLineParserOptions {
+  /** Fast-brain conversational replies sometimes arrive as plain text without `say "..."`. */
+  readonly fallbackSpeech?: boolean;
+}
+
+function fallbackSpeechLine(raw: string): ScreenAction | null {
+  const line = clean(raw);
+  // Never turn markup / JSON / code fences into speech; those are malformed model output.
+  if (!line || /^[{[<`]/.test(line)) return null;
+  const escaped = line.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  return { kind: 'say', text: line, raw: `say "${escaped}"` };
+}
+
 /** Streaming feed emits only complete lines; after a malformed line the parser stays failed closed. */
 export class ActionLineParser {
   private buffer = '';
   private failed = false;
+  constructor(private readonly options: ActionLineParserOptions = {}) {}
+  private parse(line: string): ScreenAction | null {
+    try {
+      return parseScreenActionLine(line);
+    } catch (error) {
+      if (this.options.fallbackSpeech && error instanceof Error && /^不支持的 (?:动作格式|命令：)/.test(error.message)) {
+        const fallback = fallbackSpeechLine(line);
+        if (fallback) return fallback;
+      }
+      throw error;
+    }
+  }
   feed(chunk: string): ScreenAction[] {
     if (this.failed) throw new Error('动作流已失效');
     this.buffer += chunk;
@@ -296,7 +321,7 @@ export class ActionLineParser {
         const end = this.buffer.indexOf('\n');
         const line = this.buffer.slice(0, end).replace(/\r$/, '');
         this.buffer = this.buffer.slice(end + 1);
-        const action = parseScreenActionLine(line);
+        const action = this.parse(line);
         if (action) actions.push(action);
       }
       if (this.buffer.length > MAX_LINE) throw new Error('动作流行过长');
@@ -308,7 +333,7 @@ export class ActionLineParser {
     const tail = this.buffer;
     this.buffer = '';
     if (!tail.trim()) return [];
-    try { const action = parseScreenActionLine(tail.replace(/\r$/, '')); return action ? [action] : []; }
+    try { const action = this.parse(tail.replace(/\r$/, '')); return action ? [action] : []; }
     catch (error) { this.failed = true; throw error; }
   }
 }

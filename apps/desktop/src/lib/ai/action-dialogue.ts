@@ -116,7 +116,8 @@ export class ActionDialogue {
     }
     if (this.memory.stats().overBudget) throw new Error('当前上下文超过视觉模型的输入预算');
     const messages = temporary ? this.memory.ephemeralUser(request, frames) : this.memory.messages();
-    const parser = new ActionLineParser();
+    // Conversational fast replies may omit say quoting; fall back to speech instead of failing.
+    const parser = new ActionLineParser({ fallbackSpeech: true });
     const accepted: string[] = [];
     let terminal = false;
     let seenDelta = false;

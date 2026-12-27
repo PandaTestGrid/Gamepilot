@@ -92,6 +92,19 @@ describe('plain-text action grammar', () => {
     expect(() => parseScreenActionLine('say "第一句" done "第二句"')).toThrow('文本包含未转义的引号或多条命令');
   });
 
+  it('fast parser turns unformatted conversational lines into speech while still failing markup', () => {
+    const parser = new ActionLineParser({ fallbackSpeech: true });
+    expect(parser.feed('当然可以！你想让我做什么？\n')).toEqual([
+      { kind: 'say', text: '当然可以！你想让我做什么？', raw: 'say "当然可以！你想让我做什么？"' },
+    ]);
+    expect(parser.feed('Sure I can help.\n')).toEqual([
+      { kind: 'say', text: 'Sure I can help.', raw: 'say "Sure I can help."' },
+    ]);
+    expect(() => new ActionLineParser({ fallbackSpeech: true }).feed('{"verb":"click"}\n')).toThrow('不支持的 动作格式');
+    expect(() => new ActionLineParser({ fallbackSpeech: true }).feed('<|DSML|invoke name="click">1 2\n')).toThrow('不支持的 动作格式');
+    expect(() => new ActionLineParser({ fallbackSpeech: true }).feed('click 100\n')).toThrow('click 参数数量不正确');
+  });
+
   it('stream parser waits for complete lines and handles split unicode/CRLF chunks', () => {
     const parser = new ActionLineParser();
     expect(parser.feed('say "你')).toEqual([]);
