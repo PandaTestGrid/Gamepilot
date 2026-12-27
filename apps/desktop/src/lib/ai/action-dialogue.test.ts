@@ -145,6 +145,42 @@ describe('HTTP real scheduler + plain-line dialogue + shared memory', () => {
     expect(s.report.mock.calls.filter(([update]) => update.assistant === '当然可以！你想让我做什么？')).toHaveLength(1);
   });
 
+  it('recovers JSON or structured fast output as speech and records the raw payload', async () => {
+    const appended: AutomationHistoryEventInput[] = [];
+    const history: HistoryRecorder = {
+      append: vi.fn((event: AutomationHistoryEventInput) => { appended.push(event); }),
+      recall: vi.fn(() => Promise.resolve({ frames: [], text: '' })),
+      flush: () => Promise.resolve(), close: () => Promise.resolve(),
+    };
+    const s = integration({}, { history });
+    scripted([{ mode: 'fast', content: '{"say":"好的，我来帮你操作。"}\n' }]);
+    await s.runtime.submit('帮我操作一下');
+    expect(s.execute).not.toHaveBeenCalled();
+    expect(s.report.mock.calls.filter(([update]) => update.assistant === '好的，我来帮你操作。')).toHaveLength(1);
+    expect(s.report.mock.calls.some(([update]) => update.phase === 'error')).toBe(false);
+    let fast = appended.filter((event) => event.kind === 'fast_assistant');
+    expect(fast.at(-1)?.text).toContain('say "好的，我来帮你操作。"');
+    expect(fast.at(-1)?.text).toContain('原始输出');
+
+    // A structured payload without a speech field becomes a neutral spoken fallback, never an action.
+    scripted([{ mode: 'fast', content: '{"verb":"click","x":100,"y":200}\n' }]);
+    await s.runtime.submit('帮我操作一下');
+    expect(s.execute).not.toHaveBeenCalled();
+    expect(s.report.mock.calls.filter(([update]) => update.assistant === '我这边回复格式出了点问题，请再说一次。')).toHaveLength(1);
+    expect(s.report.mock.calls.some(([update]) => update.phase === 'error')).toBe(false);
+    fast = appended.filter((event) => event.kind === 'fast_assistant');
+    expect(fast.at(-1)?.text).toContain('原始输出');
+    expect(fast.at(-1)?.text).toContain('"verb":"click"');
+  });
+
+  it('still reports malformed known commands instead of speaking them', async () => {
+    const s = integration();
+    scripted([{ mode: 'fast', content: 'click 100\n' }]);
+    await s.runtime.submit('点一下');
+    expect(s.execute).not.toHaveBeenCalled();
+    expect(s.report.mock.calls.some(([update]) => update.phase === 'error' && update.feedback === 'click 参数数量不正确')).toBe(true);
+  });
+
   it('a pure say/done answer skips verification, while noop still goes to the slow brain', async () => {
     const s = integration();
     scripted([{ mode: 'fast', content: 'say "你好"\ndone "answered"\n' }]);

@@ -1,7 +1,7 @@
 /** One vision conversation, two decoding policies. No Agent tools and no device RPCs. */
 import { chatOnce } from './ai-chat-once';
 import { VisionMemory, VISION_SHARED_SYSTEM_PROMPT } from './vision-memory';
-import { ActionLineParser, isScreenActionAllowedOnPartial, parseScreenActionLine, type ScreenAction } from './action-language';
+import { ActionLineParser, isScreenActionAllowedOnPartial, parseScreenActionLine, sayActionLine, type ScreenAction } from './action-language';
 import type { FastInput, FastOutcome, ReviewInput } from './http-automation';
 import type { DualBrainDecision } from './dual-brain-prompt';
 import type { DevicePlatform } from './live-device-tools';
@@ -27,6 +27,29 @@ function parseReview(raw: string): { complete: boolean; resume: boolean; plan: s
     throw new Error('验收结果不完整或互相矛盾');
   }
   return { complete, resume, plan: plan.trim() };
+}
+
+const FORMAT_ERROR = /^不支持的 (?:动作格式|命令：)/;
+const FORMAT_FALLBACK_SPEECH = '我这边回复格式出了点问题，请再说一次。';
+
+/** Recover a fast reply whose raw text was not a valid command line. */
+function recoverFastSpeech(raw: string): string | null {
+  let text = raw.trim();
+  if (!text) return null;
+  text = text.replace(/^```(?:json|say|text)?\s*/i, '').replace(/\s*```$/, '').trim();
+  if (!text) return null;
+  try {
+    const value: unknown = JSON.parse(text);
+    if (typeof value === 'string' && value.trim()) return value.trim();
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      for (const key of ['say', 'text', 'reply', 'message', 'answer', 'content']) {
+        const candidate = (value as Record<string, unknown>)[key];
+        if (typeof candidate === 'string' && candidate.trim()) return candidate.trim();
+      }
+    }
+  } catch { /* not JSON */ }
+  if (/^<\|/.test(text) || text.startsWith('{') || text.startsWith('[')) return FORMAT_FALLBACK_SPEECH;
+  return text;
 }
 
 export class ActionDialogue {
@@ -124,6 +147,7 @@ export class ActionDialogue {
     let inkEmitted = false;
     let result: Promise<FastOutcome> | undefined;
     let spoken = '';
+    let rawStream = '';
     const consume = (action: ScreenAction): void => {
       assertLive(signal);
       if (terminal) return;
@@ -161,11 +185,15 @@ export class ActionDialogue {
         signal, onDelta: ({ content }) => {
           if (!content || terminal) return;
           seenDelta = true;
+          rawStream += content;
           for (const action of parser.feed(content)) consume(action);
         },
       });
       assertLive(signal);
-      if (!seenDelta && response.content) for (const action of parser.feed(response.content)) consume(action);
+      if (!seenDelta && response.content) {
+        rawStream = response.content;
+        for (const action of parser.feed(response.content)) consume(action);
+      }
       if (!terminal) for (const action of parser.flush()) consume(action);
       const outcome = await (result ?? Promise.resolve<FastOutcome>(
         spoken ? { kind: 'answer', text: spoken } : inkEmitted ? { kind: 'done', text: '' } : { kind: 'noop', text: '' },
@@ -188,9 +216,31 @@ export class ActionDialogue {
       // Preserve an action already dispatched, even if the provider disconnects before stream framing ends.
       if (result) await result.catch(() => undefined);
       assertLive(signal);
+      const message = error instanceof Error ? error.message : String(error);
+      // Fast replies sometimes arrive as JSON/markup/prose that is not a command line. Keep
+      // the spoken reply and record the raw output instead of surfacing a parse error.
+      if (accepted.length === 0 && !result && FORMAT_ERROR.test(message)) {
+        const speech = recoverFastSpeech(rawStream);
+        if (speech) {
+          const raw = sayActionLine(speech);
+          input.say?.(speech);
+          const diagnostic = rawStream.trim() ? `${raw}\n# 原始输出：${rawStream.trim().slice(0, 2000)}` : raw;
+          if (temporary) {
+            this.memory.appendUser(request, frames);
+            this.history?.append({ kind: source === 'partial' ? 'partial_user' : 'watch_user', text: this.fastLog(goal, input.note), frames });
+            this.history?.append({ kind: 'fast_assistant', text: diagnostic });
+          } else {
+            this.memory.appendAssistant(raw);
+            this.history?.append({ kind: 'fast_assistant', text: diagnostic });
+            this.schedulePrefill();
+          }
+          return { kind: 'answer', text: speech };
+        }
+      }
       if (!temporary) {
         this.memory.appendAssistant(`${accepted.join('\n')}\n# 本轮输出异常`);
-        this.history?.append({ kind: 'fast_assistant', text: `${accepted.join('\n') || 'noop'}\n# 本轮输出异常` });
+        const diagnostic = rawStream.trim() ? `\n# 原始输出：${rawStream.trim().slice(0, 2000)}` : '';
+        this.history?.append({ kind: 'fast_assistant', text: `${accepted.join('\n') || 'noop'}\n# 本轮输出异常${diagnostic}` });
         this.schedulePrefill();
       }
       throw error;

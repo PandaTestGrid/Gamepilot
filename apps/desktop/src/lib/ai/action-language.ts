@@ -288,12 +288,17 @@ export interface ActionLineParserOptions {
   readonly fallbackSpeech?: boolean;
 }
 
+/** Normalize spoken text into a `say` command line so memory/history keep the command format. */
+export function sayActionLine(text: string): string {
+  const escaped = text.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  return `say "${escaped}"`;
+}
+
 function fallbackSpeechLine(raw: string): ScreenAction | null {
   const line = clean(raw);
   // Never turn markup / JSON / code fences into speech; those are malformed model output.
   if (!line || /^[{[<`]/.test(line)) return null;
-  const escaped = line.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-  return { kind: 'say', text: line, raw: `say "${escaped}"` };
+  return { kind: 'say', text: line, raw: sayActionLine(line) };
 }
 
 /** Streaming feed emits only complete lines; after a malformed line the parser stays failed closed. */
