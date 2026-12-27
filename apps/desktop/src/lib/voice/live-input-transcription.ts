@@ -12,10 +12,18 @@ export interface LiveInputCaption {
   readonly final: boolean;
 }
 
+interface ActivityOptions {
+  readonly thresholdDbfs: number;
+  readonly minSpeechMs: number;
+  readonly silenceEndMs: number;
+}
+
 interface Options {
   readonly onUpdate: (caption: LiveInputCaption) => void;
   readonly onIssue?: (message: string | null) => void;
   readonly recognize?: (samples: Float32Array, sampleRate: number) => Promise<string>;
+  readonly activity?: Partial<ActivityOptions>;
+  readonly partialIntervalFrames?: number;
 }
 
 interface VoiceTurn {
@@ -49,7 +57,9 @@ async function recognizeLocally(samples: Float32Array, rate: number): Promise<st
 
 export class LiveInputTranscript {
   private readonly prefix = `voice-${++instances}`;
-  private detector = new VoiceActivityDetector(ACTIVITY);
+  private readonly activity: ActivityOptions;
+  private readonly partialIntervalFrames: number;
+  private detector: VoiceActivityDetector;
   private preRoll: Float32Array[] = [];
   private utterance: Float32Array[] = [];
   private current: VoiceTurn | null = null;
@@ -61,6 +71,12 @@ export class LiveInputTranscript {
   private readonly recognize: (samples: Float32Array, rate: number) => Promise<string>;
 
   constructor(private readonly options: Options) {
+    this.activity = { ...ACTIVITY, ...options.activity };
+    this.partialIntervalFrames = Math.max(
+      1,
+      Math.floor(options.partialIntervalFrames ?? PARTIAL_INTERVAL_FRAMES),
+    );
+    this.detector = new VoiceActivityDetector(this.activity);
     this.recognize = options.recognize ?? recognizeLocally;
     if (!options.recognize) {
       // Run in parallel with call setup; only caption requests wait for this check.
@@ -113,15 +129,15 @@ export class LiveInputTranscript {
     this.preRoll.push(frame);
     if (this.preRoll.length > PREROLL_FRAMES) this.preRoll.shift();
 
-    if (this.current && this.utterance.length >= PARTIAL_INTERVAL_FRAMES
-        && this.utterance.length % PARTIAL_INTERVAL_FRAMES === 0) {
+    if (this.current && this.utterance.length >= this.partialIntervalFrames
+        && this.utterance.length % this.partialIntervalFrames === 0) {
       this.enqueue(this.current, this.utterance, false);
     }
     if (result.silenceEnd) {
       if (this.current) this.enqueue(this.current, this.utterance, true);
       this.utterance = [];
       this.preRoll = [];
-      this.detector = new VoiceActivityDetector(ACTIVITY);
+      this.detector = new VoiceActivityDetector(this.activity);
     }
   }
 

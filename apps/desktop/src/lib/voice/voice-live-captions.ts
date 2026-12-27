@@ -29,6 +29,8 @@ export function startVoiceLiveCaptions(
     onText(text);
   };
   const transcript = new LiveInputTranscript({
+    activity: { thresholdDbfs: -45 },
+    partialIntervalFrames: config.protocol === 'local' ? 16 : 32,
     recognize: async (samples, rate) => {
       const response = await aiStt({
         baseUrl: config.baseUrl,
