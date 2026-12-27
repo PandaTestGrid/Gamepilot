@@ -62,6 +62,8 @@ pub fn run() {
             ai_cursor::ai_cursor_hide,
             voice_hud::voice_hud_open,
             voice_hud::voice_hud_close,
+            voice_hud::voice_ink_show,
+            voice_hud::voice_ink_hide,
             export::reveal_path
         ])
         .plugin(

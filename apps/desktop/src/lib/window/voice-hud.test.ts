@@ -6,13 +6,15 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }));
 
-import { useVoiceHudStore } from '@/stores/voiceHud.store';
-
-import { focusVoiceHudMainWindow, setVoiceHudVisible } from './voice-hud';
+import {
+  closeVoiceHudWindow,
+  focusVoiceHudMainWindow,
+  hideInkVoiceWindow,
+  openVoiceHudWindow,
+  showInkVoiceWindow,
+} from './voice-hud';
 
 beforeEach(() => {
-  window.localStorage.clear();
-  useVoiceHudStore.setState({ visible: false });
   mocks.invoke.mockReset().mockResolvedValue(undefined);
 });
 
@@ -21,31 +23,38 @@ afterEach(() => {
 });
 
 describe('语音浮层窗口控制', () => {
-  it('非 Tauri 环境只更新偏好，不调用原生命令', async () => {
-    await setVoiceHudVisible(true);
-    expect(useVoiceHudStore.getState().visible).toBe(true);
+  it('非 Tauri 环境不调用原生命令', async () => {
+    await openVoiceHudWindow(true);
+    await closeVoiceHudWindow();
+    await showInkVoiceWindow(true);
+    await hideInkVoiceWindow();
+    await focusVoiceHudMainWindow();
     expect(mocks.invoke).not.toHaveBeenCalled();
-    await setVoiceHudVisible(false);
-    expect(useVoiceHudStore.getState().visible).toBe(false);
   });
 
-  it('Tauri 环境先调用窗口命令，失败时不改偏好，成功后支持主窗口聚焦', async () => {
+  it('Tauri 环境按参数调用浮层、画笔层与主窗口命令', async () => {
     vi.stubGlobal('__TAURI_INTERNALS__', {});
-    mocks.invoke.mockRejectedValueOnce(new Error('创建语音浮层失败'));
-    await expect(setVoiceHudVisible(true)).rejects.toThrow('创建语音浮层失败');
-    expect(useVoiceHudStore.getState().visible).toBe(false);
-
-    mocks.invoke.mockResolvedValue(undefined);
-    await setVoiceHudVisible(true);
-    expect(mocks.invoke).toHaveBeenCalledWith('voice_hud_open');
-    expect(useVoiceHudStore.getState().visible).toBe(true);
-    expect(window.localStorage.getItem('gamepilot.voice-hud.v1')).toBe('1');
-
-    await setVoiceHudVisible(false);
-    expect(mocks.invoke).toHaveBeenCalledWith('voice_hud_close');
-    expect(useVoiceHudStore.getState().visible).toBe(false);
-
+    await openVoiceHudWindow(true);
+    await openVoiceHudWindow(false);
+    await closeVoiceHudWindow();
+    await showInkVoiceWindow(true);
+    await showInkVoiceWindow(false);
+    await hideInkVoiceWindow();
     await focusVoiceHudMainWindow();
-    expect(mocks.invoke).toHaveBeenCalledWith('focus_main_window');
+    expect(mocks.invoke.mock.calls).toEqual([
+      ['voice_hud_open', { drawer: true }],
+      ['voice_hud_open', { drawer: false }],
+      ['voice_hud_close'],
+      ['voice_ink_show', { drawing: true }],
+      ['voice_ink_show', { drawing: false }],
+      ['voice_ink_hide'],
+      ['focus_main_window'],
+    ]);
+  });
+
+  it('原生命令失败时向调用方抛出错误', async () => {
+    vi.stubGlobal('__TAURI_INTERNALS__', {});
+    mocks.invoke.mockRejectedValueOnce(new Error('创建屏幕画笔窗口失败'));
+    await expect(showInkVoiceWindow(true)).rejects.toThrow('创建屏幕画笔窗口失败');
   });
 });

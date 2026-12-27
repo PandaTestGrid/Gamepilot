@@ -6,6 +6,7 @@ import {
   Maximize2,
   Mic,
   MicOff,
+  PenLine,
   PhoneOff,
   Play,
   Square,
@@ -13,7 +14,9 @@ import {
 } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 
+import { VoiceInkDrawer } from '@/components/VoiceInkDrawer';
 import {
+  DEFAULT_VOICE_HUD_SETTINGS,
   VOICE_HUD_CHANNEL,
   isVoiceHudMessage,
   type VoiceHudAction,
@@ -32,6 +35,7 @@ const EMPTY: VoiceHudSnapshot = {
   canEnd: false,
   device: '',
   notice: '',
+  settings: DEFAULT_VOICE_HUD_SETTINGS,
 };
 
 type BadgeTone = 'idle' | 'listening' | 'busy' | 'paused' | 'error';
@@ -64,7 +68,7 @@ function badgeIcon(tone: BadgeTone): ReactNode {
   return <Mic className="size-3.5" aria-hidden="true" />;
 }
 
-export function VoiceHudOverlay(): ReactNode {
+export function VoiceHudOverlay({ draggable = true }: { readonly draggable?: boolean } = {}): ReactNode {
   const [snapshot, setSnapshot] = useState<VoiceHudSnapshot>(EMPTY);
   const [draft, setDraft] = useState('');
   const [notice, setNotice] = useState('');
@@ -126,18 +130,23 @@ export function VoiceHudOverlay(): ReactNode {
   const statusTitle = [snapshot.device, snapshot.status].filter(Boolean).join(' · ');
 
   return (
-    <div className="fixed inset-0 flex items-center p-2" data-testid="voice-hud-root">
+    <div className="pointer-events-none fixed inset-0 flex flex-col items-center justify-start gap-2 p-2" data-testid="voice-hud-root">
+      {snapshot.settings.drawerOpen ? (
+        <VoiceInkDrawer settings={snapshot.settings} onAction={post} />
+      ) : null}
       <section
         role="region"
         aria-label="语音画面浮层"
         data-testid="voice-hud"
-        className="flex h-full w-full items-center gap-1.5 overflow-hidden rounded-full border border-line bg-panel px-2 text-fg"
+        className="pointer-events-auto flex h-14 w-full max-w-[720px] items-center gap-1.5 overflow-hidden rounded-full border border-line bg-panel px-2 text-fg"
       >
         <div
-          data-tauri-drag-region
+          {...(draggable ? { 'data-tauri-drag-region': true } : {})}
           data-testid="voice-hud-status"
-          title={`${statusTitle}${snapshot.device ? '（拖动移动浮层）' : ''}`}
-          className={`flex h-10 min-w-0 max-w-[200px] shrink-0 cursor-move items-center gap-1.5 rounded-full border bg-canvas pl-1 pr-2.5 ${toneText[badge.tone]}`}
+          title={`${statusTitle}${draggable && snapshot.device ? '（拖动移动浮层）' : ''}`}
+          className={`flex h-10 min-w-0 max-w-[200px] shrink-0 items-center gap-1.5 rounded-full border bg-canvas pl-1 pr-2.5 ${
+            draggable ? 'cursor-move' : ''
+          } ${toneText[badge.tone]}`}
         >
           <span className="grid size-7 shrink-0 place-items-center rounded-full border border-line/70 bg-raised">
             {badgeIcon(badge.tone)}
@@ -178,6 +187,22 @@ export function VoiceHudOverlay(): ReactNode {
         </div>
 
         <span aria-hidden="true" className="mx-0.5 h-6 w-px shrink-0 bg-line" />
+
+        <button
+          type="button"
+          data-testid="voice-hud-drawer"
+          aria-label={snapshot.settings.drawerOpen ? '收起画笔与字幕' : '画笔与字幕'}
+          aria-pressed={snapshot.settings.drawerOpen}
+          title="屏幕画笔与回复字幕"
+          onClick={() => post({ type: 'toggle-drawer' })}
+          className={`grid size-8 shrink-0 place-items-center rounded-full hover:bg-raised ${
+            snapshot.settings.drawerOpen || snapshot.settings.inkEnabled || snapshot.settings.hasInk
+              ? 'text-brand'
+              : 'text-dim hover:text-fg'
+          }`}
+        >
+          <PenLine className="size-3.5" />
+        </button>
 
         {snapshot.stop !== 'none' ? (
           <button

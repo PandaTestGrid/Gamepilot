@@ -73,7 +73,10 @@ function resetStores(): void {
     recording: false, transcribing: false, continuous: false, liveText: '',
     cancelRecording: vi.fn(),
   } as never);
-  useVoiceHudStore.setState({ visible: false });
+  useVoiceHudStore.setState({
+    visible: false, captions: true, drawerOpen: false, inkEnabled: false,
+    inkTool: 'pen', inkColor: 'red', hasInk: false,
+  });
   useDeviceStore.setState({
     activeId: 'windows:1',
     devices: [{ id: 'windows:1', name: 'Game', uri: 'Windows:///?hwnd=1&post=global', kind: 'windows', status: 'connected', resolution: [1280, 720], fps: 20, windowed: true, capabilities: { multiTouch: false, maxTouchPoints: 0 } }],
@@ -138,7 +141,7 @@ describe('语音浮层动作', () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
-  it('结束动作结束 HTTP 或实时语音会话；主窗口和隐藏走对应原生命令', async () => {
+  it('结束动作结束 HTTP 或实时语音会话；主窗口聚焦直接调用原生命令', async () => {
     const httpStop = vi.fn(() => Promise.resolve());
     useHttpAutomationStore.setState({ active: true, stop: httpStop } as never);
     expect(await handleVoiceHudAction({ type: 'end' })).toEqual({ ok: true });
@@ -150,13 +153,43 @@ describe('语音浮层动作', () => {
     expect(await handleVoiceHudAction({ type: 'end' })).toEqual({ ok: true });
     expect(liveStop).toHaveBeenCalledOnce();
 
+    useVoiceHudStore.setState({ visible: true, inkEnabled: true, hasInk: true });
     expect(await handleVoiceHudAction({ type: 'focus' })).toEqual({ ok: true });
+    expect(useVoiceHudStore.getState().inkEnabled).toBe(false);
+    expect(useVoiceHudStore.getState().hasInk).toBe(true);
     expect(mocks.invoke).toHaveBeenCalledWith('focus_main_window');
+  });
 
-    useVoiceHudStore.setState({ visible: true });
-    expect(await handleVoiceHudAction({ type: 'close' })).toEqual({ ok: true });
-    expect(mocks.invoke).toHaveBeenCalledWith('voice_hud_close');
-    expect(useVoiceHudStore.getState().visible).toBe(false);
+  it('画笔设置、字幕开关与清空动作更新主窗口偏好并广播清空', async () => {
+    const send = vi.fn();
+    await handleVoiceHudAction({ type: 'toggle-drawer' }, send);
+    expect(useVoiceHudStore.getState().drawerOpen).toBe(true);
+    await handleVoiceHudAction({ type: 'toggle-draw' }, send);
+    expect(useVoiceHudStore.getState().inkEnabled).toBe(true);
+    await handleVoiceHudAction({ type: 'set-ink-tool', tool: 'marker' }, send);
+    expect(useVoiceHudStore.getState().inkTool).toBe('marker');
+    await handleVoiceHudAction({ type: 'set-ink-color', color: 'blue' }, send);
+    expect(useVoiceHudStore.getState().inkColor).toBe('blue');
+    expect(await handleVoiceHudAction({ type: 'set-ink-tool', tool: 'pen' as never })).toEqual({ ok: true });
+    expect(await handleVoiceHudAction({ type: 'set-ink-tool', tool: 'crayon' as never })).toEqual({ ok: false, message: '未知画笔工具' });
+    expect(await handleVoiceHudAction({ type: 'set-ink-color', color: 'pink' })).toEqual({ ok: false, message: '未知画笔颜色' });
+    await handleVoiceHudAction({ type: 'toggle-captions' }, send);
+    expect(useVoiceHudStore.getState().captions).toBe(false);
+
+    useVoiceHudStore.setState({ hasInk: true });
+    await handleVoiceHudAction({ type: 'clear-ink' }, send);
+    expect(send).toHaveBeenCalledWith({ kind: 'ink-clear' });
+    expect(useVoiceHudStore.getState().hasInk).toBe(false);
+  });
+
+  it('关闭浮层会清空画笔状态并通知画布层', async () => {
+    const send = vi.fn();
+    useVoiceHudStore.setState({ visible: true, drawerOpen: true, inkEnabled: true, hasInk: true });
+    expect(await handleVoiceHudAction({ type: 'close' }, send)).toEqual({ ok: true });
+    expect(send).toHaveBeenCalledWith({ kind: 'ink-clear' });
+    expect(useVoiceHudStore.getState()).toMatchObject({
+      visible: false, drawerOpen: false, inkEnabled: false, hasInk: false,
+    });
   });
 });
 
@@ -174,8 +207,9 @@ describe('语音浮层主窗口桥', () => {
         active: true, phase: 'speaking', activity: null, feedback: null, error: null,
         userText: '打开设置', assistantText: '好的', transcript: [{ id: 'u1', role: 'user', text: '打开设置', final: true }, { id: 'a1', role: 'assistant', text: '好的', final: false }],
       } as never);
-      const state = FakeChannel.posted.find((message) => (message as { kind?: string }).kind === 'state') as { snapshot: { mode: string; task: string; caption: string } };
+      const state = FakeChannel.posted.find((message) => (message as { kind?: string }).kind === 'state') as { snapshot: { mode: string; task: string; caption: string; settings: { captions: boolean } } };
       expect(state.snapshot).toMatchObject({ mode: 'realtime', task: '打开设置', caption: '好的' });
+      expect(state.snapshot.settings.captions).toBe(true);
 
       FakeChannel.posted = [];
       overlay.postMessage({ kind: 'action', id: 'action-1', action: { type: 'stop' } });
@@ -187,24 +221,70 @@ describe('语音浮层主窗口桥', () => {
     }
   });
 
-  it('持久化为显示时桥接启动会打开原生浮层', async () => {
-    useVoiceHudStore.setState({ visible: true });
+  it('打开浮层后按画笔开关在 HUD 与全屏画布之间切换，并保留墨迹', async () => {
     const stop = startVoiceHudBridge();
     try {
-      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_hud_open'));
+      const overlay = new FakeChannel(VOICE_HUD_CHANNEL);
+      useVoiceHudStore.getState().setVisible(true);
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_hud_open', { drawer: false }));
+      mocks.invoke.mockClear();
+
+      overlay.postMessage({ kind: 'action', id: 'drawer-1', action: { type: 'toggle-drawer' } });
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_hud_open', { drawer: true }));
+      await vi.waitFor(() => expect(FakeChannel.posted).toContainEqual({ kind: 'ack', id: 'drawer-1', ok: true }));
+      mocks.invoke.mockClear();
+
+      overlay.postMessage({ kind: 'action', id: 'draw-1', action: { type: 'toggle-draw' } });
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_ink_show', { drawing: true }));
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_hud_close'));
+      await vi.waitFor(() => expect(FakeChannel.posted).toContainEqual({ kind: 'ack', id: 'draw-1', ok: true }));
+      mocks.invoke.mockClear();
+
+      overlay.postMessage({ kind: 'ink-has', hasInk: true });
+      await vi.waitFor(() => expect(useVoiceHudStore.getState().hasInk).toBe(true));
+      await vi.waitFor(() => {
+        const latest = [...FakeChannel.posted].reverse().find((message) => (message as { kind?: string }).kind === 'state') as { snapshot: { settings: { hasInk: boolean; inkEnabled: boolean } } };
+        expect(latest.snapshot.settings).toMatchObject({ hasInk: true, inkEnabled: true });
+      });
+      mocks.invoke.mockClear();
+
+      overlay.postMessage({ kind: 'action', id: 'draw-2', action: { type: 'toggle-draw' } });
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_ink_show', { drawing: false }));
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_hud_open', { drawer: true }));
+      await vi.waitFor(() => expect(FakeChannel.posted).toContainEqual({ kind: 'ack', id: 'draw-2', ok: true }));
+      mocks.invoke.mockClear();
+
+      overlay.postMessage({ kind: 'action', id: 'clear-1', action: { type: 'clear-ink' } });
+      await vi.waitFor(() => expect(useVoiceHudStore.getState().hasInk).toBe(false));
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_ink_hide'));
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_hud_open', { drawer: true }));
+      expect(FakeChannel.posted).toContainEqual({ kind: 'ink-clear' });
     } finally {
       stop();
     }
   });
 
-  it('浮层关闭动作隐藏窗口并把可见偏好写回 false', async () => {
+  it('持久化为显示时桥接启动会打开原生浮层', async () => {
+    useVoiceHudStore.setState({ visible: true });
+    const stop = startVoiceHudBridge();
+    try {
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_hud_open', { drawer: false }));
+    } finally {
+      stop();
+    }
+  });
+
+  it('浮层关闭动作隐藏 HUD/画布窗口并把可见偏好写回 false', async () => {
     useVoiceHudStore.setState({ visible: true });
     const stop = startVoiceHudBridge();
     try {
       const overlay = new FakeChannel(VOICE_HUD_CHANNEL);
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_hud_open', { drawer: false }));
+      mocks.invoke.mockClear();
       FakeChannel.posted = [];
       overlay.postMessage({ kind: 'action', id: 'close-1', action: { type: 'close' } });
       await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_hud_close'));
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_ink_hide'));
       await vi.waitFor(() => expect(useVoiceHudStore.getState().visible).toBe(false));
       await vi.waitFor(() => expect(FakeChannel.posted).toContainEqual({ kind: 'ack', id: 'close-1', ok: true }));
     } finally {

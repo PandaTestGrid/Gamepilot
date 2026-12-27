@@ -1,10 +1,33 @@
 /** Pure state projection and message protocol for the on-screen voice companion bar. */
 import { devicePlatform } from '@/lib/ai/live-device-tools';
 
+import { DEFAULT_INK_COLOR, DEFAULT_INK_TOOL, type InkTool } from './ink';
+
 export const VOICE_HUD_CHANNEL = 'gamepilot:voice-hud';
+/** Mirrors the reference: only short replies are routed to on-screen captions. */
+const REPLY_CAPTION_LIMIT = 180;
 
 export type VoiceHudMode = 'idle' | 'realtime' | 'http' | 'agent';
 export type VoiceHudStop = 'none' | 'stop' | 'resume';
+
+export interface VoiceHudSettings {
+  /** Route short assistant replies into the bar's inline caption; when off, show task/status only. */
+  readonly captions: boolean;
+  readonly drawerOpen: boolean;
+  readonly inkEnabled: boolean;
+  readonly inkTool: InkTool;
+  readonly inkColor: string;
+  readonly hasInk: boolean;
+}
+
+export const DEFAULT_VOICE_HUD_SETTINGS: VoiceHudSettings = {
+  captions: true,
+  drawerOpen: false,
+  inkEnabled: false,
+  inkTool: DEFAULT_INK_TOOL,
+  inkColor: DEFAULT_INK_COLOR,
+  hasInk: false,
+};
 
 export interface VoiceHudSnapshot {
   readonly mode: VoiceHudMode;
@@ -24,6 +47,8 @@ export interface VoiceHudSnapshot {
   readonly device: string;
   /** Error from the active session, if any. */
   readonly notice: string;
+  /** Overlay chrome preferences (captions, ink drawer, drawing mode, palette). */
+  readonly settings: VoiceHudSettings;
 }
 
 export interface VoiceHudTranscriptEntry {
@@ -92,13 +117,21 @@ export type VoiceHudAction =
   | { readonly type: 'stop' }
   | { readonly type: 'end' }
   | { readonly type: 'focus' }
-  | { readonly type: 'close' };
+  | { readonly type: 'close' }
+  | { readonly type: 'toggle-drawer' }
+  | { readonly type: 'toggle-draw' }
+  | { readonly type: 'set-ink-tool'; readonly tool: InkTool }
+  | { readonly type: 'set-ink-color'; readonly color: string }
+  | { readonly type: 'clear-ink' }
+  | { readonly type: 'toggle-captions' };
 
 export type VoiceHudMessage =
   | { readonly kind: 'request' }
   | { readonly kind: 'state'; readonly seq: number; readonly snapshot: VoiceHudSnapshot }
   | { readonly kind: 'action'; readonly id: string; readonly action: VoiceHudAction }
-  | { readonly kind: 'ack'; readonly id: string; readonly ok: boolean; readonly message?: string };
+  | { readonly kind: 'ack'; readonly id: string; readonly ok: boolean; readonly message?: string }
+  | { readonly kind: 'ink-has'; readonly hasInk: boolean }
+  | { readonly kind: 'ink-clear' };
 
 function clip(text: string, limit: number): string {
   return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
@@ -107,7 +140,8 @@ function clip(text: string, limit: number): string {
 export function isVoiceHudMessage(value: unknown): value is VoiceHudMessage {
   if (!value || typeof value !== 'object') return false;
   const kind = (value as { readonly kind?: unknown }).kind;
-  return kind === 'request' || kind === 'state' || kind === 'action' || kind === 'ack';
+  return kind === 'request' || kind === 'state' || kind === 'action' || kind === 'ack'
+    || kind === 'ink-has' || kind === 'ink-clear';
 }
 
 function lastRoleText(entries: readonly VoiceHudTranscriptEntry[], role: string): string {
@@ -164,7 +198,10 @@ function desktopBadge(device: VoiceHudDeviceSource): string {
   return '';
 }
 
-export function buildVoiceHudSnapshot(sources: VoiceHudSources): VoiceHudSnapshot {
+export function buildVoiceHudSnapshot(
+  sources: VoiceHudSources,
+  settings: VoiceHudSettings = DEFAULT_VOICE_HUD_SETTINGS,
+): VoiceHudSnapshot {
   const { live, http, chat, voice, device } = sources;
   const httpActive = http.active;
   const liveActive = live.active;
@@ -175,23 +212,26 @@ export function buildVoiceHudSnapshot(sources: VoiceHudSources): VoiceHudSnapsho
   const notice = (live.error ?? '').trim() || (http.phase === 'error' ? (http.feedback ?? '').trim() : '');
 
   if (mode === 'http') {
+    const rawCaption = lastRoleText(http.transcript, 'assistant');
     return {
       mode,
       active,
       task: clip(lastRoleText(http.transcript, 'user'), 300),
       status: clip((http.activity ?? '').trim() || (http.feedback ?? '').trim() || phaseLabel(http.phase, http.listening), 120),
-      caption: clip(lastRoleText(http.transcript, 'assistant'), 800),
+      caption: settings.captions && rawCaption.length <= REPLY_CAPTION_LIMIT ? rawCaption : '',
       listening: http.listening,
       stop: http.phase === 'paused' ? 'resume' : 'stop',
       canEnd: true,
       device: desktopBadge(device),
       notice: clip(notice, 300),
+      settings,
     };
   }
 
   if (mode === 'realtime') {
     const task = clip(lastRoleText(live.transcript, 'user') || live.userText.trim(), 300);
-    const caption = clip(lastRoleText(live.transcript, 'assistant') || live.assistantText.trim(), 800);
+    const rawCaption = lastRoleText(live.transcript, 'assistant') || live.assistantText.trim();
+    const caption = settings.captions && rawCaption.length <= REPLY_CAPTION_LIMIT ? rawCaption : '';
     return {
       mode,
       active,
@@ -203,6 +243,7 @@ export function buildVoiceHudSnapshot(sources: VoiceHudSources): VoiceHudSnapsho
       canEnd: true,
       device: desktopBadge(device),
       notice: clip(notice, 300),
+      settings,
     };
   }
 
@@ -211,7 +252,8 @@ export function buildVoiceHudSnapshot(sources: VoiceHudSources): VoiceHudSnapsho
     const task = clip((chat.tasks.active?.text ?? '').trim()
       || lastMessageText(chat.messages, 'user')
       || (speaking ? voice.liveText.trim() : ''), 300);
-    const caption = clip(lastMessageText(chat.messages, 'assistant'), 800);
+    const rawCaption = lastMessageText(chat.messages, 'assistant');
+    const caption = settings.captions && rawCaption.length <= REPLY_CAPTION_LIMIT ? rawCaption : '';
     const status = clip(chat.tasks.active?.stopping
       ? '正在停止'
       : (chat.subtask ?? '').trim()
@@ -227,6 +269,7 @@ export function buildVoiceHudSnapshot(sources: VoiceHudSources): VoiceHudSnapsho
       canEnd: false,
       device: desktopBadge(device),
       notice: clip(notice, 300),
+      settings,
     };
   }
 
@@ -241,5 +284,6 @@ export function buildVoiceHudSnapshot(sources: VoiceHudSources): VoiceHudSnapsho
     canEnd: false,
     device: desktopBadge(device),
     notice: clip(notice, 300),
+    settings,
   };
 }

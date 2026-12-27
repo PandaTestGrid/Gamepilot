@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { App } from '@/App';
 import { AiCursorOverlay } from '@/components/AiCursorOverlay';
 import { VoiceHudOverlay } from '@/components/VoiceHudOverlay';
+import { VoiceInkOverlay } from '@/components/VoiceInkOverlay';
 import '@/index.css';
 import { AppErrorBoundary, reportReactError } from '@/layout/shell/AppErrorBoundary';
 import { StartupApp } from '@/layout/shell/StartupApp';
@@ -28,6 +29,8 @@ root.render(
         <AiCursorOverlay />
       ) : overlay === 'voice-hud' ? (
         <VoiceHudOverlay />
+      ) : overlay === 'voice-ink' ? (
+        <VoiceInkOverlay />
       ) : readLaunchQuery().launch === 'splash' ? (
         <StartupApp />
       ) : (

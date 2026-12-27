@@ -1,43 +1,68 @@
 /**
- * Main-window side of the voice companion bar. The overlay has its own WebView and
- * Zustand stores, so one bridge publishes read-only snapshots and executes its actions
- * against the real stores (voice session, HTTP automation, Agent queue, window focus).
+ * Main-window side of the foreground overlay. The compact bar and the full-screen ink
+ * layer run in separate WebViews with their own stores, so one bridge publishes snapshots
+ * and executes overlay actions against the real stores (voice session, HTTP automation,
+ * Agent queue, window focus, ink drawer).
  */
 import { dispatchAutomationInput } from '@/lib/ai/automation-input';
 import {
   VOICE_HUD_CHANNEL,
-  buildVoiceHudSnapshot,
   isVoiceHudMessage,
   type VoiceHudAction,
   type VoiceHudMessage,
   type VoiceHudSnapshot,
+  buildVoiceHudSnapshot,
 } from '@/lib/voice/hud-state';
+import { isInkColor, isInkTool } from '@/lib/voice/ink';
 import { useChatStore } from '@/stores/chat.store';
 import { useDeviceStore } from '@/stores/device.store';
 import { useDualBrainStore } from '@/stores/dualBrain.store';
 import { useHttpAutomationStore } from '@/stores/httpAutomation.store';
 import { useLiveVideoStore } from '@/stores/liveVideo.store';
+import { useToastStore } from '@/stores/toast.store';
 import { useVoiceHudStore } from '@/stores/voiceHud.store';
 import { useVoiceStore } from '@/stores/voice.store';
 
-import { focusVoiceHudMainWindow, openVoiceHudWindow, setVoiceHudVisible } from './voice-hud';
+import {
+  closeVoiceHudWindow,
+  focusVoiceHudMainWindow,
+  hideInkVoiceWindow,
+  openVoiceHudWindow,
+  showInkVoiceWindow,
+} from './voice-hud';
 
 export function voiceHudSnapshot(): VoiceHudSnapshot {
-  return buildVoiceHudSnapshot({
-    live: useLiveVideoStore.getState(),
-    http: useHttpAutomationStore.getState(),
-    chat: useChatStore.getState(),
-    voice: useVoiceStore.getState(),
-    device: useDeviceStore.getState(),
-  });
+  const chrome = useVoiceHudStore.getState();
+  return buildVoiceHudSnapshot(
+    {
+      live: useLiveVideoStore.getState(),
+      http: useHttpAutomationStore.getState(),
+      chat: useChatStore.getState(),
+      voice: useVoiceStore.getState(),
+      device: useDeviceStore.getState(),
+    },
+    {
+      captions: chrome.captions,
+      drawerOpen: chrome.drawerOpen,
+      inkEnabled: chrome.inkEnabled,
+      inkTool: chrome.inkTool,
+      inkColor: chrome.inkColor,
+      hasInk: chrome.hasInk,
+    },
+  );
 }
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+export type VoiceHudActionSender = (message: VoiceHudMessage) => void;
+
 /** Execute one overlay action against the live main-window stores. */
-export async function handleVoiceHudAction(action: VoiceHudAction): Promise<{ readonly ok: boolean; readonly message?: string }> {
+export async function handleVoiceHudAction(
+  action: VoiceHudAction,
+  send?: VoiceHudActionSender,
+): Promise<{ readonly ok: boolean; readonly message?: string }> {
   switch (action.type) {
     case 'submit': {
       const text = action.text.trim();
@@ -92,6 +117,9 @@ export async function handleVoiceHudAction(action: VoiceHudAction): Promise<{ re
       return { ok: true };
     }
     case 'focus': {
+      // Leave drawing first so the interactive ink layer stops covering the main window.
+      const overlay = useVoiceHudStore.getState();
+      if (overlay.inkEnabled) overlay.setInkEnabled(false);
       try {
         await focusVoiceHudMainWindow();
         return { ok: true };
@@ -100,11 +128,38 @@ export async function handleVoiceHudAction(action: VoiceHudAction): Promise<{ re
       }
     }
     case 'close': {
-      try {
-        await setVoiceHudVisible(false);
-      } catch {
-        useVoiceHudStore.getState().setVisible(false);
-      }
+      send?.({ kind: 'ink-clear' });
+      useVoiceHudStore.getState().setVisible(false);
+      return { ok: true };
+    }
+    case 'toggle-drawer': {
+      const state = useVoiceHudStore.getState();
+      state.setDrawerOpen(!state.drawerOpen);
+      return { ok: true };
+    }
+    case 'toggle-draw': {
+      const state = useVoiceHudStore.getState();
+      state.setInkEnabled(!state.inkEnabled);
+      return { ok: true };
+    }
+    case 'set-ink-tool': {
+      if (!isInkTool(action.tool)) return { ok: false, message: '未知画笔工具' };
+      useVoiceHudStore.getState().setInkTool(action.tool);
+      return { ok: true };
+    }
+    case 'set-ink-color': {
+      if (!isInkColor(action.color)) return { ok: false, message: '未知画笔颜色' };
+      useVoiceHudStore.getState().setInkColor(action.color);
+      return { ok: true };
+    }
+    case 'clear-ink': {
+      send?.({ kind: 'ink-clear' });
+      useVoiceHudStore.getState().setHasInk(false);
+      return { ok: true };
+    }
+    case 'toggle-captions': {
+      const state = useVoiceHudStore.getState();
+      state.setCaptions(!state.captions);
       return { ok: true };
     }
   }
@@ -114,6 +169,8 @@ export function startVoiceHudBridge(): () => void {
   const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(VOICE_HUD_CHANNEL);
   let disposed = false;
   let seq = 0;
+  let applied = '';
+  let layoutChain = Promise.resolve();
   const seen = new Set<string>();
 
   const send = (message: VoiceHudMessage): void => {
@@ -128,10 +185,49 @@ export function startVoiceHudBridge(): () => void {
   const acknowledge = (id: string, result: { readonly ok: boolean; readonly message?: string }): void => {
     send({ kind: 'ack', id, ok: result.ok, ...(result.message ? { message: result.message } : {}) });
   };
+
+  const applyLayout = async (): Promise<void> => {
+    if (disposed) return;
+    const state = useVoiceHudStore.getState();
+    const signature = `${state.visible}|${state.drawerOpen}|${state.inkEnabled}|${state.hasInk}`;
+    if (signature === applied) return;
+    const wasEmpty = applied === '';
+    applied = signature;
+    if (!state.visible) {
+      if (!wasEmpty) {
+        send({ kind: 'ink-clear' });
+        await hideInkVoiceWindow();
+        await closeVoiceHudWindow();
+      }
+      return;
+    }
+    if (state.inkEnabled) {
+      await closeVoiceHudWindow();
+      await showInkVoiceWindow(true);
+      return;
+    }
+    if (state.hasInk) {
+      await showInkVoiceWindow(false);
+      await openVoiceHudWindow(state.drawerOpen);
+      return;
+    }
+    await hideInkVoiceWindow();
+    await openVoiceHudWindow(state.drawerOpen);
+  };
+  const scheduleLayout = (): void => {
+    layoutChain = layoutChain.then(applyLayout).catch((error: unknown) => {
+      useToastStore.getState().push(messageOf(error), undefined, 'error');
+    });
+  };
+
   const receive = (raw: unknown): void => {
     if (disposed || !isVoiceHudMessage(raw)) return;
     if (raw.kind === 'request') {
       publish();
+      return;
+    }
+    if (raw.kind === 'ink-has') {
+      if (typeof raw.hasInk === 'boolean') useVoiceHudStore.getState().setHasInk(raw.hasInk);
       return;
     }
     if (raw.kind !== 'action' || seen.has(raw.id)) return;
@@ -140,7 +236,7 @@ export function startVoiceHudBridge(): () => void {
       const oldest = seen.values().next().value;
       if (oldest) seen.delete(oldest);
     }
-    void handleVoiceHudAction(raw.action)
+    void handleVoiceHudAction(raw.action, send)
       .then((result) => acknowledge(raw.id, result))
       .catch((error: unknown) => acknowledge(raw.id, { ok: false, message: messageOf(error) }));
   };
@@ -152,13 +248,13 @@ export function startVoiceHudBridge(): () => void {
     useChatStore.subscribe(publish),
     useVoiceStore.subscribe(publish),
     useDeviceStore.subscribe(publish),
+    useVoiceHudStore.subscribe(() => {
+      publish();
+      scheduleLayout();
+    }),
   ];
-  if (useVoiceHudStore.getState().visible) {
-    void openVoiceHudWindow().catch(() => {
-      useVoiceHudStore.getState().setVisible(false);
-    });
-  }
   publish();
+  scheduleLayout();
 
   return () => {
     disposed = true;

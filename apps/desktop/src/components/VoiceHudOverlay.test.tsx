@@ -2,7 +2,12 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { VoiceHudOverlay } from '@/components/VoiceHudOverlay';
-import { VOICE_HUD_CHANNEL, type VoiceHudMessage, type VoiceHudSnapshot } from '@/lib/voice/hud-state';
+import {
+  DEFAULT_VOICE_HUD_SETTINGS,
+  VOICE_HUD_CHANNEL,
+  type VoiceHudMessage,
+  type VoiceHudSnapshot,
+} from '@/lib/voice/hud-state';
 
 class FakeChannel {
   static all: FakeChannel[] = [];
@@ -41,6 +46,7 @@ const base: VoiceHudSnapshot = {
   canEnd: true,
   device: 'Windows 前台控制',
   notice: '',
+  settings: DEFAULT_VOICE_HUD_SETTINGS,
 };
 
 function message(overrides: Partial<VoiceHudSnapshot> = {}): VoiceHudMessage {
@@ -139,6 +145,46 @@ describe('语音画面浮层', () => {
     expect(screen.getByTestId('voice-hud-caption')).toHaveTextContent('请先连接设备');
     expect(screen.getByTestId('voice-hud-caption')).toHaveClass('text-failed');
     expect(screen.getByTestId('voice-hud-status')).toHaveTextContent('出错');
+  });
+
+  it('画笔按钮打开抽屉；抽屉内开关画笔、工具、颜色、字幕与清空', () => {
+    render(<VoiceHudOverlay />);
+    sendState();
+    FakeChannel.posted = [];
+    fireEvent.click(screen.getByTestId('voice-hud-drawer'));
+    expect(actions()).toContainEqual({ type: 'toggle-drawer' });
+
+    sendState({
+      settings: { ...DEFAULT_VOICE_HUD_SETTINGS, drawerOpen: true, inkEnabled: true, inkTool: 'marker', inkColor: 'blue', hasInk: true },
+    });
+    expect(screen.getByTestId('voice-hud-ink-drawer')).toBeInTheDocument();
+    expect(screen.getByTestId('voice-hud-draw-toggle')).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByTestId('voice-hud-tool-marker')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('voice-hud-color-blue')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('voice-hud-clear-ink')).toBeEnabled();
+
+    FakeChannel.posted = [];
+    fireEvent.click(screen.getByTestId('voice-hud-draw-toggle'));
+    fireEvent.click(screen.getByTestId('voice-hud-tool-pen'));
+    fireEvent.click(screen.getByTestId('voice-hud-color-green'));
+    fireEvent.click(screen.getByTestId('voice-hud-captions-toggle'));
+    fireEvent.click(screen.getByTestId('voice-hud-clear-ink'));
+    expect(actions()).toEqual([
+      { type: 'toggle-draw' },
+      { type: 'set-ink-tool', tool: 'pen' },
+      { type: 'set-ink-color', color: 'green' },
+      { type: 'toggle-captions' },
+      { type: 'clear-ink' },
+    ]);
+  });
+
+  it('嵌入全屏画布时不提供窗口拖动区；抽屉在无墨迹时禁用清空', () => {
+    const view = render(<VoiceHudOverlay draggable={false} />);
+    sendState({
+      settings: { ...DEFAULT_VOICE_HUD_SETTINGS, drawerOpen: true, inkEnabled: true, hasInk: false },
+    });
+    expect(view.container.querySelector('[data-tauri-drag-region]')).toBeNull();
+    expect(screen.getByTestId('voice-hud-clear-ink')).toBeDisabled();
   });
 
   it('IME 组合输入和 Shift+Enter 不会提前提交', () => {

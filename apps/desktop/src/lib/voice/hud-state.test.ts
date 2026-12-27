@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildVoiceHudSnapshot, type VoiceHudSources } from './hud-state';
+import { DEFAULT_VOICE_HUD_SETTINGS, buildVoiceHudSnapshot, type VoiceHudSources } from './hud-state';
 
 function sources(overrides: Partial<VoiceHudSources> = {}): VoiceHudSources {
   return {
@@ -96,6 +96,50 @@ describe('语音画面浮层状态', () => {
       listening: true,
       stop: 'stop',
     });
+  });
+
+  it('关闭回复转字幕时不再向浮层输出助手字幕，任务与设置仍保留', () => {
+    const snapshot = buildVoiceHudSnapshot(
+      sources({
+        live: {
+          active: true,
+          phase: 'listening',
+          activity: null,
+          feedback: null,
+          error: null,
+          userText: '打开设置',
+          assistantText: '好的',
+          transcript: [
+            { role: 'user', text: '打开设置' },
+            { role: 'assistant', text: '好的' },
+          ],
+        },
+      }),
+      { ...DEFAULT_VOICE_HUD_SETTINGS, captions: false, inkTool: 'marker', inkColor: 'blue', hasInk: true },
+    );
+    expect(snapshot.caption).toBe('');
+    expect(snapshot.task).toBe('打开设置');
+    expect(snapshot.settings).toMatchObject({ captions: false, inkTool: 'marker', inkColor: 'blue', hasInk: true });
+  });
+
+  it('超过 180 字的长回复不进入画面上字幕，任务仍然保留', () => {
+    const snapshot = buildVoiceHudSnapshot(sources({
+      live: {
+        active: true,
+        phase: 'listening',
+        activity: null,
+        feedback: null,
+        error: null,
+        userText: '解释一下',
+        assistantText: '',
+        transcript: [
+          { role: 'user', text: '解释一下' },
+          { role: 'assistant', text: '长'.repeat(181) },
+        ],
+      },
+    }));
+    expect(snapshot.caption).toBe('');
+    expect(snapshot.task).toBe('解释一下');
   });
 
   it('HTTP 单工暂停时提供“继续”，并带出暂停原因', () => {

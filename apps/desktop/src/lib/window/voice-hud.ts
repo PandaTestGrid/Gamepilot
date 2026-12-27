@@ -1,25 +1,24 @@
-/** Native window commands for the always-on-top voice companion bar. */
+/** Native window commands for the foreground overlay (compact bar + full-screen ink layer). */
 import { invoke } from '@tauri-apps/api/core';
-
-import { useVoiceHudStore } from '@/stores/voiceHud.store';
 
 function isTauri(): boolean {
   return typeof globalThis === 'object' && '__TAURI_INTERNALS__' in globalThis;
 }
 
-export async function openVoiceHudWindow(): Promise<void> {
-  if (isTauri()) await invoke('voice_hud_open');
+export async function openVoiceHudWindow(drawer: boolean): Promise<void> {
+  if (isTauri()) await invoke('voice_hud_open', { drawer });
 }
 
 export async function closeVoiceHudWindow(): Promise<void> {
   if (isTauri()) await invoke('voice_hud_close');
 }
 
-/** Show/hide the native overlay first; only persist `visible` after the window command succeeds. */
-export async function setVoiceHudVisible(visible: boolean): Promise<void> {
-  if (visible) await openVoiceHudWindow();
-  else await closeVoiceHudWindow();
-  useVoiceHudStore.getState().setVisible(visible);
+export async function showInkVoiceWindow(drawing: boolean): Promise<void> {
+  if (isTauri()) await invoke('voice_ink_show', { drawing });
+}
+
+export async function hideInkVoiceWindow(): Promise<void> {
+  if (isTauri()) await invoke('voice_ink_hide');
 }
 
 export async function focusVoiceHudMainWindow(): Promise<void> {
