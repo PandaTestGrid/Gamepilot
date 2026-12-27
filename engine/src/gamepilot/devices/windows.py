@@ -450,6 +450,13 @@ class WindowsWindowController(Controller):
 
     # ---------- 抓图 ----------
 
+    def target_screen_rect(self) -> tuple[float, float, float, float] | None:
+        """Client-area rect in physical desktop pixels (the captured frame's coordinate space)."""
+        target = self._target
+        if target is None or target.minimized:
+            return None
+        return (float(target.client_left), float(target.client_top), float(target.client_width), float(target.client_height))
+
     def _refresh_target(self, api: _Api) -> WinWindow:
         if self._target is None:
             raise RuntimeError("窗口控制器未连接")

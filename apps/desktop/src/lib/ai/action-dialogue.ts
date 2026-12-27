@@ -108,7 +108,7 @@ export class ActionDialogue {
       source === 'partial' ? `用户尚未说完：${goal}。不明确就 noop，不得提交、输入或点击。` :
         source === 'watch' ? `监看事件（${this.watchArmed ? this.watchGoal : '无未完成的操作目标'}）：${input.note ?? ''}。只根据仍未兑现的用户要求处理，不重复已完成目标，其他情况 noop。` :
           `当前用户目标：${goal}。第 ${step} 轮。${input.note ?? ''}`,
-      '返回一条界面操作。回答用 say，结束用 done。不要输出代码块。',
+      '返回界面操作。pen/marker/circle/ellipse/label/clear 是零点击覆盖层标注（不改变界面），可连续输出多行，不算界面操作；其他界面动作一次一条。回答用 say，结束用 done。不要输出代码块。',
     ].join('\n');
     if (!temporary) {
       this.memory.appendUser(request, frames);
@@ -120,12 +120,20 @@ export class ActionDialogue {
     const accepted: string[] = [];
     let terminal = false;
     let seenDelta = false;
+    let inkEmitted = false;
     let result: Promise<FastOutcome> | undefined;
     let spoken = '';
     const consume = (action: ScreenAction): void => {
       assertLive(signal);
       if (terminal) return;
       if (source === 'partial' && !isScreenActionAllowedOnPartial(action, goal, { allowClick: true })) return;
+      if (action.kind === 'ink') {
+        // Overlay marks are zero-click and may be streamed several in one turn before say/done.
+        accepted.push(action.raw);
+        inkEmitted = true;
+        input.ink?.(action.instruction);
+        return;
+      }
       if (action.kind === 'say') {
         if (source === 'watch' && action.text === this.lastAlert) { terminal = true; return; }
         if (source === 'watch') this.lastAlert = action.text;
@@ -158,7 +166,9 @@ export class ActionDialogue {
       assertLive(signal);
       if (!seenDelta && response.content) for (const action of parser.feed(response.content)) consume(action);
       if (!terminal) for (const action of parser.flush()) consume(action);
-      const outcome = await (result ?? Promise.resolve<FastOutcome>(spoken ? { kind: 'answer', text: spoken } : { kind: 'noop', text: '' }));
+      const outcome = await (result ?? Promise.resolve<FastOutcome>(
+        spoken ? { kind: 'answer', text: spoken } : inkEmitted ? { kind: 'done', text: '' } : { kind: 'noop', text: '' },
+      ));
       assertLive(signal);
       const raw = accepted.join('\n') || 'noop';
       if (!temporary || spoken || outcome.kind === 'action') {

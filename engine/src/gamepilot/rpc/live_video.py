@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from ..core.live_frame import capture_live_frame
+from ..core.live_frame import capture_live_frame, target_screen_rect
 from ..core.live_tap import TAP_FORMAT
 from ..core.live_video import LiveVideoConfig, LiveVideoHub
 from ..protocol import (
@@ -17,6 +17,7 @@ from ..protocol import (
     METHOD_LIVE_VIDEO_PUSH_FRAME,
     METHOD_LIVE_VIDEO_START,
     METHOD_LIVE_VIDEO_STOP,
+    METHOD_LIVE_VIDEO_TARGET,
     METHOD_LIVE_VIDEO_TASK_OUTCOME,
     METHOD_LIVE_VIDEO_TOOL_RESULT,
     NOTIFY_LIVE_VIDEO,
@@ -48,6 +49,7 @@ def _default_prompt(device_kind: str = "", *, dual_brain: bool = False) -> str:
             "收到操作后检查时，结合当前画面继续原目标；回执只说明调用结果，不证明界面已达预期。"
             "不能确定时先向用户澄清，禁止重复盲点。用户要求暂停或停止时立刻停止操作。"
             f"{TAP_FORMAT}"
+            "用户要求“画出来/标出来/圈一下/写文字/标记画面上有什么”或需要视觉指示时，在 Windows/macOS 窗口上调用 draw_on_screen：它只在屏幕覆盖层上圈画、写字，不点击也不改变目标界面；坐标 0..1（左上 0,0，右下 1,1）；可连续调用多个（circle 圈按钮/物体、label 写短标注、pen/marker 划线），最后用 say 简短说明并用 done 结束；不要打开画图软件。标注只在屏幕覆盖层显示，不会出现在后续截图里，不要因为截图里看不到就重复画；标注会自动消失，不需要保存图片。"
             "要给用户显示文字时用 say；确认所有要求都完成后用 done，无需回应时用 noop。"
             "不要在动作同一轮里预告完成，也不要把工具名或坐标念出来。"
         )
@@ -74,6 +76,7 @@ def _default_prompt(device_kind: str = "", *, dual_brain: bool = False) -> str:
         "画面上若有用户手绘的红色圈注/线条，是在指代他想操作的元素；"
         "结合语音理解，先确认标注对应的目标，再直接操作。"
         f"{TAP_FORMAT}左右键都用 tap_screen，不把鼠标按键当作键盘按键。"
+        "用户要求“画出来/标出来/圈一下/写文字/标记画面上有什么”或需要视觉指示时，在 Windows/macOS 窗口上调用 draw_on_screen：它只在屏幕覆盖层上圈画、写字，不点击也不改变目标界面；坐标 0..1（左上 0,0，右下 1,1）；可连续调用多个（circle 圈按钮/物体、label 写短标注、pen/marker 划线），最后用 say 简短说明并用 done 结束；不要打开画图软件。标注只在屏幕覆盖层显示，不会出现在后续截图里，不要因为截图里看不到就重复画；标注会自动消失，不需要保存图片。"
         "点击后等工具返回，再看新画面核对目标状态。"
         "发送成功或像素变化不代表目标达成。无变化、无法验证或报错时如实说明，先重新识别，禁止连续盲点。"
         "Windows 游戏持续移动直接调用 key_down 一次，例如一直前进按住 w，左前方追加 a；"
@@ -180,6 +183,10 @@ def register(server: RpcServer, manager: SessionManager) -> None:
             after_ts=after_ts if after_ts is not None else 0,
             timeout_seconds=timeout_ms / 1000,
         )
+
+    @server.method(METHOD_LIVE_VIDEO_TARGET)
+    def _target(params: dict[str, Any]) -> dict[str, Any]:
+        return {"target": target_screen_rect(manager.get(require_str(params, "deviceId")))}
 
     @server.method(METHOD_LIVE_VIDEO_INSTRUCTION)
     def _instruction(params: dict[str, Any]) -> dict[str, Any]:

@@ -10,6 +10,7 @@ import {
   type VoiceHudMessage,
   type VoiceHudSettings,
 } from '@/lib/voice/hud-state';
+import { paintAiInk, type AiInkMark } from '@/lib/voice/ai-ink';
 import { inkColorValue, paintInk, type InkStroke } from '@/lib/voice/ink';
 
 let inkSequence = 0;
@@ -41,10 +42,12 @@ function paintCanvas(canvas: HTMLCanvasElement | null, strokes: readonly InkStro
 
 export function VoiceInkOverlay(): ReactNode {
   const [settings, setSettings] = useState<VoiceHudSettings>(DEFAULT_VOICE_HUD_SETTINGS);
+  const [aiMarks, setAiMarks] = useState<readonly AiInkMark[]>([]);
   const settingsRef = useRef(settings);
   const channel = useRef<BroadcastChannel | null>(null);
   const committedRef = useRef<HTMLCanvasElement>(null);
   const activeCanvasRef = useRef<HTMLCanvasElement>(null);
+  const aiCanvasRef = useRef<HTMLCanvasElement>(null);
   const strokesRef = useRef<InkStroke[]>([]);
   const currentRef = useRef<InkStroke | null>(null);
   const drawingRef = useRef(false);
@@ -66,6 +69,7 @@ export function VoiceInkOverlay(): ReactNode {
       if (message.kind === 'state') {
         settingsRef.current = message.snapshot.settings;
         setSettings(message.snapshot.settings);
+        setAiMarks(message.snapshot.aiInk);
         return;
       }
       if (message.kind === 'ink-clear') {
@@ -88,6 +92,32 @@ export function VoiceInkOverlay(): ReactNode {
       channel.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    const draw = (): void => {
+      const canvas = aiCanvasRef.current;
+      if (!canvas) return;
+      const dpr = Math.max(1, window.devicePixelRatio || 1);
+      const width = Math.max(1, window.innerWidth);
+      const height = Math.max(1, window.innerHeight);
+      const bufferWidth = Math.round(width * dpr);
+      const bufferHeight = Math.round(height * dpr);
+      if (canvas.width !== bufferWidth || canvas.height !== bufferHeight) {
+        canvas.width = bufferWidth;
+        canvas.height = bufferHeight;
+      }
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${height}px`;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, width, height);
+      paintAiInk(ctx, width, height, aiMarks);
+    };
+    draw();
+    window.addEventListener('resize', draw);
+    return () => window.removeEventListener('resize', draw);
+  }, [aiMarks]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -197,6 +227,12 @@ export function VoiceInkOverlay(): ReactNode {
         onPointerLeave={(event) => {
           if (drawingRef.current && event.buttons === 0) finish(event);
         }}
+      />
+      <canvas
+        ref={aiCanvasRef}
+        data-testid="voice-ink-ai"
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 h-full w-full"
       />
       <VoiceHudOverlay draggable={false} escape="none" />
     </div>

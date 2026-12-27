@@ -595,3 +595,14 @@ def test_fc_units_wait_for_committed_ack(monkeypatch: pytest.MonkeyPatch) -> Non
         time.sleep(0.01)
     assert units == ["unit_001", "unit_002", "unit_003"]
     hub.stop(session_id)
+
+def test_realtime_tools_expose_overlay_ink_for_desktop_windows() -> None:
+    from gamepilot.rpc.live_video import _default_prompt
+
+    tools = {tool["function"]["name"]: tool["function"] for tool in live_video._REALTIME_TOOLS}
+    draw = tools["draw_on_screen"]["parameters"]
+    assert draw["required"] == ["shape"]
+    assert set(draw["properties"]["shape"]["enum"]) == {"pen", "marker", "circle", "ellipse", "label", "clear"}
+    assert "draw_on_screen" in _default_prompt("windows", dual_brain=True)
+    assert "draw_on_screen" in _default_prompt("windows", dual_brain=False)
+    assert "draw_on_screen" in _default_prompt("macos", dual_brain=True)

@@ -25,7 +25,7 @@ from websockets.asyncio.client import connect as websocket_connect
 from websockets.exceptions import InvalidStatus
 
 from .live_brain_notice import format_dual_brain_notice
-from .live_device_tools import LIVE_DEVICE_TOOLS
+from .live_device_tools import DRAW_ON_SCREEN_TOOL, LIVE_DEVICE_TOOLS
 from .live_instruction import format_live_instruction, realtime_tools, realtime_turn_content, validate_turn_frame
 from .live_key_tools import HELD_KEY_TOOLS
 from .live_tap import TAP_FORMAT, TAP_TOOL, provider_tap_error, tap_arguments
@@ -201,7 +201,7 @@ _TASK_CONTROL_TOOL = {
         },
     },
 }
-_REALTIME_TOOLS = [*_DEVICE_TOOLS, *LIVE_DEVICE_TOOLS, *HELD_KEY_TOOLS, _DELEGATE_TOOL, _TASK_CONTROL_TOOL]
+_REALTIME_TOOLS = [*_DEVICE_TOOLS, *LIVE_DEVICE_TOOLS, *HELD_KEY_TOOLS, DRAW_ON_SCREEN_TOOL, _DELEGATE_TOOL, _TASK_CONTROL_TOOL]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -217,7 +217,7 @@ def _session_tools(config: LiveVideoConfig) -> list[dict[str, Any]]:
     """The direct bridge uses explicit turn markers instead of task delegation."""
     if not config.dual_brain:
         return _REALTIME_TOOLS
-    return realtime_tools([*_DEVICE_TOOLS, *LIVE_DEVICE_TOOLS, *HELD_KEY_TOOLS])
+    return realtime_tools([*_DEVICE_TOOLS, *LIVE_DEVICE_TOOLS, *HELD_KEY_TOOLS, DRAW_ON_SCREEN_TOOL])
 
 
 @dataclasses.dataclass(frozen=True)

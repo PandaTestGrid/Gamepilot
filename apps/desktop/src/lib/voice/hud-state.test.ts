@@ -287,6 +287,13 @@ describe('语音画面浮层状态', () => {
     expect(buildVoiceHudSnapshot(sources()).bubble).toBeNull();
   });
 
+
+  it('把 AI 标注原样放进快照，未提供时为空气泡数组', () => {
+    const marks = [{ id: 'a', kind: 'stroke' as const, expiresAt: 123, points: [[10, 20], [30, 40]] as const, color: '#ff453a', width: 4, alpha: 1 }];
+    expect(buildVoiceHudSnapshot(sources({ aiInk: { marks } })).aiInk).toBe(marks);
+    expect(buildVoiceHudSnapshot(sources()).aiInk).toEqual([]);
+  });
+
   it('桌面徽标区分前后台控制，非桌宠设备不冒充前台', () => {
     const desktop = (uri: string, id = 'windows:1') => ({
       activeId: id,

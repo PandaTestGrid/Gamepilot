@@ -1,6 +1,7 @@
 /** Pure state projection and message protocol for the on-screen voice companion bar. */
 import { devicePlatform } from '@/lib/ai/live-device-tools';
 
+import type { AiInkMark } from './ai-ink';
 import { DEFAULT_INK_COLOR, DEFAULT_INK_TOOL, type InkTool } from './ink';
 
 export const VOICE_HUD_CHANNEL = 'gamepilot:voice-hud';
@@ -56,6 +57,8 @@ export interface VoiceHudSnapshot {
   readonly settings: VoiceHudSettings;
   /** Latest live dialogue utterance for the left-side conversation bubble. */
   readonly bubble: VoiceHudBubble | null;
+  /** AI-drawn screen marks (pixel coords relative to the ink overlay). */
+  readonly aiInk: readonly AiInkMark[];
 }
 
 export interface VoiceHudTranscriptEntry {
@@ -101,6 +104,10 @@ export interface VoiceHudVoiceSource {
   readonly liveText: string;
 }
 
+export interface VoiceHudAiInkSource {
+  readonly marks: readonly AiInkMark[];
+}
+
 export interface VoiceHudDeviceSource {
   readonly activeId: string;
   readonly devices: readonly {
@@ -117,6 +124,7 @@ export interface VoiceHudSources {
   readonly chat: VoiceHudChatSource;
   readonly voice: VoiceHudVoiceSource;
   readonly device: VoiceHudDeviceSource;
+  readonly aiInk?: VoiceHudAiInkSource;
 }
 
 export type VoiceHudAction =
@@ -225,6 +233,7 @@ export function buildVoiceHudSnapshot(
   settings: VoiceHudSettings = DEFAULT_VOICE_HUD_SETTINGS,
 ): VoiceHudSnapshot {
   const { live, http, chat, voice, device } = sources;
+  const aiInk = sources.aiInk?.marks ?? [];
   const httpActive = http.active;
   const liveActive = live.active;
   const agentActive = chat.busy || Boolean(chat.tasks.active) || chat.tasks.queue.length > 0
@@ -249,6 +258,7 @@ export function buildVoiceHudSnapshot(
       notice: clip(notice, 300),
       settings,
       bubble,
+      aiInk,
     };
   }
 
@@ -272,6 +282,7 @@ export function buildVoiceHudSnapshot(
       notice: clip(notice, 300),
       settings,
       bubble,
+      aiInk,
     };
   }
 
@@ -302,6 +313,7 @@ export function buildVoiceHudSnapshot(
       notice: clip(notice, 300),
       settings,
       bubble,
+      aiInk,
     };
   }
 
@@ -318,5 +330,6 @@ export function buildVoiceHudSnapshot(
     notice: clip(notice, 300),
     settings,
     bubble: null,
+    aiInk,
   };
 }

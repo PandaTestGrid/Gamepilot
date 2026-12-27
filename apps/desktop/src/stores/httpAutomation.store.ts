@@ -13,6 +13,7 @@ import { LiveTaskRunner, taskCommand } from '@/lib/ai/live-task-runner';
 import { ensureAutomationConsent } from '@/lib/ai/automation-consent';
 import { redactSecrets } from '@/lib/ai/redact';
 import { compositeMarkupJpeg } from '@/lib/device/screen-markup';
+import { applyForegroundInk, recordForegroundTarget } from '@/lib/ai/foreground-ink';
 import { useScreenMarkupStore } from '@/stores/screenMarkup.store';
 import { LiveInputTranscript } from '@/lib/voice/live-input-transcription';
 import { startVoiceRecording, type VoiceRecorder } from '@/lib/voice/recorder';
@@ -118,6 +119,7 @@ export const useHttpAutomationStore = create<HttpAutomationState>((set, get) => 
         if (after) await abortableDelay(180, requestSignal);
         if (requestSignal.aborted) throw new DOMException('已取消', 'AbortError');
         const frame = await liveVideoFrame(deviceId, after?.index, after?.ts);
+        if (frame.target) recordForegroundTarget(deviceId, frame.target);
         guard();
         if (requestSignal.aborted) throw new DOMException('已取消', 'AbortError');
         if (after && (frame.index <= after.index || frame.ts <= after.ts)) throw new Error('动作后没有新画面，已停止以避免重复操作');
@@ -171,6 +173,7 @@ export const useHttpAutomationStore = create<HttpAutomationState>((set, get) => 
             return { content, after: { dataUrl: '', index: source?.index ?? -1, ts: Date.now() / 1000 } };
           } finally { requestSignal.removeEventListener('abort', abort); }
         },
+        ink: (instruction) => { applyForegroundInk(deviceId, instruction); },
         cancelActions: () => writer.stopAndDrain(''),
         report: (update) => { if (current()) report(update); },
         history: archive,

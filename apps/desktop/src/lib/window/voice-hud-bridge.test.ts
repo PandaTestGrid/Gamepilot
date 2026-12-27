@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }));
 vi.mock('@/lib/ai/automation-input', () => ({ dispatchAutomationInput: mocks.dispatch }));
 
+import { useAiInkStore } from '@/stores/aiInk.store';
 import { useChatStore } from '@/stores/chat.store';
 import { useDeviceStore } from '@/stores/device.store';
 import { useDualBrainStore } from '@/stores/dualBrain.store';
@@ -15,6 +16,7 @@ import { useHttpAutomationStore } from '@/stores/httpAutomation.store';
 import { useLiveVideoStore } from '@/stores/liveVideo.store';
 import { useVoiceHudStore } from '@/stores/voiceHud.store';
 import { useVoiceStore } from '@/stores/voice.store';
+import { buildAiInkMarks } from '@/lib/voice/ai-ink';
 import { VOICE_HUD_CHANNEL } from '@/lib/voice/hud-state';
 
 import { handleVoiceHudAction, startVoiceHudBridge } from './voice-hud-bridge';
@@ -77,6 +79,7 @@ function resetStores(): void {
     visible: false, captions: true, drawerOpen: false, inkEnabled: false,
     inkTool: 'pen', inkColor: 'red', hasInk: false,
   });
+  useAiInkStore.getState().clear();
   useDeviceStore.setState({
     activeId: 'windows:1',
     devices: [{ id: 'windows:1', name: 'Game', uri: 'Windows:///?hwnd=1&post=global', kind: 'windows', status: 'connected', resolution: [1280, 720], fps: 20, windowed: true, capabilities: { multiTouch: false, maxTouchPoints: 0 } }],
@@ -341,6 +344,40 @@ describe('语音浮层主窗口桥', () => {
       await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_bubble_hide'), { timeout: 1500 });
     } finally {
       stop();
+    }
+  });
+
+  it('AI 标注出现时显示穿透画布层，清空后隐藏且不移动浮层', async () => {
+    const stop = startVoiceHudBridge();
+    try {
+      const overlay = new FakeChannel(VOICE_HUD_CHANNEL);
+      useVoiceHudStore.setState({ visible: true });
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_hud_open', { drawer: false }));
+      mocks.invoke.mockClear();
+      FakeChannel.posted = [];
+
+      useAiInkStore.getState().addMarks(buildAiInkMarks(
+        { shape: 'label', x: 0.5, y: 0.5, text: '手机在这里' },
+        { x: 0, y: 0, width: 800, height: 600 },
+        { now: Date.now(), prefix: 'ai-test' },
+      ));
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_ink_show', { drawing: false }));
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_hud_open', { drawer: false }));
+      expect(mocks.invoke).not.toHaveBeenCalledWith('voice_ink_show', { drawing: true });
+      await vi.waitFor(() => {
+        const latest = [...FakeChannel.posted].reverse().find((message) => (message as { kind?: string }).kind === 'state') as { snapshot: { aiInk: unknown[] } };
+        expect(latest.snapshot.aiInk).toHaveLength(1);
+      });
+      mocks.invoke.mockClear();
+
+      overlay.postMessage({ kind: 'action', id: 'clear-ai', action: { type: 'clear-ink' } });
+      await vi.waitFor(() => expect(useAiInkStore.getState().marks).toHaveLength(0));
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_ink_hide'));
+      await vi.waitFor(() => expect(FakeChannel.posted).toContainEqual({ kind: 'ack', id: 'clear-ai', ok: true }));
+      expect(FakeChannel.posted).toContainEqual({ kind: 'ink-clear' });
+    } finally {
+      stop();
+      useAiInkStore.getState().clear();
     }
   });
 

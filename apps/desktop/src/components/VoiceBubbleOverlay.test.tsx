@@ -49,6 +49,7 @@ const snapshot: VoiceHudSnapshot = {
   notice: '',
   settings: DEFAULT_VOICE_HUD_SETTINGS,
   bubble: { role: 'user', text: 'hello hello，帮我画出我的手机在哪。' },
+  aiInk: [],
 };
 
 let remote: FakeChannel;

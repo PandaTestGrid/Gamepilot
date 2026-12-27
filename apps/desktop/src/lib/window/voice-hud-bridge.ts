@@ -5,6 +5,7 @@
  * Agent queue, window focus, ink drawer).
  */
 import { dispatchAutomationInput } from '@/lib/ai/automation-input';
+import { setUserInkClearer } from '@/lib/ai/foreground-ink';
 import {
   VOICE_HUD_CHANNEL,
   isVoiceHudMessage,
@@ -14,6 +15,7 @@ import {
   buildVoiceHudSnapshot,
 } from '@/lib/voice/hud-state';
 import { isInkColor, isInkTool } from '@/lib/voice/ink';
+import { useAiInkStore } from '@/stores/aiInk.store';
 import { useChatStore } from '@/stores/chat.store';
 import { useDeviceStore } from '@/stores/device.store';
 import { useDualBrainStore } from '@/stores/dualBrain.store';
@@ -34,6 +36,7 @@ import {
 
 export function voiceHudSnapshot(): VoiceHudSnapshot {
   const chrome = useVoiceHudStore.getState();
+  const hasAiInk = useAiInkStore.getState().marks.length > 0;
   return buildVoiceHudSnapshot(
     {
       live: useLiveVideoStore.getState(),
@@ -41,6 +44,7 @@ export function voiceHudSnapshot(): VoiceHudSnapshot {
       chat: useChatStore.getState(),
       voice: useVoiceStore.getState(),
       device: useDeviceStore.getState(),
+      aiInk: useAiInkStore.getState(),
     },
     {
       captions: chrome.captions,
@@ -48,7 +52,7 @@ export function voiceHudSnapshot(): VoiceHudSnapshot {
       inkEnabled: chrome.inkEnabled,
       inkTool: chrome.inkTool,
       inkColor: chrome.inkColor,
-      hasInk: chrome.hasInk,
+      hasInk: chrome.hasInk || hasAiInk,
     },
   );
 }
@@ -130,6 +134,7 @@ export async function handleVoiceHudAction(
     }
     case 'close': {
       send?.({ kind: 'ink-clear' });
+      useAiInkStore.getState().clear();
       useVoiceHudStore.getState().setVisible(false);
       return { ok: true };
     }
@@ -155,6 +160,7 @@ export async function handleVoiceHudAction(
     }
     case 'clear-ink': {
       send?.({ kind: 'ink-clear' });
+      useAiInkStore.getState().clear();
       useVoiceHudStore.getState().setHasInk(false);
       return { ok: true };
     }
@@ -276,12 +282,14 @@ export function startVoiceHudBridge(options: VoiceHudBridgeOptions = {}): () => 
   const applyLayout = async (): Promise<void> => {
     if (disposed) return;
     const state = useVoiceHudStore.getState();
-    const signature = `${state.visible}|${state.drawerOpen}|${state.inkEnabled}`;
+    const hasAiInk = useAiInkStore.getState().marks.length > 0;
+    const signature = `${state.visible}|${state.drawerOpen}|${state.inkEnabled}|${hasAiInk ? '1' : ''}`;
     if (signature === layoutApplied) return;
     const wasEmpty = layoutApplied === '';
     layoutApplied = signature;
     if (!state.visible) {
       if (!wasEmpty) {
+        if (hasAiInk) useAiInkStore.getState().clear();
         send({ kind: 'ink-clear' });
         await hideInkVoiceWindow();
         await closeVoiceHudWindow();
@@ -293,8 +301,13 @@ export function startVoiceHudBridge(options: VoiceHudBridgeOptions = {}): () => 
       await showInkVoiceWindow(true);
       return;
     }
-    // The full-screen ink layer only exists while drawing; outside drawing mode the
-    // compact bar is the only overlay that can capture clicks, so dragging and closing stay reliable.
+    if (hasAiInk) {
+      // AI marks stay visible click-through while the AI works; the compact bar remains
+      // the only interactive surface, so close/drag stay reliable.
+      await showInkVoiceWindow(false);
+      await openVoiceHudWindow(state.drawerOpen);
+      return;
+    }
     await hideInkVoiceWindow();
     await openVoiceHudWindow(state.drawerOpen);
   };
@@ -304,6 +317,10 @@ export function startVoiceHudBridge(options: VoiceHudBridgeOptions = {}): () => 
 
   const sync = (): void => {
     if (disposed) return;
+    if (!useVoiceHudStore.getState().visible && useAiInkStore.getState().marks.length > 0) {
+      useAiInkStore.getState().clear();
+      return;
+    }
     syncBubbleTtl();
     schedulePublish();
     scheduleLayout();
@@ -343,7 +360,12 @@ export function startVoiceHudBridge(options: VoiceHudBridgeOptions = {}): () => 
     useVoiceStore.subscribe(sync),
     useDeviceStore.subscribe(schedulePublish),
     useVoiceHudStore.subscribe(sync),
+    useAiInkStore.subscribe(sync),
   ];
+  setUserInkClearer(() => {
+    send({ kind: 'ink-clear' });
+    useVoiceHudStore.getState().setHasInk(false);
+  });
   syncBubbleTtl();
   publishNow(true);
   scheduleLayout();
@@ -351,6 +373,7 @@ export function startVoiceHudBridge(options: VoiceHudBridgeOptions = {}): () => 
 
   return () => {
     disposed = true;
+    setUserInkClearer(null);
     if (publishTimer !== null) clearTimeout(publishTimer);
     clearBubbleTimer();
     for (const unsubscribe of unsubscribers) unsubscribe();

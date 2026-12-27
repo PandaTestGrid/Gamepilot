@@ -1,12 +1,22 @@
 /** Device control command lines. Parse only; capability dispatch and device writes belong to the caller. */
+import { AI_INK_COLOR_NAMES, type AiInkInstruction } from '@/lib/voice/ai-ink';
+
 export type ScreenAction =
   | { readonly kind: 'tool'; readonly tool: string; readonly argsJson: string; readonly raw: string; readonly verb: string }
   | { readonly kind: 'say' | 'done' | 'noop' | 'escalate'; readonly text: string; readonly raw: string }
-  | { readonly kind: 'wait'; readonly ms: number; readonly raw: string };
+  | { readonly kind: 'wait'; readonly ms: number; readonly raw: string }
+  | { readonly kind: 'ink'; readonly instruction: AiInkInstruction; readonly raw: string };
 
 const MAX_LINE = 16_384;
 const STRING_VERBS = new Set(['say', 'reply', 'answer', 'popup', 'speak', 'type', 'open_app', 'open_url', 'done', 'escalate', 'plan']);
 const NUMERIC_VERBS = new Set(['move', 'click', 'double_click', 'right_click', 'drag', 'scroll', 'mouse_down', 'mouse_up', 'wait']);
+const INK_VERBS: Readonly<Record<string, 'pen' | 'marker' | 'circle' | 'ellipse' | 'label' | 'clear'>> = {
+  pen: 'pen', draw: 'pen', line: 'pen', polyline: 'pen', curve: 'pen',
+  marker: 'marker', highlight: 'marker',
+  circle: 'circle', ellipse: 'ellipse',
+  label: 'label', annotate: 'label',
+  clear: 'clear', clear_ink: 'clear', clear_overlay: 'clear', clear_draw: 'clear',
+};
 
 function stripComment(line: string): string {
   let quote = '';
@@ -77,6 +87,125 @@ function tool(verb: string, name: string, args: Readonly<Record<string, unknown>
   return { kind: 'tool', verb, tool: name, argsJson: JSON.stringify(args), raw };
 }
 
+function inkCoord(raw: string, label: string): number {
+  const value = number(raw);
+  if (value >= 0 && value <= 1 && raw.includes('.')) return value;
+  if (value < 0 || value > 1000) throw new Error(`${label} 必须在 0..1000 范围内`);
+  return value / 1000;
+}
+
+function inkColor(raw: string): string {
+  const value = raw.trim().toLowerCase();
+  if (AI_INK_COLOR_NAMES.includes(value) || /^#[0-9a-f]{6}$/i.test(value)) return value;
+  throw new Error(`未知标注颜色：${raw}`);
+}
+
+function inkTtl(raw: string): number {
+  const value = number(raw);
+  if (!Number.isFinite(value) || value < 0 || value > 60_000) throw new Error('ttl 必须是 0..60000 毫秒');
+  return value;
+}
+
+function inkWidth(raw: string): number {
+  const value = number(raw);
+  if (!Number.isFinite(value) || value < 1 || value > 40) throw new Error('width 必须在 1..40 之间');
+  return value;
+}
+
+/** Split `key=value` tokens from numeric tokens for overlay commands. */
+function inkTokens(body: string): { readonly numbers: string[]; readonly options: Readonly<Record<string, string>> } {
+  const numbers: string[] = [];
+  const options: Record<string, string> = {};
+  for (const token of body.replace(/[()[\]]/g, ' ').split(/[\s,，]+/).filter(Boolean)) {
+    const equals = token.indexOf('=');
+    if (equals < 0) {
+      numbers.push(token);
+      continue;
+    }
+    const key = token.slice(0, equals).trim().toLowerCase();
+    const value = token.slice(equals + 1).trim();
+    if (!key || !value) throw new Error('标注选项格式无效');
+    if (key in options) throw new Error(`重复的标注选项：${key}`);
+    options[key] = value;
+  }
+  return { numbers, options };
+}
+
+function applyInkOptions(
+  instruction: { color?: string; width?: number; ttlMs?: number },
+  options: Readonly<Record<string, string>>,
+  allowed: readonly string[],
+): void {
+  for (const key of Object.keys(options)) {
+    if (!allowed.includes(key)) throw new Error(`不支持的标注选项：${key}`);
+  }
+  if (options.color !== undefined) instruction.color = inkColor(options.color);
+  if (options.width !== undefined) instruction.width = inkWidth(options.width);
+  if (options.ttl !== undefined) instruction.ttlMs = inkTtl(options.ttl);
+  if (options.ttl_ms !== undefined) instruction.ttlMs = inkTtl(options.ttl_ms);
+}
+
+function parseInkLine(shape: 'pen' | 'marker' | 'circle' | 'ellipse' | 'label' | 'clear', body: string, raw: string): ScreenAction {
+  if (shape === 'clear') {
+    if (body.trim()) throw new Error('clear 不接受参数');
+    return { kind: 'ink', instruction: { shape: 'clear' }, raw };
+  }
+  if (shape === 'label') {
+    const match = /^(\S+)\s+(\S+)\s+("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\s*(.*)$/.exec(body.trim());
+    if (!match) throw new Error('label 格式：label X Y "文字" [color=...] [bg=on|off] [ttl=MS]');
+    const x = inkCoord(match[1]!, 'x');
+    const y = inkCoord(match[2]!, 'y');
+    const text = stringBody(match[3]!, false);
+    if (text.length > 80) throw new Error('label 文字最多 80 字');
+    const rest = inkTokens(match[4] ?? '');
+    if (rest.numbers.length) throw new Error('label 文字后面的参数必须为 key=value');
+    for (const key of Object.keys(rest.options)) {
+      if (!['color', 'bg', 'ttl', 'ttl_ms'].includes(key)) throw new Error(`不支持的标注选项：${key}`);
+    }
+    let bg: boolean | undefined;
+    if (rest.options.bg !== undefined) {
+      const value = rest.options.bg.toLowerCase();
+      if (!['on', 'off', 'true', 'false', '1', '0'].includes(value)) throw new Error('bg 必须是 on/off');
+      bg = value === 'on' || value === 'true' || value === '1';
+    }
+    const instruction: AiInkInstruction = { shape: 'label', x, y, text, ...(bg !== undefined ? { bg } : {}) };
+    applyInkOptions(instruction, rest.options, ['color', 'bg', 'ttl', 'ttl_ms']);
+    return { kind: 'ink', instruction, raw };
+  }
+  const { numbers, options } = inkTokens(body);
+  const allowed = shape === 'circle' || shape === 'ellipse'
+    ? ['color', 'width', 'ttl', 'ttl_ms', 'angle']
+    : ['color', 'width', 'ttl', 'ttl_ms'];
+  if (shape === 'pen' || shape === 'marker') {
+    if (numbers.length < 2 || numbers.length % 2 !== 0) throw new Error(`${shape} 需要成对的 X Y 坐标`);
+    if (numbers.length > 160) throw new Error(`${shape} 坐标点过多`);
+    const points: [number, number][] = [];
+    for (let index = 0; index < numbers.length; index += 2) {
+      points.push([inkCoord(numbers[index]!, 'x'), inkCoord(numbers[index + 1]!, 'y')]);
+    }
+    const instruction: AiInkInstruction = { shape, points };
+    applyInkOptions(instruction, options, allowed);
+    return { kind: 'ink', instruction, raw };
+  }
+  const expected = shape === 'circle' ? 3 : 4;
+  if (numbers.length < expected || numbers.length > expected + (shape === 'ellipse' ? 1 : 0)) {
+    throw new Error(shape === 'circle' ? 'circle 格式：circle CX CY R' : 'ellipse 格式：ellipse CX CY RX RY [ANGLE]');
+  }
+  const instruction: AiInkInstruction = shape === 'circle'
+    ? { shape, cx: inkCoord(numbers[0]!, 'cx'), cy: inkCoord(numbers[1]!, 'cy'), r: inkCoord(numbers[2]!, 'r') }
+    : { shape, cx: inkCoord(numbers[0]!, 'cx'), cy: inkCoord(numbers[1]!, 'cy'), rx: inkCoord(numbers[2]!, 'rx'), ry: inkCoord(numbers[3]!, 'ry') };
+  if (shape === 'ellipse') {
+    const angleRaw = options.angle ?? numbers[4];
+    if (angleRaw !== undefined) {
+      const angle = number(angleRaw);
+      if (!Number.isFinite(angle) || Math.abs(angle) > 360) throw new Error('angle 必须在 -360 到 360 度之间');
+      (instruction as { angle?: number }).angle = angle;
+    }
+  }
+  applyInkOptions(instruction, options, allowed);
+  return { kind: 'ink', instruction, raw };
+}
+
 /** Empty/comment/fence lines are null. Malformed or unsupported lines throw rather than being silently skipped. */
 export function parseScreenActionLine(raw: string): ScreenAction | null {
   const line = clean(raw);
@@ -85,6 +214,8 @@ export function parseScreenActionLine(raw: string): ScreenAction | null {
   if (!match) throw new Error('不支持的 动作格式');
   const verb = match[1]!.toLowerCase();
   const body = match[2] ?? '';
+  const inkShape = INK_VERBS[verb];
+  if (inkShape) return parseInkLine(inkShape, body, line);
   if (STRING_VERBS.has(verb)) {
     const empty = verb === 'done' || verb === 'escalate' || verb === 'plan';
     const text = stringBody(body, empty);
@@ -184,7 +315,7 @@ export function isIncompleteSpeech(text: string): boolean {
 }
 
 export function isScreenActionAllowedOnPartial(action: ScreenAction, partialText: string, options: { readonly allowClick?: boolean } = {}): boolean {
-  if (action.kind === 'say' || action.kind === 'noop' || action.kind === 'wait') return true;
+  if (action.kind === 'say' || action.kind === 'noop' || action.kind === 'wait' || action.kind === 'ink') return true;
   if (action.kind !== 'tool' || isIncompleteSpeech(partialText) || DESTRUCTIVE_PARTIAL.test(partialText)) return false;
   if (action.tool === 'open_app' || action.tool === 'open_url') return OPEN_INTENT.test(partialText);
   if (action.tool === 'scroll_screen') return /(?:滑|滚动|翻|scroll|swipe)/i.test(partialText);

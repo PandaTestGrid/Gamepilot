@@ -209,3 +209,44 @@ LIVE_DEVICE_TOOLS: list[dict[str, Any]] = [
     MACOS_SHORTCUT_TOOL,
     MOUSE_SCROLL_TOOL,
 ]
+
+DRAW_ON_SCREEN_TOOL: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "draw_on_screen",
+        "description": (
+            "在屏幕覆盖层上圈出、划线或写文字标注，不点击也不改变目标界面；坐标是当前画面归一化 0..1"
+            "（左上 0,0，右下 1,1）。pen/marker 传 points；circle 传 cx,cy,r；ellipse 传 cx,cy,rx,ry,angle；"
+            "label 传 x,y,text；clear 清空全部标注（含用户手绘）。"
+            "用户要求画出来、标出来、圈一下、写文字、标记画面上有什么时直接调用；"
+            "可连续调用多次，最后用 say 告知并用 done 结束。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "shape": {"type": "string", "enum": ["pen", "marker", "circle", "ellipse", "label", "clear"]},
+                "color": {"type": "string", "enum": ["red", "amber", "yellow", "green", "blue", "purple", "white", "black"]},
+                "width": {"type": "number", "minimum": 1, "maximum": 40},
+                "ttlMs": {"type": "integer", "minimum": 1000, "maximum": 20000},
+                "text": {"type": "string", "maxLength": 80},
+                "bg": {"type": "boolean"},
+                "points": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 80,
+                    "items": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number", "minimum": 0, "maximum": 1}},
+                },
+                "x": {"type": "number", "minimum": 0, "maximum": 1},
+                "y": {"type": "number", "minimum": 0, "maximum": 1},
+                "cx": {"type": "number", "minimum": 0, "maximum": 1},
+                "cy": {"type": "number", "minimum": 0, "maximum": 1},
+                "r": {"type": "number", "minimum": 0, "maximum": 1},
+                "rx": {"type": "number", "minimum": 0, "maximum": 1},
+                "ry": {"type": "number", "minimum": 0, "maximum": 1},
+                "angle": {"type": "number", "minimum": -360, "maximum": 360},
+            },
+            "required": ["shape"],
+            "additionalProperties": False,
+        },
+    },
+}

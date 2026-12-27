@@ -276,6 +276,11 @@ pub fn voice_ink_show(app: AppHandle, drawing: bool) -> Result<(), String> {
     window
         .set_always_on_top(true)
         .map_err(|error| format!("设置屏幕画笔置顶失败: {error}"))?;
+    // Click-through AI annotation must never steal focus from the target window; user
+    // drawing mode becomes focusable so the embedded bar and canvas can receive input.
+    if let Err(error) = window.set_focusable(drawing) {
+        log::warn!("设置屏幕画笔聚焦能力失败: {error}");
+    }
     window
         .set_ignore_cursor_events(!drawing)
         .map_err(|error| format!("设置屏幕画笔鼠标穿透失败: {error}"))?;

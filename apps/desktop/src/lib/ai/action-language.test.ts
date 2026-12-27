@@ -132,4 +132,46 @@ describe('partial speech preparation boundaries', () => {
     expect(matchPartialPreparation('打开微信发送消息', 'android')).toBeNull();
     expect(matchPartialPreparation('帮我打开', 'android')).toBeNull();
   });
+
+  it('parses zero-click overlay ink commands with normalized coordinates and options', () => {
+    expect(parseScreenActionLine('pen 100 200 300 400 color=red width=6 ttl=8000')).toMatchObject({
+      kind: 'ink',
+      instruction: { shape: 'pen', points: [[0.1, 0.2], [0.3, 0.4]], color: 'red', width: 6, ttlMs: 8000 },
+    });
+    expect(parseScreenActionLine('draw 500 500 0.6 0.7')).toMatchObject({
+      kind: 'ink', instruction: { shape: 'pen', points: [[0.5, 0.5], [0.6, 0.7]] },
+    });
+    expect(parseScreenActionLine('highlight 100 100 900 100 color=amber')).toMatchObject({
+      kind: 'ink', instruction: { shape: 'marker', color: 'amber' },
+    });
+    expect(parseScreenActionLine('circle 500 500 100 color=blue width=5 ttl=12000')).toMatchObject({
+      kind: 'ink', instruction: { shape: 'circle', cx: 0.5, cy: 0.5, r: 0.1, color: 'blue', width: 5, ttlMs: 12000 },
+    });
+    expect(parseScreenActionLine('ellipse 500 500 100 50 30 color=rose')).toMatchObject({
+      kind: 'ink', instruction: { shape: 'ellipse', cx: 0.5, cy: 0.5, rx: 0.1, ry: 0.05, angle: 30, color: 'rose' },
+    });
+    expect(parseScreenActionLine('label 200 300 "手机在这里" color=amber bg=off ttl=5000')).toMatchObject({
+      kind: 'ink', instruction: { shape: 'label', x: 0.2, y: 0.3, text: '手机在这里', color: 'amber', bg: false, ttlMs: 5000 },
+    });
+    expect(parseScreenActionLine('annotate 100 100 "点这里"')).toMatchObject({
+      kind: 'ink', instruction: { shape: 'label', x: 0.1, y: 0.1, text: '点这里' },
+    });
+    expect(parseScreenActionLine('clear')).toMatchObject({ kind: 'ink', instruction: { shape: 'clear' } });
+    expect(parseScreenActionLine('clear_ink')).toMatchObject({ kind: 'ink', instruction: { shape: 'clear' } });
+    expect(parseScreenActionLines('pen 100 100 900 900\nlabel 500 500 "标记"\nclear')).toHaveLength(3);
+  });
+
+  it('allows overlay ink while the user is still speaking, and fails malformed ink closed', () => {
+    const ink = parseScreenActionLine('circle 500 500 100 color=amber');
+    expect(ink && isScreenActionAllowedOnPartial(ink, '帮我')).toBe(true);
+    expect(() => parseScreenActionLine('circle 500 500 100 color=chartreuse')).toThrow('未知标注颜色');
+    expect(() => parseScreenActionLine('pen 100 200 300')).toThrow('成对');
+    expect(() => parseScreenActionLine('pen 100 200 300 400 bogus=1')).toThrow('不支持的标注选项');
+    expect(() => parseScreenActionLine('circle 500 500')).toThrow('circle 格式');
+    expect(() => parseScreenActionLine('ellipse 500 500 100')).toThrow('ellipse 格式');
+    expect(() => parseScreenActionLine('label 500 500 nothing')).toThrow('label 格式');
+    expect(() => parseScreenActionLine('label 500 500 "x" bg=maybe')).toThrow('bg');
+    expect(() => parseScreenActionLine('clear 1')).toThrow('clear 不接受参数');
+    expect(() => parseScreenActionLine('pen 100 200 300 400 color=')).toThrow('标注选项格式');
+  });
 });

@@ -5,6 +5,7 @@ import { useScreenMarkupStore } from '@/stores/screenMarkup.store';
 import { sessionHandleOrNull } from '@/stores/session/access';
 import { RealtimeLoop, type RealtimeUpdate } from './realtime-loop';
 import { taskCommand, type LiveTaskRunner } from './live-task-runner';
+import { recordForegroundTarget, runForegroundInkInstruction, runForegroundInkTool } from './foreground-ink';
 
 interface SessionOptions {
   sessionId: string;
@@ -31,9 +32,11 @@ export class RealtimeSession {
     this.loop = new RealtimeLoop({
       execute: async (id, tool, args, signal) => {
         this.check(signal);
+        if (tool === 'draw_on_screen') return runForegroundInkTool(deviceId, args);
         writer.acceptInstruction();
         return writer.run(id, tool, args, '正在操作设备');
       },
+      ink: (instruction) => Promise.resolve(runForegroundInkInstruction(deviceId, instruction)),
       cancelActions: () => writer.stopAndDrain(''),
       frameBaseline: () => ({ index: sessionHandleOrNull()?.getState().frames[deviceId]?.index ?? -1, ts: Date.now() / 1000 }),
       captureFresh: async (after, signal) => {
@@ -56,6 +59,7 @@ export class RealtimeSession {
   private async snapshot(index?: number, ts?: number) {
     const { deviceId } = this.options;
     const frame = await liveVideoFrame(deviceId, index, ts);
+    if (frame.target) recordForegroundTarget(deviceId, frame.target);
     const strokes = useScreenMarkupStore.getState().strokes[deviceId] ?? [];
     const jpeg = strokes.length ? await compositeMarkupJpeg(frame.image, strokes) : frame.image;
     if (!/^data:image\/jpeg;base64,.+/.test(jpeg)) throw new Error('未取得有效的设备画面');

@@ -8,6 +8,7 @@ import {
   liveVideoPush,
   liveVideoStart,
   liveVideoStop,
+  liveVideoTarget,
   liveVideoTaskOutcome,
   liveVideoToolResult,
   onEngineNotification,
@@ -26,6 +27,7 @@ import {
   type LiveTranscriptEntry,
 } from '@/lib/ai/live-transcript';
 import { setAiCursorOwner } from '@/lib/window/ai-cursor';
+import { recordForegroundTarget, runForegroundInkTool } from '@/lib/ai/foreground-ink';
 import { compositeMarkupJpeg } from '@/lib/device/screen-markup';
 import { useScreenMarkupStore } from '@/stores/screenMarkup.store';
 import { useDryRunStore } from '@/stores/dryRun.store';
@@ -210,6 +212,12 @@ function clearRuntime(error: string | null = null): void {
 async function currentFrameBase64(deviceId: string): Promise<string> {
   let image: string | null;
   try {
+    const target = await liveVideoTarget(deviceId);
+    if (target?.target) recordForegroundTarget(deviceId, target.target);
+  } catch {
+    // Older engines do not expose the target window rect; screen ink will report unavailable.
+  }
+  try {
     image = await fetchFrameDataUrl(deviceId);
   } catch (error) {
     throw new Error(`读取当前设备画面失败：${messageOf(error)}`, { cause: error });
@@ -294,6 +302,8 @@ function describeToolActivity(payload: LiveVideoEventPayload): string {
       const direction = typeof args.direction === 'string' ? args.direction.toLowerCase() : '';
       return direction === 'down' ? '正在向下滚动…' : '正在向上滚动…';
     }
+    case 'draw_on_screen':
+      return '正在标注画面…';
     case 'delegate_task':
       return 'Agent 正在处理任务…';
     default:
@@ -315,8 +325,17 @@ async function handleRealtimeToolCall(
     if (oldest) handledToolCalls.delete(oldest);
   }
 
-  if (!runner) return;
   const toolName = payload.toolName ?? '';
+  if (toolName === 'draw_on_screen' && !direct) {
+    const content = runForegroundInkTool(useDeviceStore.getState().activeId, payload.arguments || '{}');
+    try {
+      await liveVideoToolResult(sessionId, toolCallId, content);
+    } catch {
+      if (useLiveVideoStore.getState().sessionId === sessionId) useLiveVideoStore.setState({ feedback: '标注结果回传失败' });
+    }
+    return;
+  }
+  if (!runner) return;
   if (direct) {
     const session = direct;
     try { await session.tool(toolCallId, toolName, payload.arguments || '{}'); }

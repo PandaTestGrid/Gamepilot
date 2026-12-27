@@ -403,6 +403,13 @@ class MacWindowController(Controller):
         self._last_frame = frame
         self._connected = True
 
+    def target_screen_rect(self) -> tuple[float, float, float, float] | None:
+        """Window bounds in screen points (the captured frame's coordinate space)."""
+        target = self._target
+        if target is None:
+            return None
+        return (float(target.left), float(target.top), float(target.width), float(target.height))
+
     def _resolve_window(self) -> MacWindow | None:
         # 先 exclude 本进程窗口，匹配失败再 include_own 重试。
         windows = list_windows(include_own=False) or list_windows()

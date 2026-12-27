@@ -1,4 +1,5 @@
 /** Independent realtime action worker and model-turn continuation. No HTTP planner. */
+import type { AiInkInstruction } from '@/lib/voice/ai-ink';
 import { parseScreenActionLine, type ScreenAction } from './action-language';
 
 export interface RealtimeFrame {
@@ -22,6 +23,7 @@ export interface RealtimeDependencies {
   readonly captureFresh: (after: RealtimeBaseline, signal: AbortSignal) => Promise<RealtimeFrame>;
   readonly continueTurn: (frame: RealtimeFrame, prompt: string, signal: AbortSignal) => Promise<void>;
   readonly cancelActions: () => Promise<void>;
+  readonly ink?: (instruction: AiInkInstruction) => Promise<string>;
   readonly report: (update: RealtimeUpdate) => void;
   /** Source sequence at action completion; ts must be Unix seconds, not milliseconds. */
   readonly frameBaseline?: () => RealtimeBaseline;
@@ -53,6 +55,7 @@ const GUI_TOOLS = new Set([
   'move_pointer', 'scroll_screen', 'open_app', 'open_url',
 ]);
 const NON_GUI_TOOLS = new Set(['get_input_state']);
+const OVERLAY_TOOLS = new Set(['draw_on_screen']);
 const MAX_LINE_LENGTH = 16_384;
 const cancelled = (): string => JSON.stringify({ status: 'cancelled', message: '实时目标已更新或停止' });
 const failed = (message: string): string => JSON.stringify({ status: 'error', message });
@@ -183,7 +186,7 @@ export class RealtimeLoop {
         const text = typeof args.text === 'string' ? args.text : typeof args.message === 'string' ? args.message : '';
         return this.bookkeep(goal, turn, { kind: name, text, raw: `${name} ${JSON.stringify(text)}` });
       }
-      if (!GUI_TOOLS.has(name) && !NON_GUI_TOOLS.has(name)) throw new Error(`实时模式不支持工具：${name}`);
+      if (!GUI_TOOLS.has(name) && !NON_GUI_TOOLS.has(name) && !OVERLAY_TOOLS.has(name)) throw new Error(`实时模式不支持工具：${name}`);
       this.report(goal, 'working', 'running', undefined, 'Action');
       const work = this.deps.execute(id, name, json, goal.controller.signal);
       this.actionWork = work;
@@ -195,7 +198,7 @@ export class RealtimeLoop {
         this.report(goal, 'error', 'failed', content);
         return content;
       }
-      if (GUI_TOOLS.has(name)) {
+      if (GUI_TOOLS.has(name) || OVERLAY_TOOLS.has(name)) {
         turn.actedGui = true;
         const source = this.deps.frameBaseline?.();
         turn.after = { index: source?.index ?? -1, ts: Math.max(source?.ts ?? 0, Date.now() / 1000) };
@@ -207,7 +210,7 @@ export class RealtimeLoop {
     return pending;
   }
 
-  private async bookkeep(goal: Goal, turn: ModelTurn, action: Exclude<ScreenAction, { kind: 'tool' }>): Promise<string> {
+  private async bookkeep(goal: Goal, turn: ModelTurn, action: Exclude<ScreenAction, { kind: 'tool' } | { kind: 'ink' }>): Promise<string> {
     turn.anyCommand = true;
     if (action.kind === 'wait') {
       this.actionWork = wait(action.ms, goal.controller.signal);
@@ -236,6 +239,24 @@ export class RealtimeLoop {
     const goal = this.goal;
     if (!goal || !this.current(goal) || goal.turn.closing) return Promise.resolve(cancelled());
     const turn = goal.turn;
+    if (action.kind === 'ink') {
+      return this.enqueue(goal, turn, async () => {
+        turn.anyCommand = true;
+        this.report(goal, 'working', 'running', undefined, 'Action');
+        const content = await (this.deps.ink?.(action.instruction) ?? Promise.resolve(failed('当前模式不支持屏幕标注')));
+        if (!this.current(goal)) return cancelled();
+        if (unsuccessful(content)) {
+          turn.failed = true;
+          turn.text = content;
+          this.report(goal, 'error', 'failed', content);
+          return content;
+        }
+        turn.actedGui = true;
+        const source = this.deps.frameBaseline?.();
+        turn.after = { index: source?.index ?? -1, ts: Math.max(source?.ts ?? 0, Date.now() / 1000) };
+        return content;
+      });
+    }
     return this.enqueue(goal, turn, () => this.bookkeep(goal, turn, action));
   }
 

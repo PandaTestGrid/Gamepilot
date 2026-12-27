@@ -1,6 +1,7 @@
 /** Device-independent HTTP scheduler. The next fast burst starts only after a verification decision. */
 import type { DualBrainDecision, DualBrainTimelineEntry } from './dual-brain-prompt';
 import type { ScreenWatch } from './screen-watch';
+import type { AiInkInstruction } from '@/lib/voice/ai-ink';
 import type { HistoryRecorder } from './history-archive';
 
 export interface AutomationFrame { readonly dataUrl: string; readonly index: number; readonly ts: number }
@@ -23,6 +24,7 @@ export interface FastInput extends Observation {
   source?: 'request' | 'partial' | 'watch';
   execute: (tool: string, json: string) => Promise<string>;
   say?: (text: string) => void;
+  ink?: (instruction: AiInkInstruction) => void;
 }
 export interface ReviewInput extends Observation { trigger: 'verify' }
 export interface HttpAutomationDependencies {
@@ -30,6 +32,7 @@ export interface HttpAutomationDependencies {
   readonly fast: (input: FastInput) => Promise<FastOutcome>;
   readonly slow: (input: ReviewInput) => Promise<DualBrainDecision>;
   readonly execute: (tool: string, json: string, signal: AbortSignal) => Promise<{ content: string; after: AutomationFrame }>;
+  readonly ink?: (instruction: AiInkInstruction) => void;
   readonly cancelActions: () => Promise<void>;
   readonly report: (update: AutomationUpdate) => void;
   readonly watch?: Pick<ScreenWatch, 'actionFinished' | 'userInput' | 'drain' | 'wait'>;
@@ -200,6 +203,7 @@ export class HttpAutomation {
       let signature = '';
       const result = await this.deps.fast({
         goal, frame, frames, step, note: [this.speechHint(), note].filter(Boolean).join(' '), source: trigger, timeline: [...this.timeline], signal, say,
+        ...(this.deps.ink ? { ink: this.deps.ink } : {}),
         execute: async (tool, json) => {
           await this.speechGate(signal);
           if (signature) throw new Error('同一画面不能连续操作');

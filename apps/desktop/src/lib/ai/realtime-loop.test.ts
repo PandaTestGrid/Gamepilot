@@ -351,3 +351,38 @@ describe('realtime bridge source-equivalent model-turn worker (realtime_bridge.p
     expect(f.report.mock.calls.some(([update]) => update.status === 'completed')).toBe(false);
   });
 });
+
+describe('realtime overlay ink', () => {
+  it('allows draw_on_screen as a zero-click overlay tool and keeps the turn alive for follow-up marks', async () => {
+    const f = fixture();
+    await f.loop.startGoal('圈出手机');
+    const content = await f.loop.enqueueTool('draw-1', 'draw_on_screen', '{"shape":"circle","cx":0.5,"cy":0.5,"r":0.1}');
+    expect(JSON.parse(content) as unknown).toMatchObject({ status: 'ok' });
+    expect(f.execute).toHaveBeenCalledWith('draw-1', 'draw_on_screen', '{"shape":"circle","cx":0.5,"cy":0.5,"r":0.1}', expect.any(AbortSignal));
+    await f.loop.turnComplete();
+    expect(f.captureFresh).toHaveBeenCalledOnce();
+    expect(f.continueTurn).toHaveBeenCalledOnce();
+    expect(f.loop.active).toBe(true);
+    await f.loop.enqueueTool('done', 'done', '{"text":"已圈出"}');
+    await f.loop.turnComplete();
+    expect(f.loop.active).toBe(false);
+    expect(f.report.mock.calls.some(([update]) => update.status === 'completed')).toBe(true);
+  });
+
+  it('routes streamed ink command lines to the overlay callback instead of device execution', async () => {
+    const ink = vi.fn(() => Promise.resolve('{"status":"ok","shape":"circle"}'));
+    const f = fixture({ ink });
+    await f.loop.startGoal('圈出手机');
+    f.loop.onTextDelta('circle 500 500 100 color=amber\n');
+    await microtasks();
+    expect(ink).toHaveBeenCalledWith(expect.objectContaining({ shape: 'circle', cx: 0.5, cy: 0.5, r: 0.1, color: 'amber' }));
+    expect(f.execute).not.toHaveBeenCalled();
+    await f.loop.turnComplete();
+    expect(f.captureFresh).toHaveBeenCalledOnce();
+    expect(f.continueTurn).toHaveBeenCalledOnce();
+    expect(f.loop.active).toBe(true);
+    await f.loop.enqueueTool('done', 'done', '{"text":"已圈出"}');
+    await f.loop.turnComplete();
+    expect(f.loop.active).toBe(false);
+  });
+});

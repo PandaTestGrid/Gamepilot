@@ -319,6 +319,7 @@ METHOD_LIVE_VIDEO_PUSH_FRAME = "live.video.push_frame"
 METHOD_LIVE_VIDEO_BRAIN_NOTICE = "live.video.brain_notice"
 METHOD_LIVE_VIDEO_INSTRUCTION = "live.video.instruction"
 METHOD_LIVE_VIDEO_FRAME = "live.video.frame"
+METHOD_LIVE_VIDEO_TARGET = "live.video.target"
 METHOD_LIVE_VIDEO_CONTINUE = "live.video.continue"
 # 单工自动化的持久时间轴与画面回看（只由前端直控会话读写）
 METHOD_AUTOMATION_HISTORY_APPEND = "automation.history.append"

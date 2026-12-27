@@ -210,3 +210,21 @@ def test_grayscale_frame_is_supported() -> None:
     frame.image = np.full((20, 40), 90, dtype=np.uint8)
     result = live_frame.capture_live_frame(FakeSession(frame), timeout_seconds=0)
     assert decode(result).shape == (20, 40, 3)
+
+def test_frame_exposes_target_window_rect_and_rejects_invalid_rects() -> None:
+    class Controller:
+        def __init__(self, rect: tuple[float, float, float, float] | None) -> None:
+            self.rect = rect
+
+        def target_screen_rect(self) -> tuple[float, float, float, float] | None:
+            return self.rect
+
+    session = FakeSession(make_frame())
+    session.controller = Controller((100.0, 60.0, 800.0, 600.0))
+    result = live_frame.capture_live_frame(session, timeout_seconds=0)
+    assert result["target"] == {"x": 100.0, "y": 60.0, "width": 800.0, "height": 600.0}
+
+    session.controller = Controller((0.0, 0.0, 0.0, 600.0))
+    assert live_frame.capture_live_frame(session, timeout_seconds=0)["target"] is None
+    session.controller = Controller(None)
+    assert live_frame.capture_live_frame(session, timeout_seconds=0)["target"] is None

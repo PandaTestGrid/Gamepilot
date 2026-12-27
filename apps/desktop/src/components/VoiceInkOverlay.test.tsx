@@ -47,6 +47,7 @@ const snapshot: VoiceHudSnapshot = {
   device: 'Windows 前台控制',
   notice: '',
   bubble: null,
+  aiInk: [],
   settings: { ...DEFAULT_VOICE_HUD_SETTINGS, drawerOpen: true, inkEnabled: true, hasInk: false },
 };
 

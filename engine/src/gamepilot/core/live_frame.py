@@ -23,6 +23,27 @@ class LiveFrameSession(Protocol):
     _latest_frame: Frame | None
 
 
+def target_screen_rect(session: Any) -> dict[str, float] | None:
+    """Target window rect for overlay coordinates: physical pixels on Windows, points on macOS."""
+    controller = getattr(session, "controller", None)
+    getter = getattr(controller, "target_screen_rect", None)
+    if not callable(getter):
+        return None
+    try:
+        rect = getter()
+    except Exception:
+        return None
+    if not rect or len(rect) != 4:
+        return None
+    try:
+        x, y, width, height = (float(value) for value in rect)
+    except (TypeError, ValueError):
+        return None
+    if not all(math.isfinite(value) for value in (x, y, width, height)) or width <= 0 or height <= 0:
+        return None
+    return {"x": x, "y": y, "width": width, "height": height}
+
+
 def capture_live_frame(
     session: LiveFrameSession,
     *,
@@ -81,4 +102,5 @@ def capture_live_frame(
         "ts": frame.ts,
         "width": int(width),
         "height": int(height),
+        "target": target_screen_rect(session),
     }

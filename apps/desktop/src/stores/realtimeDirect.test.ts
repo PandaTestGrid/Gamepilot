@@ -8,6 +8,8 @@ import { useDualBrainStore } from '@/stores/dualBrain.store';
 import { useDryRunStore } from '@/stores/dryRun.store';
 import { useInputLockStore } from '@/stores/inputLock.store';
 import { useScreenMarkupStore } from '@/stores/screenMarkup.store';
+import { useAiInkStore } from '@/stores/aiInk.store';
+import { recordForegroundTarget, resetForegroundInkState } from '@/lib/ai/foreground-ink';
 
 interface Notification { readonly method: string; readonly params: Record<string, unknown> }
 const mocks = vi.hoisted(() => ({
@@ -18,7 +20,7 @@ const mocks = vi.hoisted(() => ({
   acquire: vi.fn(), release: vi.fn(), cancelControl: vi.fn(), agentTasks: vi.fn(), runStatus: vi.fn(),
   tap: vi.fn(), key: vi.fn(), swipe: vi.fn(), held: vi.fn(), scroll: vi.fn(),
   open: vi.fn(), mediaStop: vi.fn(), interruptOutput: vi.fn(), playPcm: vi.fn(),
-  egress: vi.fn(), onChunk: null as ((pcm: string) => void) | null,
+  egress: vi.fn(), target: vi.fn(() => Promise.resolve({ target: null })), onChunk: null as ((pcm: string) => void) | null,
 }));
 
 vi.mock('@/lib/rpc', async (importOriginal) => ({
@@ -26,7 +28,7 @@ vi.mock('@/lib/rpc', async (importOriginal) => ({
   liveVideoStart: mocks.start, liveVideoPush: mocks.push, liveVideoInterrupt: mocks.interrupt,
   liveVideoStop: mocks.stop, liveVideoInstruction: mocks.instruction, liveVideoContinue: mocks.continuation,
   liveVideoToolResult: mocks.toolResult, liveVideoTaskOutcome: mocks.taskOutcome,
-  liveVideoBrainNotice: mocks.brainNotice, liveVideoFrame: mocks.frame, fetchFrameDataUrl: mocks.fetchFrame,
+  liveVideoBrainNotice: mocks.brainNotice, liveVideoFrame: mocks.frame, liveVideoTarget: mocks.target, fetchFrameDataUrl: mocks.fetchFrame,
   aiChat: mocks.chat, aiChatCancel: mocks.cancelChat, aiStt: mocks.stt, aiSttLocalStatus: mocks.captionStatus,
   acquireAgentControl: mocks.acquire, releaseAgentControl: mocks.release, cancelAgentControl: mocks.cancelControl,
   agentTasks: mocks.agentTasks, runStatus: mocks.runStatus, deviceTap: mocks.tap, deviceKey: mocks.key,
@@ -97,6 +99,8 @@ beforeEach(async () => {
   useChatStore.setState({ permission: 'full', busy: false });
   useDryRunStore.setState({ enabled: false, markers: {} });
   useScreenMarkupStore.setState({ strokes: {} });
+  resetForegroundInkState();
+  useAiInkStore.getState().clear();
   useLiveVideoStore.setState({
     apiKey: 'test-live-key', baseUrl: 'https://generativelanguage.googleapis.com', model: 'gemini-live-test',
     active: false, phase: 'idle', sessionId: null, analyser: null, outputAnalyser: null,
@@ -139,6 +143,8 @@ beforeEach(async () => {
 afterEach(async () => {
   await useLiveVideoStore.getState().stop();
   useDualBrainStore.setState({ enabled: false, sessionId: null });
+  resetForegroundInkState();
+  useAiInkStore.getState().clear();
   vi.restoreAllMocks();
 });
 
@@ -171,6 +177,28 @@ describe('actual liveVideo.store → RealtimeSession → RealtimeLoop integratio
     await vi.waitFor(() => expect(useLiveVideoStore.getState()).toMatchObject({ phase: 'listening', activity: null, feedback: '完成', active: true }));
     expect(mocks.continuation).toHaveBeenCalledOnce();
     expect(submit).not.toHaveBeenCalled();
+    expectNoHttpOrAgent();
+  });
+
+  it('draw_on_screen marks the overlay, ACKs the tool, and keeps the turn alive for follow-up marks', async () => {
+    recordForegroundTarget(DEVICE, { x: 0, y: 0, width: 1000, height: 500 });
+    await typedGoal('圈出手机');
+    call('ink-1', 'draw_on_screen', { shape: 'circle', cx: 0.5, cy: 0.5, r: 0.1, color: 'amber' });
+    expect(await reply('ink-1')).toMatchObject({ status: 'ok', shape: 'circle', marks: 1 });
+    expect(useAiInkStore.getState().marks).toHaveLength(1);
+    expect(useAiInkStore.getState().marks[0]).toMatchObject({ kind: 'stroke', color: '#ffb547' });
+    expect(mocks.tap).not.toHaveBeenCalled();
+    event({ type: 'turn_completed' });
+    await vi.waitFor(() => expect(mocks.continuation).toHaveBeenCalledOnce());
+    call('label-1', 'draw_on_screen', { shape: 'label', x: 0.5, y: 0.4, text: '手机在这里', color: 'amber' });
+    expect(await reply('label-1')).toMatchObject({ status: 'ok', shape: 'label', marks: 1 });
+    expect(useAiInkStore.getState().marks).toHaveLength(2);
+    event({ type: 'turn_completed' });
+    await vi.waitFor(() => expect(mocks.continuation).toHaveBeenCalledTimes(2));
+    call('done-ink', 'done', { text: '已圈出' });
+    await reply('done-ink');
+    event({ type: 'turn_completed' });
+    await vi.waitFor(() => expect(useLiveVideoStore.getState().phase).toBe('listening'));
     expectNoHttpOrAgent();
   });
 

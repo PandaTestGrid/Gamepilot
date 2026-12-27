@@ -37,6 +37,7 @@ const EMPTY: VoiceHudSnapshot = {
   device: '',
   notice: '',
   bubble: null,
+  aiInk: [],
   settings: DEFAULT_VOICE_HUD_SETTINGS,
 };
 

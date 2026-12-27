@@ -24,9 +24,16 @@ function requests(): Request[] { return mocks.chat.mock.calls.map(([request]) =>
 function scripted(scripts: readonly Script[], events: string[] = []) {
   const queue = [...scripts];
   mocks.chat.mockImplementation((request, options) => {
-    const step = queue.shift();
-    if (!step) return Promise.reject(new Error('Fixture request budget exhausted'));
     const mode = (request as Request).automationMode;
+    // Background prefix prefill can race with the next fast/reflect request; match it by
+    // mode (and let a fast request overtake a pending prefill) without relaxing other ordering.
+    let index = 0;
+    if (queue[0]?.mode !== mode && (mode === 'prefill' || queue[0]?.mode === 'prefill')) {
+      const match = queue.findIndex((item) => item.mode === mode);
+      if (match >= 0) index = match;
+    }
+    const [step] = queue.splice(index, 1);
+    if (!step) return Promise.reject(new Error('Fixture request budget exhausted'));
     expect(mode).toBe(step.mode);
     events.push(`model:${mode}`);
     for (const content of step.chunks ?? []) options?.onDelta?.({ requestId: 'fixture', kind: 'delta', content });
@@ -359,7 +366,7 @@ describe('HTTP real scheduler + plain-line dialogue + shared memory', () => {
   });
 
   it('warm-prefills the compacted prefix in the background without blocking or changing the active goal', async () => {
-    const s = integration({}, { contextTokens: 12000, prefill: true });
+    const s = integration({}, { contextTokens: 13000, prefill: true });
     scripted([
       { mode: 'fast', content: 'say "一"\ndone "a"\n' },
       { mode: 'fast', content: 'say "二"\ndone "b"\n' },
@@ -369,12 +376,42 @@ describe('HTTP real scheduler + plain-line dialogue + shared memory', () => {
       { mode: 'prefill', content: '' },
     ]);
     for (const goal of ['第一轮', '第二轮', '第三轮', '第四轮', '第五轮']) await s.runtime.submit(goal);
-    await vi.waitFor(() => expect(requests().map((request) => request.automationMode)).toEqual(['fast', 'fast', 'fast', 'fast', 'fast', 'prefill']));
+    await vi.waitFor(() => {
+      const modes = requests().map((request) => request.automationMode);
+      expect(modes.filter((mode) => mode === 'fast')).toHaveLength(5);
+      expect(modes.filter((mode) => mode === 'prefill')).toHaveLength(1);
+    });
     expect(s.report.mock.calls.some(([update]) => update.phase === 'error')).toBe(false);
-    const prefill = requests()[5]!;
+    const prefill = requests().find((request) => request.automationMode === 'prefill')!;
     expect(prefill.maxTokens).toBeUndefined();
     expect(prefill.tools).toBeUndefined();
     expect(serialized(prefill.messages)).toContain('第五轮');
     expect(s.slow).not.toHaveBeenCalled();
+  });
+});
+
+describe('HTTP overlay ink streaming', () => {
+  it('streams multiple overlay commands before say+done without any device action or slow review', async () => {
+    const ink = vi.fn();
+    const s = integration({ ink });
+    scripted([{ mode: 'fast', content: 'pen 100 100 300 300 color=red\ncircle 500 500 120 color=amber\nlabel 500 700 "手机在这里" color=amber\nsay "画好了"\ndone "已标注"\n' }]);
+    await s.runtime.submit('帮我标出手机在哪里');
+    expect(ink.mock.calls.map(([instruction]) => (instruction as { shape: string }).shape)).toEqual(['pen', 'circle', 'label']);
+    expect(ink.mock.calls[2]?.[0]).toMatchObject({ shape: 'label', text: '手机在这里', x: 0.5, y: 0.7 });
+    expect(s.execute).not.toHaveBeenCalled();
+    expect(s.slow).not.toHaveBeenCalled();
+    expect(s.report).toHaveBeenCalledWith({ assistant: '画好了' });
+    expect(s.report).toHaveBeenCalledWith({ phase: 'listening', activity: null, feedback: '已完成' });
+  });
+
+  it('treats an ink-only fast response as a completed drawing turn', async () => {
+    const ink = vi.fn();
+    const s = integration({ ink });
+    scripted([{ mode: 'fast', content: 'marker 100 500 900 500 color=amber\n' }]);
+    await s.runtime.submit('把这一行高亮一下');
+    expect(ink).toHaveBeenCalledWith(expect.objectContaining({ shape: 'marker', color: 'amber' }));
+    expect(s.execute).not.toHaveBeenCalled();
+    expect(s.slow).not.toHaveBeenCalled();
+    expect(s.report).toHaveBeenCalledWith({ phase: 'listening', activity: null, feedback: '已完成' });
   });
 });
