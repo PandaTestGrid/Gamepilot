@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AiVoiceConversation } from '@/layout/ai/composer/AiVoiceConversation';
+import { useVoiceModelStore } from '@/stores/voiceModel.store';
 
 const waveform = vi.hoisted(() => ({ props: null as Record<string, unknown> | null }));
 vi.mock('@/components/ui/live-waveform', () => ({
@@ -27,6 +28,7 @@ const props = {
 beforeEach(() => {
   vi.clearAllMocks();
   waveform.props = null;
+  useVoiceModelStore.setState({ protocol: 'realtime' });
 });
 
 describe('麦克风语音对话', () => {
@@ -92,5 +94,13 @@ describe('麦克风语音对话', () => {
     expect(screen.getByTestId('ai-voice-conversation')).toHaveAttribute('data-phase', 'replying');
     expect(screen.getByRole('status')).toHaveTextContent('AI 回复中…');
     expect(waveform.props).toEqual(expect.objectContaining({ active: false, processing: true }));
+  });
+
+  it('HTTP LLM 协议下只保留麦克风语音入口，不启动实时双工', () => {
+    useVoiceModelStore.setState({ protocol: 'http' });
+    render(<AiVoiceConversation {...props} />);
+
+    expect(screen.getByRole('button', { name: '开始语音对话' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '开始音视频双工' })).toBeNull();
   });
 });

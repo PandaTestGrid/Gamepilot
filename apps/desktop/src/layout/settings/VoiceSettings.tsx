@@ -1,165 +1,66 @@
-/** Settings → Voice: speech recognition and realtime duplex use separate, always-available entries. */
-import type { ReactNode } from 'react';
+/** Settings → Voice: protocol/API card, speech-recognition card, and the apply footer. */
+import { useState, type ReactNode } from 'react';
 
-import { LiveVoiceSettings } from '@/layout/settings/LiveVoiceSettings';
-import { LocalSttSettings } from '@/layout/settings/LocalSttSettings';
-import {
-  isLocalSttModel,
-  LOCAL_STT_MODEL,
-  type VoiceEarlyMode,
-  type VoiceSttProtocol,
-} from '@/lib/voice/config';
+import { VoiceProtocolSettings } from '@/layout/settings/VoiceProtocolSettings';
+import { VoiceRecognitionSettings } from '@/layout/settings/VoiceRecognitionSettings';
+import { resolveVoiceConfig } from '@/lib/voice/config';
+import { useAiModelsStore } from '@/stores/aiModels.store';
+import { useLiveVideoStore } from '@/stores/liveVideo.store';
+import { useVoiceModelStore } from '@/stores/voiceModel.store';
 import { useVoiceStore } from '@/stores/voice.store';
 
-const inputCls =
-  'h-6 w-full rounded-sm border border-line bg-canvas px-1.5 text-badge text-fg focus:border-brand focus:outline-none';
-
-const PROTOCOLS: ReadonlyArray<{ readonly value: VoiceSttProtocol; readonly label: string }> = [
-  { value: 'auto', label: '自动检测' },
-  { value: 'chat', label: '对话模型听音频' },
-  { value: 'openai', label: 'OpenAI 转写' },
-  { value: 'deepseek', label: 'DeepSeek ASR' },
-  { value: 'local', label: '本地识别（离线）' },
-];
-
-const EARLY_MODES: ReadonlyArray<{ readonly value: VoiceEarlyMode; readonly label: string }> = [
-  { value: 'auto', label: '自动（本地识别才开启）' },
-  { value: 'on', label: '开启' },
-  { value: 'off', label: '关闭' },
-];
-
-function Field({ label, children }: { readonly label: string; readonly children: ReactNode }): ReactNode {
-  return (
-    <label className="block space-y-0.5">
-      <span className="block text-badge text-fg">{label}</span>
-      {children}
-    </label>
-  );
+interface ApplyStatus {
+  readonly kind: 'saved' | 'error';
+  readonly text: string;
 }
 
 export function VoiceSettings(): ReactNode {
-  const model = useVoiceStore((state) => state.model);
-  const protocol = useVoiceStore((state) => state.protocol);
-  const baseUrl = useVoiceStore((state) => state.baseUrl);
-  const apiKey = useVoiceStore((state) => state.apiKey);
-  const language = useVoiceStore((state) => state.language);
-  const early = useVoiceStore((state) => state.early);
-  const speakReplies = useVoiceStore((state) => state.speakReplies);
-  const setSettings = useVoiceStore((state) => state.setSettings);
+  const protocol = useVoiceModelStore((state) => state.protocol);
+  const [status, setStatus] = useState<ApplyStatus | null>(null);
+
+  const apply = (): void => {
+    if (protocol === 'http') {
+      const model = useAiModelsStore.getState().active();
+      if (!model || !model.baseUrl.trim() || !model.model.trim()) {
+        setStatus({ kind: 'error', text: 'HTTP LLM 需要 API Base URL 和视觉模型' });
+        return;
+      }
+      const resolved = resolveVoiceConfig(useVoiceStore.getState(), model);
+      if (!resolved.ok) {
+        setStatus({ kind: 'error', text: resolved.error });
+        return;
+      }
+    } else {
+      const live = useLiveVideoStore.getState();
+      if (!live.baseUrl.trim() || !live.model.trim()) {
+        setStatus({ kind: 'error', text: '实时模型需要 API Base URL 和模型' });
+        return;
+      }
+    }
+    useVoiceModelStore.getState().setProtocol(protocol);
+    setStatus({ kind: 'saved', text: '已保存并应用' });
+  };
 
   return (
     <div className="space-y-3">
-      <section className="space-y-2">
-        <p className="text-badge text-fg">语音识别</p>
-        <Field label="识别方式">
-          <select
-            data-testid="voice-protocol"
-            value={protocol}
-            onChange={(event) => {
-              const next = event.target.value as VoiceSttProtocol;
-              if (next === 'local') {
-                setSettings({ protocol: next, model: LOCAL_STT_MODEL });
-              } else {
-                setSettings(isLocalSttModel(model) ? { protocol: next, model: '' } : { protocol: next });
-              }
-            }}
-            className={inputCls}
-          >
-            {PROTOCOLS.map((item) => (
-              <option key={item.value} value={item.value}>
-                {item.label}
-              </option>
-            ))}
-          </select>
-        </Field>
-
-        {protocol === 'local' ? (
-          <LocalSttSettings />
-        ) : (
-          <>
-            <Field label="识别模型">
-              <input
-                data-testid="voice-model"
-                value={model}
-                placeholder="留空使用当前 AI 模型"
-                onChange={(event) => {
-                  const value = event.target.value;
-                  setSettings(
-                    isLocalSttModel(value) ? { model: value, protocol: 'local' } : { model: value },
-                  );
-                }}
-                className={inputCls}
-              />
-            </Field>
-            <details className="rounded-sm border border-line bg-canvas px-2 py-1.5">
-              <summary className="cursor-pointer text-badge text-dim">识别服务</summary>
-              <div className="mt-2 space-y-2">
-                <Field label="Base URL">
-                  <input
-                    data-testid="voice-base-url"
-                    value={baseUrl}
-                    placeholder="留空用当前 AI 模型"
-                    onChange={(event) => setSettings({ baseUrl: event.target.value })}
-                    className={inputCls}
-                  />
-                </Field>
-                <Field label="API Key">
-                  <input
-                    data-testid="voice-api-key"
-                    type="password"
-                    value={apiKey}
-                    placeholder="留空用当前 AI 模型"
-                    onChange={(event) => setSettings({ apiKey: event.target.value })}
-                    className={inputCls}
-                  />
-                </Field>
-              </div>
-            </details>
-          </>
-        )}
-
-        <Field label="语言">
-          <input
-            data-testid="voice-language"
-            value={language}
-            placeholder="自动检测（如 zh / en）"
-            onChange={(event) => setSettings({ language: event.target.value })}
-            className={inputCls}
-          />
-        </Field>
-        <label className="flex items-center gap-2 text-badge text-fg">
-          <input
-            type="checkbox"
-            data-testid="voice-speak-replies"
-            checked={speakReplies}
-            onChange={(event) => setSettings({ speakReplies: event.target.checked })}
-            className="size-3 accent-[var(--brand)]"
-          />
-          朗读回复
-        </label>
-        <details className="rounded-sm border border-line bg-canvas px-2 py-1.5">
-          <summary className="cursor-pointer text-badge text-dim">识别高级</summary>
-          <div className="mt-2">
-            <Field label="提前识别">
-              <select
-                data-testid="voice-early"
-                value={early}
-                onChange={(event) => setSettings({ early: event.target.value as VoiceEarlyMode })}
-                className={inputCls}
-              >
-                {EARLY_MODES.map((item) => (
-                  <option key={item.value} value={item.value}>
-                    {item.label}
-                  </option>
-                ))}
-              </select>
-            </Field>
-          </div>
-        </details>
-      </section>
-      <section className="space-y-2 border-t border-line pt-2.5">
-        <LiveVoiceSettings />
-      </section>
+      <VoiceProtocolSettings />
+      <VoiceRecognitionSettings />
+      <div className="flex items-center justify-between gap-2">
+        <span
+          data-testid="voice-apply-status"
+          className={status?.kind === 'error' ? 'text-badge text-failed' : 'text-badge text-brand'}
+        >
+          {status?.text ?? '已保存并应用'}
+        </span>
+        <button
+          type="button"
+          data-testid="voice-save-apply"
+          onClick={apply}
+          className="h-6 shrink-0 rounded-sm bg-brand px-2.5 text-badge text-canvas hover:opacity-90"
+        >
+          保存并应用
+        </button>
+      </div>
     </div>
   );
 }

@@ -1,0 +1,79 @@
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it } from 'vitest';
+
+import { VoiceSettings } from '@/layout/settings/VoiceSettings';
+import { useAiModelsStore } from '@/stores/aiModels.store';
+import { useLiveVideoStore } from '@/stores/liveVideo.store';
+import { useVoiceModelStore } from '@/stores/voiceModel.store';
+import { useVoiceStore } from '@/stores/voice.store';
+
+const model = {
+  id: 'vision-model',
+  label: 'DeepSeek V4',
+  baseUrl: 'https://tokenapi.happyelements.net',
+  apiKey: '',
+  model: 'deepseek/deepseek-v4-flash',
+};
+
+beforeEach(() => {
+  window.localStorage.clear();
+  useVoiceModelStore.setState({ protocol: 'realtime' });
+  useAiModelsStore.setState({ models: [model], activeId: model.id });
+  useVoiceStore.setState({ protocol: 'auto', model: '', baseUrl: '', apiKey: '', language: '' });
+  useLiveVideoStore.setState({
+    active: false,
+    phase: 'idle',
+    apiKey: '',
+    baseUrl: 'https://api.modelbest.cn',
+    model: 'MiniCPM-o-5.5',
+  });
+});
+
+describe('HTTP LLM 语音模型设置', () => {
+  it('选择 HTTP LLM 后直接配置当前 AI 模型的地址、视觉模型和 Key', async () => {
+    const user = userEvent.setup();
+    render(<VoiceSettings />);
+
+    await user.click(screen.getByTestId('voice-protocol-http'));
+
+    expect(useVoiceModelStore.getState().protocol).toBe('http');
+    expect(screen.getByTestId('voice-http-base-url')).toHaveValue(
+      'https://tokenapi.happyelements.net',
+    );
+    expect(screen.getByTestId('voice-http-model')).toHaveValue('deepseek/deepseek-v4-flash');
+    expect(screen.queryByTestId('live-video-api-key')).toBeNull();
+
+    await user.clear(screen.getByTestId('voice-http-base-url'));
+    await user.type(screen.getByTestId('voice-http-base-url'), 'https://gateway.example');
+    await user.type(screen.getByTestId('voice-http-api-key'), 'sk-test');
+    const saved = useAiModelsStore.getState().models[0];
+    expect(saved?.baseUrl).toBe('https://gateway.example');
+    expect(saved?.apiKey).toBe('sk-test');
+
+    await user.click(screen.getByTestId('voice-http-api-key-clear'));
+    expect(useAiModelsStore.getState().models[0]?.apiKey).toBe('');
+  });
+
+  it('切回小钢炮恢复实时模型配置', async () => {
+    const user = userEvent.setup();
+    render(<VoiceSettings />);
+    await user.click(screen.getByTestId('voice-protocol-http'));
+
+    await user.click(screen.getByTestId('voice-protocol-modelbest'));
+
+    expect(useVoiceModelStore.getState().protocol).toBe('realtime');
+    expect(await screen.findByTestId('live-video-api-key')).toBeInTheDocument();
+  });
+
+  it('保存并应用时校验 HTTP LLM 所需的 AI 模型', async () => {
+    const user = userEvent.setup();
+    useAiModelsStore.setState({ models: [], activeId: null });
+    render(<VoiceSettings />);
+    await user.click(screen.getByTestId('voice-protocol-http'));
+    expect(screen.getByText(/未配置视觉模型/)).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('voice-save-apply'));
+    expect(screen.getByTestId('voice-apply-status')).toHaveTextContent('HTTP LLM 需要 API Base URL 和视觉模型');
+  });
+});

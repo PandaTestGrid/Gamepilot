@@ -25,7 +25,10 @@ import { isSpeaking, speakReply, stopSpeaking } from '@/lib/voice/tts';
 import { useAiModelsStore } from '@/stores/aiModels.store';
 import { useChatStore } from '@/stores/chat.store';
 import { useLiveVideoStore } from '@/stores/liveVideo.store';
+import { useVoiceModelStore } from '@/stores/voiceModel.store';
 import { useToastStore } from '@/stores/toast.store';
+import { useDeviceStore } from '@/stores/device.store';
+import { annotatedFrameDataUrl } from '@/lib/device/annotated-frame';
 
 const STORAGE_KEY = 'gamepilot.voice.v1';
 const MAX_RECORDING_MS = 60_000;
@@ -350,7 +353,27 @@ export const useVoiceStore = create<VoiceState>()((set, get) => ({
         }
         return;
       }
-      useChatStore.getState().send(text);
+      if (useVoiceModelStore.getState().protocol === 'http') {
+        // HTTP LLM mode is a cascade: local/remote STT -> HTTP vision Agent. Attach the
+        // current screen (with the user's markup) so the model can see what was pointed at.
+        const deviceId = useDeviceStore.getState().activeId;
+        const image = deviceId ? await annotatedFrameDataUrl(deviceId).catch(() => null) : null;
+        if (session !== mine) {
+          return;
+        }
+        const receipt = useChatStore.getState().submitTask({
+          text,
+          ...(image ? { images: [image] } : {}),
+        });
+        if (receipt.status === 'rejected') {
+          toast(receipt.message);
+          if (get().continuous) {
+            set({ continuous: false });
+          }
+        }
+      } else {
+        useChatStore.getState().send(text);
+      }
     } catch (error) {
       if (session === mine) {
         const message = error instanceof Error ? error.message : String(error);

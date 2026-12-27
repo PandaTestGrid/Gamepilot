@@ -2,6 +2,8 @@
 import { Loader2, Mic, Phone, Square } from 'lucide-react';
 import type { ReactNode } from 'react';
 
+import { useVoiceModelStore } from '@/stores/voiceModel.store';
+
 import { LiveWaveform } from '@/components/ui/live-waveform';
 import { cn } from '@/lib/utils';
 
@@ -54,6 +56,7 @@ export function AiVoiceConversation({
   onStopConversation,
 }: AiVoiceConversationProps): ReactNode {
   const phase = phaseOf({ recording, transcribing, continuous, busy });
+  const httpProtocol = useVoiceModelStore((state) => state.protocol === 'http');
   if (phase === null) {
     return (
       <div className="flex shrink-0 items-center gap-1" data-testid="ai-voice-entry">
@@ -67,16 +70,18 @@ export function AiVoiceConversation({
         >
           <Mic className="size-3.5" />
         </button>
-        <button
-          type="button"
-          data-testid="ai-live-call-start"
-          aria-label="开始音视频双工"
-          title="开始音视频双工"
-          onClick={onStartDuplex}
-          className="flex size-6 shrink-0 items-center justify-center rounded-full border border-line text-dim hover:bg-raised hover:text-fg"
-        >
-          <Phone className="size-3.5" />
-        </button>
+        {!httpProtocol ? (
+          <button
+            type="button"
+            data-testid="ai-live-call-start"
+            aria-label="开始音视频双工"
+            title="开始音视频双工"
+            onClick={onStartDuplex}
+            className="flex size-6 shrink-0 items-center justify-center rounded-full border border-line text-dim hover:bg-raised hover:text-fg"
+          >
+            <Phone className="size-3.5" />
+          </button>
+        ) : null}
       </div>
     );
   }
