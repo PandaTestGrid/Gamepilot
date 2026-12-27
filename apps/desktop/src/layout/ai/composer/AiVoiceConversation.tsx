@@ -1,8 +1,7 @@
-/** Separate microphone and phone entries, plus the compact voice-conversation strip. */
+/** Dictation microphone + phone-mode entry, plus the compact dictation strip. */
 import { Loader2, Mic, Phone, Square } from 'lucide-react';
 import type { ReactNode } from 'react';
 
-import { useDualBrainStore } from '@/stores/dualBrain.store';
 import { useVoiceModelStore } from '@/stores/voiceModel.store';
 
 import { LiveWaveform } from '@/components/ui/live-waveform';
@@ -58,32 +57,29 @@ export function AiVoiceConversation({
 }: AiVoiceConversationProps): ReactNode {
   const phase = phaseOf({ recording, transcribing, continuous, busy });
   const httpProtocol = useVoiceModelStore((state) => state.protocol === 'http');
-  const fastSlow = useDualBrainStore((state) => state.enabled);
   if (phase === null) {
     return (
       <div className="flex shrink-0 items-center gap-1" data-testid="ai-voice-entry">
         <button
           type="button"
           data-testid="ai-voice-toggle"
-          aria-label="开始语音对话"
-          title="开始语音对话"
+          aria-label="开始听写"
+          title="语音听写：把你说的话转成文字"
           onClick={onStartConversation}
           className="flex size-6 shrink-0 items-center justify-center rounded-full border border-line text-dim hover:bg-raised hover:text-fg"
         >
           <Mic className="size-3.5" />
         </button>
-        {!httpProtocol || fastSlow ? (
-          <button
-            type="button"
-            data-testid="ai-live-call-start"
-            aria-label={httpProtocol ? '开始单工自动化' : '开始音视频双工'}
-            title={httpProtocol ? '开始单工自动化' : '开始音视频双工'}
-            onClick={onStartDuplex}
-            className="flex size-6 shrink-0 items-center justify-center rounded-full border border-line text-dim hover:bg-raised hover:text-fg"
-          >
-            <Phone className="size-3.5" />
-          </button>
-        ) : null}
+        <button
+          type="button"
+          data-testid="ai-live-call-start"
+          aria-label="开始电话模式"
+          title={httpProtocol ? '电话模式：HTTP 单工直控，通过对话实时控制屏幕' : '电话模式：音视频双工，通过对话实时控制屏幕'}
+          onClick={onStartDuplex}
+          className="flex size-6 shrink-0 items-center justify-center rounded-full border border-line text-dim hover:bg-raised hover:text-fg"
+        >
+          <Phone className="size-3.5" />
+        </button>
       </div>
     );
   }
@@ -92,7 +88,7 @@ export function AiVoiceConversation({
   return (
     <div
       role="group"
-      aria-label="语音对话"
+      aria-label="语音听写"
       data-testid="ai-voice-conversation"
       data-phase={phase}
       className="flex min-h-7 min-w-0 flex-1 items-center gap-2 px-0.5"
@@ -139,8 +135,8 @@ export function AiVoiceConversation({
         <button
           type="button"
           data-testid="ai-voice-toggle"
-          aria-label="结束语音对话"
-          title="结束语音对话"
+          aria-label="结束听写"
+          title="结束听写"
           onClick={onStopConversation}
           className="flex size-6 shrink-0 items-center justify-center rounded-full border border-line text-dim hover:bg-raised hover:text-fg"
         >

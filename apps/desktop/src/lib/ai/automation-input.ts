@@ -39,11 +39,3 @@ export function dispatchAutomationInput(text: string): boolean {
   });
   return true;
 }
-
-/** Global PTT must not open a second recorder during HTTP continuous listening. */
-export function interruptHttpAutomation(state: unknown): boolean {
-  const session = useHttpAutomationStore.getState();
-  if (!session.active) return false;
-  if (state === 'down') session.pause();
-  return true;
-}

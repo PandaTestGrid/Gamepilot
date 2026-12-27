@@ -1,4 +1,4 @@
-/** 语音输入时，AI 输入栏实时显示识别文字，并且不丢失手动草稿。 */
+/** 听写时，AI 输入栏在手动草稿后预览实时文字；识别完成后追加进草稿，不自动发送。 */
 import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -65,7 +65,7 @@ beforeEach(() => {
 });
 
 describe('输入栏语音实时文字', () => {
-  it('说话时显示实时识别结果，结束后恢复手动草稿', async () => {
+  it('说话时在手动草稿后预览实时识别结果，识别完成后追加进草稿', async () => {
     const user = userEvent.setup();
     render(<AiChatPane />);
     const input = screen.getByTestId('ai-chat-input');
@@ -75,18 +75,25 @@ describe('输入栏语音实时文字', () => {
     act(() => {
       useVoiceStore.setState({ recording: true, liveText: '打开设' });
     });
-    expect(input).toHaveValue('打开设');
+    expect(input).toHaveValue('手输草稿 打开设');
     expect(input).toHaveProperty('readOnly', true);
 
     act(() => {
       useVoiceStore.setState({ liveText: '打开设置' });
     });
-    expect(input).toHaveValue('打开设置');
+    expect(input).toHaveValue('手输草稿 打开设置');
 
     act(() => {
       useVoiceStore.setState({ recording: false, transcribing: false, liveText: '' });
     });
     expect(input).toHaveValue('手输草稿');
     expect(input).toHaveProperty('readOnly', false);
+
+    act(() => {
+      useVoiceStore.setState({ dictationText: '打开设置', lastDictation: '打开设置' });
+    });
+    expect(input).toHaveValue('手输草稿 打开设置');
+    expect(useVoiceStore.getState().dictationText).toBe('');
+    expect(useVoiceStore.getState().lastDictation).toBe('打开设置');
   });
 });

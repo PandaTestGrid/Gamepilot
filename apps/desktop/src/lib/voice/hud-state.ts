@@ -103,6 +103,8 @@ export interface VoiceHudVoiceSource {
   readonly transcribing: boolean;
   readonly continuous: boolean;
   readonly liveText: string;
+  /** Latest finished dictation transcript; shown in the bubble until the input is sent. */
+  readonly lastDictation?: string;
 }
 
 export interface VoiceHudAiInkSource {
@@ -236,8 +238,8 @@ export function buildVoiceHudSnapshot(
   const aiInk = sources.aiInk?.marks ?? [];
   const httpActive = http.active;
   const liveActive = live.active;
-  const agentActive = chat.busy || Boolean(chat.tasks.active) || chat.tasks.queue.length > 0
-    || voice.recording || voice.transcribing || voice.continuous;
+  // Dictation is not screen control: it never makes the overlay look like a phone call.
+  const agentActive = chat.busy || Boolean(chat.tasks.active) || chat.tasks.queue.length > 0;
   const active = httpActive || liveActive || agentActive;
   const mode: VoiceHudMode = httpActive ? 'http' : liveActive ? 'realtime' : agentActive ? 'agent' : 'idle';
   const notice = (live.error ?? '').trim() || (http.phase === 'error' ? (http.feedback ?? '').trim() : '');
@@ -286,26 +288,24 @@ export function buildVoiceHudSnapshot(
   }
 
   if (mode === 'agent') {
-    const speaking = voice.recording || voice.transcribing;
-    const task = clip((chat.tasks.active?.text ?? '').trim()
-      || lastMessageText(chat.messages, 'user')
-      || (speaking ? voice.liveText.trim() : ''), 300);
+    const task = clip((chat.tasks.active?.text ?? '').trim() || lastMessageText(chat.messages, 'user'), 300);
     const rawCaption = lastMessageText(chat.messages, 'assistant');
     const caption = settings.captions && rawCaption.length <= REPLY_CAPTION_LIMIT ? rawCaption : '';
     const bubble = bubbleOf('user', voice.liveText)
+      ?? bubbleOf('user', voice.lastDictation ?? '')
       ?? lastBubble(chat.messages)
       ?? bubbleOf('user', chat.tasks.active?.text ?? '');
     const status = clip(chat.tasks.active?.stopping
       ? '正在停止'
       : (chat.subtask ?? '').trim()
-        || (chat.tasks.active ? '正在执行' : chat.busy ? '正在执行' : speaking ? '正在听' : chat.tasks.queue.length ? '排队中' : voice.continuous ? '连续聆听' : '待命'), 120);
+        || (chat.tasks.active ? '正在执行' : chat.busy ? '正在执行' : chat.tasks.queue.length ? '排队中' : '待命'), 120);
     return {
       mode,
       active,
       task,
       status,
       caption,
-      listening: speaking,
+      listening: false,
       stop: 'stop',
       device: desktopBadge(device),
       notice: clip(notice, 300),
@@ -315,6 +315,9 @@ export function buildVoiceHudSnapshot(
     };
   }
 
+  // Idle still carries dictation (and any spoken line) for the bubble; the overlay itself
+  // stays in "待命" and never shows a phone-style "正在听" for the dictation microphone.
+  const idleBubble = bubbleOf('user', voice.liveText) ?? bubbleOf('user', voice.lastDictation ?? '');
   return {
     mode: 'idle',
     active: false,
@@ -326,7 +329,7 @@ export function buildVoiceHudSnapshot(
     device: desktopBadge(device),
     notice: clip(notice, 300),
     settings,
-    bubble: null,
+    bubble: idleBubble,
     aiInk,
   };
 }

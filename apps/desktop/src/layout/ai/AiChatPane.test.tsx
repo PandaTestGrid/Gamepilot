@@ -11,9 +11,12 @@ import { aiChat, fetchFrameDataUrl, listExtensions, runExtensionCommand } from '
 import { useAiModelsStore } from '@/stores/aiModels.store';
 import { useChatStore } from '@/stores/chat.store';
 import { useDeviceStore } from '@/stores/device.store';
+import { useDualBrainStore } from '@/stores/dualBrain.store';
 import { useDryRunStore } from '@/stores/dryRun.store';
+import { useHttpAutomationStore } from '@/stores/httpAutomation.store';
 import { useUiStore } from '@/stores/ui.store';
 import { useVoiceStore } from '@/stores/voice.store';
+import { useVoiceModelStore } from '@/stores/voiceModel.store';
 import { useLiveVideoStore } from '@/stores/liveVideo.store';
 
 vi.mock('@/lib/rpc', async (importOriginal) => {
@@ -61,7 +64,10 @@ beforeEach(() => {
   vi.mocked(runExtensionCommand).mockResolvedValue({ result: null });
   useUiStore.setState({ chatOpen: true, settingsOpen: false });
   useDryRunStore.setState({ enabled: false, markers: {} });
-  useVoiceStore.setState({ recording: false, transcribing: false, continuous: false, analyser: null });
+  useDualBrainStore.setState({ enabled: false });
+  useVoiceModelStore.setState({ protocol: 'realtime' });
+  useHttpAutomationStore.setState({ active: false, phase: 'listening', activity: null, feedback: null, liveText: '', listening: false, transcript: [] } as never);
+  useVoiceStore.setState({ recording: false, transcribing: false, continuous: false, analyser: null, dictationText: '', lastDictation: '' });
   useLiveVideoStore.setState({
     active: false,
     phase: 'idle',
@@ -343,7 +349,7 @@ describe('AI 会话栏', () => {
     const user = userEvent.setup();
     render(<AiChatPane />);
     const composer = screen.getByTestId('ai-chat-composer');
-    const voice = screen.getByRole('button', { name: '开始语音对话' });
+    const voice = screen.getByRole('button', { name: '开始听写' });
     const add = screen.getByRole('button', { name: '添加' });
 
     await user.click(add);
@@ -584,14 +590,14 @@ describe('AI 会话栏', () => {
     expect(runExtensionCommand).not.toHaveBeenCalled();
   });
 
-  it('连续语音收进麦克风对话条，演练状态仍可在外面直接关闭', async () => {
+  it('连续听写收进听写条，演练状态仍可在外面直接关闭', async () => {
     const user = userEvent.setup();
     useDryRunStore.setState({ enabled: true, markers: {} });
     useVoiceStore.setState({ recording: false, transcribing: false, continuous: true, analyser: null });
     render(<AiChatPane />);
     const composer = screen.getByTestId('ai-chat-composer');
     const conversation = screen.getByTestId('ai-voice-conversation');
-    const stopConversation = screen.getByRole('button', { name: '结束语音对话' });
+    const stopConversation = screen.getByRole('button', { name: '结束听写' });
     const dryRun = screen.getByRole('button', { name: '关闭演练模式' });
 
     expect(composer).toContainElement(conversation);
@@ -601,7 +607,7 @@ describe('AI 会话栏', () => {
     expect(screen.queryByRole('button', { name: '关闭连续语音' })).toBeNull();
     expect(screen.getAllByText('演练模式')).toHaveLength(1);
     expect(screen.queryByTestId('ai-voice-mode')).toBeNull();
-    expect(screen.queryByRole('button', { name: '开始音视频双工' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '开始电话模式' })).toBeNull();
 
     await user.click(dryRun);
     expect(useDryRunStore.getState().enabled).toBe(false);
@@ -611,7 +617,7 @@ describe('AI 会话栏', () => {
     await user.click(stopConversation);
     expect(useVoiceStore.getState().continuous).toBe(false);
     expect(screen.queryByTestId('ai-voice-conversation')).toBeNull();
-    expect(screen.getByRole('button', { name: '开始语音对话' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '开始听写' })).toBeInTheDocument();
   });
 
   it('双工执行时回车可以提交指令，不受普通会话 busy 限制', async () => {
@@ -729,11 +735,11 @@ describe('AI 会话栏', () => {
     await user.click(screen.getByRole('button', { name: '结束音视频双工' }));
     expect(screen.queryByTestId('ai-live-call')).toBeNull();
     expect(screen.getByTestId('ai-chat-input')).toHaveValue('稍后再发');
-    expect(screen.getByRole('button', { name: '开始音视频双工' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '开始电话模式' })).toBeInTheDocument();
     submit.mockRestore();
   });
 
-  it('麦克风右侧的电话图标直接开始双工，麦克风仍只开始普通语音', async () => {
+  it('话筒只开始听写；电话按钮按协议进入电话模式', async () => {
     const user = userEvent.setup();
     useAiModelsStore.setState({ models: [MODEL], activeId: MODEL.id });
     useVoiceStore.setState({
@@ -749,8 +755,8 @@ describe('AI 会话栏', () => {
 
     const composer = screen.getByTestId('ai-chat-composer');
     const voiceEntry = screen.getByTestId('ai-voice-entry');
-    const voice = screen.getByRole('button', { name: '开始语音对话' });
-    const phone = screen.getByRole('button', { name: '开始音视频双工' });
+    const voice = screen.getByRole('button', { name: '开始听写' });
+    const phone = screen.getByRole('button', { name: '开始电话模式' });
     expect(composer).toContainElement(voiceEntry);
     expect(voiceEntry).toContainElement(voice);
     expect(voiceEntry).toContainElement(phone);
@@ -766,6 +772,64 @@ describe('AI 会话栏', () => {
     expect(startVoice).toHaveBeenCalledOnce();
     startVoice.mockRestore();
     startLive.mockRestore();
+  });
+
+  it('听写结果只追加进主输入框供编辑，不自动发送；发送走 Agent 并清掉听写气泡', async () => {
+    const user = userEvent.setup();
+    useAiModelsStore.setState({ models: [MODEL], activeId: MODEL.id });
+    const send = vi.spyOn(useChatStore.getState(), 'send').mockImplementation(() => undefined);
+    const submitTask = vi.spyOn(useChatStore.getState(), 'submitTask').mockReturnValue({
+      status: 'running', taskId: 'task-1', completion: Promise.resolve({ status: 'completed', text: '' }),
+    } as never);
+    render(<AiChatPane />);
+    const input = screen.getByTestId('ai-chat-input');
+    await user.type(input, '前缀');
+    act(() => useVoiceStore.setState({ dictationText: '打开设置', lastDictation: '打开设置' }));
+    await waitFor(() => expect(input).toHaveValue('前缀 打开设置'));
+    expect(useVoiceStore.getState().dictationText).toBe('');
+    expect(useVoiceStore.getState().lastDictation).toBe('打开设置');
+    expect(send).not.toHaveBeenCalled();
+    expect(submitTask).not.toHaveBeenCalled();
+
+    await user.type(input, '{Enter}');
+    expect(submitTask).toHaveBeenCalledWith(expect.objectContaining({ text: '前缀 打开设置' }), 'queue');
+    expect(useVoiceStore.getState().lastDictation).toBe('');
+    expect(input).toHaveValue('');
+    submitTask.mockRestore();
+    send.mockRestore();
+  });
+
+  it('听写中主输入框预览已输入内容加实时字幕，发送键不提交', () => {
+    useVoiceStore.setState({ recording: true, transcribing: false, liveText: '正在说的话' });
+    render(<AiChatPane />);
+    const input = screen.getByTestId('ai-chat-input');
+    expect(input).toHaveValue('正在说的话');
+    expect(input).toHaveAttribute('readonly');
+  });
+
+  it('HTTP LLM + 后台 Agent 也能点电话进入 HTTP 单工直控；主输入框回车只进 Agent，不自动开电话', async () => {
+    const user = userEvent.setup();
+    useVoiceModelStore.setState({ protocol: 'http' });
+    useDualBrainStore.setState({ enabled: false });
+    useAiModelsStore.setState({ models: [MODEL], activeId: MODEL.id });
+    const httpStart = vi.spyOn(useHttpAutomationStore.getState(), 'start').mockResolvedValue(undefined);
+    const liveStart = vi.spyOn(useLiveVideoStore.getState(), 'start').mockResolvedValue(undefined);
+    const submitTask = vi.spyOn(useChatStore.getState(), 'submitTask');
+    render(<AiChatPane />);
+
+    const phone = screen.getByRole('button', { name: '开始电话模式' });
+    await user.click(phone);
+    expect(httpStart).toHaveBeenCalledWith(true);
+    expect(liveStart).not.toHaveBeenCalled();
+    httpStart.mockRestore();
+    liveStart.mockRestore();
+
+    // Typing in the main composer is a normal Agent message now, even in direct mode.
+    useDualBrainStore.setState({ enabled: true });
+    await user.type(screen.getByTestId('ai-chat-input'), '打开设置{Enter}');
+    expect(submitTask).toHaveBeenCalledWith(expect.objectContaining({ text: '打开设置' }), 'queue');
+    expect(httpStart).not.toHaveBeenCalled();
+    submitTask.mockRestore();
   });
 
   it('加号菜单支持点击外部和 Esc 关闭，Esc 后焦点回到加号', async () => {

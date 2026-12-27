@@ -34,12 +34,12 @@ beforeEach(() => {
 });
 
 describe('麦克风语音对话', () => {
-  it('麦克风右侧显示电话图标，两个入口分别启动普通语音和双工', async () => {
+  it('听写麦克风右侧显示电话入口，两者分别启动听写和电话模式', async () => {
     const user = userEvent.setup();
     render(<AiVoiceConversation {...props} />);
 
-    const voice = screen.getByRole('button', { name: '开始语音对话' });
-    const phone = screen.getByRole('button', { name: '开始音视频双工' });
+    const voice = screen.getByRole('button', { name: '开始听写' });
+    const phone = screen.getByRole('button', { name: '开始电话模式' });
     expect(voice.parentElement).toBe(phone.parentElement);
     expect(voice.compareDocumentPosition(phone) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByTestId('ai-voice-mode')).toBeNull();
@@ -58,7 +58,7 @@ describe('麦克风语音对话', () => {
     render(<AiVoiceConversation {...props} continuous recording analyser={analyser} />);
 
     expect(screen.getByTestId('ai-voice-conversation')).toHaveAttribute('data-phase', 'listening');
-    expect(screen.queryByRole('button', { name: '开始音视频双工' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '开始电话模式' })).toBeNull();
     expect(screen.getByRole('status')).toHaveTextContent('正在听…');
     expect(waveform.props).toEqual(
       expect.objectContaining({
@@ -73,7 +73,7 @@ describe('麦克风语音对话', () => {
     expect(props.onFinishListening).toHaveBeenCalledOnce();
     expect(props.onStopConversation).not.toHaveBeenCalled();
 
-    await user.click(screen.getByRole('button', { name: '结束语音对话' }));
+    await user.click(screen.getByRole('button', { name: '结束听写' }));
     expect(props.onStopConversation).toHaveBeenCalledOnce();
   });
 
@@ -83,7 +83,7 @@ describe('麦克风语音对话', () => {
 
     await user.click(screen.getByRole('button', { name: '结束收音并识别' }));
     expect(props.onFinishListening).toHaveBeenCalledOnce();
-    expect(screen.queryByRole('button', { name: '结束语音对话' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '结束听写' })).toBeNull();
   });
 
   it('识别和 AI 回复沿用同一个对话条状态', () => {
@@ -98,20 +98,26 @@ describe('麦克风语音对话', () => {
     expect(waveform.props).toEqual(expect.objectContaining({ active: false, processing: true }));
   });
 
-  it('HTTP 快慢脑显示单工自动化入口而非双工协议入口', async () => {
+  it('HTTP LLM 也通过电话按钮进入电话模式，不再显示旧的单工自动化入口', async () => {
     useVoiceModelStore.setState({ protocol: 'http' });
     useDualBrainStore.setState({ enabled: true });
     render(<AiVoiceConversation {...props} />);
-    await userEvent.setup().click(screen.getByRole('button', { name: '开始单工自动化' }));
+    const phone = screen.getByRole('button', { name: '开始电话模式' });
+    expect(phone).toHaveAttribute('title', expect.stringContaining('HTTP 单工直控'));
+    await userEvent.setup().click(phone);
     expect(props.onStartDuplex).toHaveBeenCalledOnce();
-    expect(screen.queryByRole('button', { name: '开始音视频双工' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '开始单工自动化' })).toBeNull();
   });
 
-  it('HTTP LLM 协议下只保留麦克风语音入口，不启动实时双工', () => {
+  it('HTTP LLM + 后台 Agent 时电话按钮仍然存在，点它走同一通电话入口', async () => {
     useVoiceModelStore.setState({ protocol: 'http' });
+    useDualBrainStore.setState({ enabled: false });
     render(<AiVoiceConversation {...props} />);
 
-    expect(screen.getByRole('button', { name: '开始语音对话' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '开始音视频双工' })).toBeNull();
+    expect(screen.getByRole('button', { name: '开始听写' })).toBeInTheDocument();
+    const phone = screen.getByRole('button', { name: '开始电话模式' });
+    await userEvent.setup().click(phone);
+    expect(props.onStartDuplex).toHaveBeenCalledOnce();
+    expect(props.onStartConversation).not.toHaveBeenCalled();
   });
 });

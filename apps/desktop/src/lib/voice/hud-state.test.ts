@@ -240,7 +240,7 @@ describe('语音画面浮层状态', () => {
     });
   });
 
-  it('Agent 语音聆听时用正在说的内容作为任务，并能停止录音', () => {
+  it('听写不进入控屏状态：浮层保持待命，只把正在说的话放进气泡', () => {
     const snapshot = buildVoiceHudSnapshot(sources({
       chat: {
         busy: false,
@@ -248,17 +248,29 @@ describe('语音画面浮层状态', () => {
         messages: [],
         tasks: { active: null, queue: [] },
       },
-      voice: { recording: true, transcribing: false, continuous: false, liveText: '帮我关掉这个窗口' },
+      voice: { recording: true, transcribing: false, continuous: false, liveText: '帮我关掉这个窗口', lastDictation: '上一句' },
     }));
     expect(snapshot).toMatchObject({
-      mode: 'agent',
-      active: true,
-      task: '帮我关掉这个窗口',
-      status: '正在听',
-      listening: true,
-      stop: 'stop',
+      mode: 'idle',
+      active: false,
+      task: '',
+      status: '待命',
+      listening: false,
+      stop: 'none',
+      bubble: { role: 'user', text: '帮我关掉这个窗口' },
     });
     expect(buildVoiceHudSnapshot(sources()).stop).toBe('none');
+
+    const finished = buildVoiceHudSnapshot(sources({
+      voice: { recording: false, transcribing: false, continuous: false, liveText: '', lastDictation: '已识别的一句' },
+    }));
+    expect(finished).toMatchObject({
+      mode: 'idle',
+      active: false,
+      listening: false,
+      stop: 'none',
+      bubble: { role: 'user', text: '已识别的一句' },
+    });
   });
 
   it('实时对话气泡：HTTP 优先显示正在说的用户语音，之后切到最新助手回复', () => {

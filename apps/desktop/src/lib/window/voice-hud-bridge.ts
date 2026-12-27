@@ -72,6 +72,19 @@ export async function handleVoiceHudAction(
     case 'submit': {
       const text = action.text.trim();
       if (!text) return { ok: false, message: '请输入指令' };
+      useVoiceStore.getState().clearDictation();
+      // The bar is part of the phone overlay: while a call is active, typed instructions
+      // belong to that call even if the Agent work mode is selected.
+      const http = useHttpAutomationStore.getState();
+      if (http.active) {
+        http.submit(text);
+        return { ok: true };
+      }
+      const live = useLiveVideoStore.getState();
+      if (live.active) {
+        live.submitInstruction(text);
+        return { ok: true };
+      }
       if (useDualBrainStore.getState().enabled && dispatchAutomationInput(text)) return { ok: true };
       const receipt = useChatStore.getState().submitTask({ text }, 'queue');
       return receipt.status === 'rejected' ? { ok: false, message: receipt.message } : { ok: true };

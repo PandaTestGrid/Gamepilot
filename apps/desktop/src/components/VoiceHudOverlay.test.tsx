@@ -170,6 +170,16 @@ describe('语音画面浮层', () => {
     expect(input).toHaveAttribute('placeholder', '好的');
   });
 
+  it('听写/Agent 模式下气泡关闭时，不在浮层输入框重复显示对话', () => {
+    render(<VoiceHudOverlay />);
+    sendState({
+      mode: 'agent', active: true, task: '后台任务', caption: '后台回复', status: '正在执行', stop: 'stop',
+      bubble: { role: 'user', text: '听写的话' },
+      settings: { ...DEFAULT_VOICE_HUD_SETTINGS, bubbleEnabled: false },
+    });
+    expect(screen.getByTestId('voice-hud-input')).toHaveAttribute('placeholder', '后台回复');
+  });
+
   it('Esc 关闭浮层；抽屉打开时 Esc 先收起抽屉', () => {
     render(<VoiceHudOverlay />);
     sendState();

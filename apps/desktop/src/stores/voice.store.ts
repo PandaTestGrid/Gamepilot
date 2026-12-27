@@ -1,12 +1,12 @@
 /**
- * 语音输入（按住说话）：全局快捷键由引擎的输入监听发出 `voice.ptt`，
- * 前端负责麦克风采集 → 引擎识别（ai.stt）→ 文本发到现有 AI 会话。
+ * 语音听写（话筒 / 全局按住说话）：只负责麦克风采集 → 引擎识别（ai.stt）→ 文字。
+ * 结果放进主窗口输入框供编辑发送；不启动电话、不触发 HTTP/实时控屏、也不发 Agent 任务。
+ * 电话模式有它自己的麦克风（HTTP 连续听 / 实时双工），两者互不干扰。
  *
  * 配置独立保存在本地；Base URL / Key 留空时回退到当前 AI 模型。
  */
 import { create } from 'zustand';
 
-import { dispatchAutomationInput, interruptHttpAutomation } from '@/lib/ai/automation-input';
 import { permissionAutoConfirms } from '@/lib/ai/agent-tool-permissions';
 import { ensureEgressConsent } from '@/lib/ai/egress-consent';
 import { recordTiming } from '@/lib/ai/latency';
@@ -27,11 +27,9 @@ import { startVoiceLiveCaptions, type VoiceLiveCaptionFeed } from '@/lib/voice/v
 import { isSpeaking, speakReply, stopSpeaking } from '@/lib/voice/tts';
 import { useAiModelsStore } from '@/stores/aiModels.store';
 import { useChatStore } from '@/stores/chat.store';
+import { useHttpAutomationStore } from '@/stores/httpAutomation.store';
 import { useLiveVideoStore } from '@/stores/liveVideo.store';
-import { useVoiceModelStore } from '@/stores/voiceModel.store';
 import { useToastStore } from '@/stores/toast.store';
-import { useDeviceStore } from '@/stores/device.store';
-import { annotatedFrameDataUrl } from '@/lib/device/annotated-frame';
 
 const STORAGE_KEY = 'gamepilot.voice.v1';
 const MAX_RECORDING_MS = 60_000;
@@ -81,6 +79,11 @@ interface VoiceState extends VoiceSettings {
   readonly continuous: boolean;
   readonly analyser: AnalyserNode | null;
   readonly liveText: string;
+  /** One-shot final transcript for the composer to append; cleared after consumption. */
+  readonly dictationText: string;
+  /** Latest final transcript (kept for the overlay bubble until the input is sent). */
+  readonly lastDictation: string;
+  readonly clearDictation: () => void;
   readonly setSettings: (patch: Partial<VoiceSettings>) => void;
   readonly startRecording: (options?: { readonly continuous?: boolean }) => Promise<void>;
   readonly stopRecordingAndSend: () => Promise<void>;
@@ -129,7 +132,7 @@ function scheduleContinuousResume(): void {
       continuousTimer = setTimeout(tick, 300);
       return;
     }
-    if (useChatStore.getState().busy || isSpeaking()) {
+    if (isSpeaking()) {
       continuousTimer = setTimeout(tick, 300);
       return;
     }
@@ -145,6 +148,10 @@ export const useVoiceStore = create<VoiceState>()((set, get) => ({
   continuous: false,
   analyser: null,
   liveText: '',
+  dictationText: '',
+  lastDictation: '',
+
+  clearDictation: () => set({ dictationText: '', lastDictation: '' }),
 
   setSettings: (patch) => {
     const next = normalizeLocalSettings({
@@ -175,17 +182,14 @@ export const useVoiceStore = create<VoiceState>()((set, get) => ({
     if (!continuous && get().continuous) {
       return;
     }
+    if (useHttpAutomationStore.getState().active || useLiveVideoStore.getState().active) {
+      toast('电话进行中，直接在电话里说话');
+      return;
+    }
     const activeModel = useAiModelsStore.getState().active();
     const resolved = resolveVoiceConfig(get(), activeModel);
     if (!resolved.ok) {
       toast(resolved.error);
-      if (continuous) {
-        set({ continuous: false });
-      }
-      return;
-    }
-    if (useChatStore.getState().busy) {
-      toast('AI 正在回复，等它结束后再说话');
       if (continuous) {
         set({ continuous: false });
       }
@@ -324,13 +328,6 @@ export const useVoiceStore = create<VoiceState>()((set, get) => ({
         }
         return;
       }
-      if (useChatStore.getState().busy) {
-        toast('AI 正在回复，本次语音未发送');
-        if (get().continuous) {
-          set({ continuous: false });
-        }
-        return;
-      }
       let allowed = false;
       if (resolved.config.protocol === 'local') {
         allowed = true;
@@ -339,7 +336,12 @@ export const useVoiceStore = create<VoiceState>()((set, get) => ({
         confirmAbort = pending;
         const confirmStarted = Date.now();
         try {
-          allowed = await ensureEgressConsent(resolved.config.baseUrl, 'audio', pending.signal);
+          allowed = await ensureEgressConsent(
+            resolved.config.baseUrl,
+            'audio',
+            useChatStore.getState().permission,
+            pending.signal,
+          );
           recordTiming('confirm', Date.now() - confirmStarted, 'audio');
         } finally {
           if (confirmAbort === pending) {
@@ -384,28 +386,9 @@ export const useVoiceStore = create<VoiceState>()((set, get) => ({
         }
         return;
       }
-      if (dispatchAutomationInput(text)) return;
-      if (useVoiceModelStore.getState().protocol === 'http') {
-        // HTTP LLM mode is a cascade: local/remote STT -> HTTP vision Agent. Attach the
-        // current screen (with the user's markup) so the model can see what was pointed at.
-        const deviceId = useDeviceStore.getState().activeId;
-        const image = deviceId ? await annotatedFrameDataUrl(deviceId).catch(() => null) : null;
-        if (session !== mine) {
-          return;
-        }
-        const receipt = useChatStore.getState().submitTask({
-          text,
-          ...(image ? { images: [image] } : {}),
-        });
-        if (receipt.status === 'rejected') {
-          toast(receipt.message);
-          if (get().continuous) {
-            set({ continuous: false });
-          }
-        }
-      } else {
-        useChatStore.getState().send(text);
-      }
+      // Dictation only produces text: the composer appends it to the input; it is sent
+      // by the user (Enter / send) or spoken inside phone mode, never automatically.
+      set({ dictationText: text, lastDictation: text });
     } catch (error) {
       if (session === mine) {
         const message = error instanceof Error ? error.message : String(error);
@@ -468,7 +451,11 @@ export const useVoiceStore = create<VoiceState>()((set, get) => ({
       return;
     }
     if (get().recording || get().transcribing || starting) {
-      toast('正在说话或识别中，稍后再开启语音对话');
+      toast('正在说话或识别中，稍后再开启听写');
+      return;
+    }
+    if (useHttpAutomationStore.getState().active || useLiveVideoStore.getState().active) {
+      toast('电话进行中，直接在电话里说话');
       return;
     }
     set({ continuous: true });
@@ -478,11 +465,9 @@ export const useVoiceStore = create<VoiceState>()((set, get) => ({
   init: async () => {
     const unlisten = await onEngineNotification((notification) => {
       if (notification.method === 'voice.ptt') {
-        if (interruptHttpAutomation(notification.params.state)) return;
-        if (useLiveVideoStore.getState().active) {
-          if (notification.params.state === 'down') useLiveVideoStore.getState().interrupt();
-          return;
-        }
+        // The phone call owns its own microphone; global push-to-talk is dictation only
+        // and must neither interrupt nor feed an active screen-control call.
+        if (useHttpAutomationStore.getState().active || useLiveVideoStore.getState().active) return;
         if (get().continuous) {
           return;
         }

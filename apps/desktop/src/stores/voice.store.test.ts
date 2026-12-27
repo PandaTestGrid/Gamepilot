@@ -1,4 +1,4 @@
-/** 语音输入：全局按住说话 → 录音 → 识别 → 发送到 AI 会话。 */
+/** 语音听写：按住说话/连续听写 → 录音 → 识别 → 文字放进输入框；不触发电话或 Agent。 */
 import { waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -8,6 +8,9 @@ import { startVoiceRecording } from '@/lib/voice/recorder';
 import { speakReply, stopSpeaking } from '@/lib/voice/tts';
 import { useAiModelsStore } from '@/stores/aiModels.store';
 import { useChatStore } from '@/stores/chat.store';
+import { useDualBrainStore } from '@/stores/dualBrain.store';
+import { useHttpAutomationStore } from '@/stores/httpAutomation.store';
+import { useLiveVideoStore } from '@/stores/liveVideo.store';
 import { useToastStore } from '@/stores/toast.store';
 import { useVoiceStore } from '@/stores/voice.store';
 
@@ -76,7 +79,12 @@ beforeEach(() => {
     transcribing: false,
     continuous: false,
     analyser: null,
+    dictationText: '',
+    lastDictation: '',
   });
+  useDualBrainStore.setState({ enabled: false });
+  useHttpAutomationStore.setState({ active: false, phase: 'listening', activity: null, feedback: null, liveText: '', listening: false, transcript: [] } as never);
+  useLiveVideoStore.setState({ active: false, phase: 'idle', activity: null, feedback: null, transcript: [], interrupt: vi.fn(), stop: vi.fn(() => Promise.resolve()) } as never);
   useAiModelsStore.setState({ models: [], activeId: null });
   useChatStore.setState({
     messages: [],
@@ -95,16 +103,27 @@ beforeEach(() => {
 });
 
 describe('语音输入', () => {
-  it('按住：开始录音；松开：识别并发送到会话', async () => {
+  it('按住：开始录音；松开：识别成文字放进输入框，不自动发送', async () => {
     const unlisten = await useVoiceStore.getState().init();
     const send = vi.spyOn(useChatStore.getState(), 'send').mockImplementation(() => undefined);
+    const submitTask = vi.spyOn(useChatStore.getState(), 'submitTask');
     const handler = handlers.at(-1)!;
 
     handler({ method: 'voice.ptt', params: { state: 'down' } });
     await waitFor(() => expect(useVoiceStore.getState().recording).toBe(true));
 
     handler({ method: 'voice.ptt', params: { state: 'up' } });
-    await waitFor(() => expect(send).toHaveBeenCalledWith('打开设置'));
+    await waitFor(() => expect(useVoiceStore.getState().dictationText).toBe('打开设置'));
+    expect(useVoiceStore.getState().lastDictation).toBe('打开设置');
+    expect(send).not.toHaveBeenCalled();
+    expect(submitTask).not.toHaveBeenCalled();
+    expect(useChatStore.getState().messages).toHaveLength(0);
+    expect(ensureEgressConsent).toHaveBeenCalledWith(
+      'https://api.example.test',
+      'audio',
+      'full',
+      expect.anything(),
+    );
     expect(aiStt).toHaveBeenCalledWith(
       expect.objectContaining({
         baseUrl: 'https://api.example.test',
@@ -174,7 +193,6 @@ describe('语音输入', () => {
       }),
     );
     const unlisten = await useVoiceStore.getState().init();
-    const send = vi.spyOn(useChatStore.getState(), 'send').mockImplementation(() => undefined);
     const handler = handlers.at(-1)!;
 
     handler({ method: 'voice.ptt', params: { state: 'down' } });
@@ -186,9 +204,9 @@ describe('语音输入', () => {
     );
 
     handler({ method: 'voice.ptt', params: { state: 'up' } });
-    await waitFor(() => expect(send).toHaveBeenCalledWith('提前结果'));
+    await waitFor(() => expect(useVoiceStore.getState().dictationText).toBe('提前结果'));
+    expect(useVoiceStore.getState().lastDictation).toBe('提前结果');
     expect(aiStt).toHaveBeenCalledTimes(1);
-    send.mockRestore();
     unlisten();
   });
 
@@ -260,7 +278,7 @@ describe('语音输入', () => {
     unlisten();
   });
 
-  it('连续语音：静音结束自动发送，回复结束后继续听', async () => {
+  it('连续听写：静音结束把文字放进输入框并继续听，不自动发送', async () => {
     const send = vi.spyOn(useChatStore.getState(), 'send').mockImplementation(() => undefined);
 
     useVoiceStore.getState().toggleContinuous();
@@ -269,9 +287,10 @@ describe('语音输入', () => {
     expect(typeof options?.onSilenceEnd).toBe('function');
 
     options?.onSilenceEnd?.();
-    await waitFor(() => expect(send).toHaveBeenCalledWith('打开设置'));
+    await waitFor(() => expect(useVoiceStore.getState().dictationText).toBe('打开设置'));
     await waitFor(() => expect(vi.mocked(startVoiceRecording)).toHaveBeenCalledTimes(2));
     expect(useVoiceStore.getState().continuous).toBe(true);
+    expect(send).not.toHaveBeenCalled();
 
     vi.mocked(stopSpeaking).mockClear();
     useVoiceStore.getState().toggleContinuous();
@@ -340,19 +359,17 @@ describe('语音输入', () => {
       apiKey: '',
     });
     const unlisten = await useVoiceStore.getState().init();
-    const send = vi.spyOn(useChatStore.getState(), 'send').mockImplementation(() => undefined);
     const handler = handlers.at(-1)!;
 
     handler({ method: 'voice.ptt', params: { state: 'down' } });
     await waitFor(() => expect(useVoiceStore.getState().recording).toBe(true));
     handler({ method: 'voice.ptt', params: { state: 'up' } });
 
-    await waitFor(() => expect(send).toHaveBeenCalledWith('打开设置'));
+    await waitFor(() => expect(useVoiceStore.getState().dictationText).toBe('打开设置'));
     expect(ensureEgressConsent).not.toHaveBeenCalled();
     expect(aiStt).toHaveBeenCalledWith(
       expect.objectContaining({ protocol: 'local', model: 'sensevoice:int8', baseUrl: '' }),
     );
-    send.mockRestore();
     unlisten();
   });
 
@@ -376,6 +393,47 @@ describe('语音输入', () => {
     );
     expect(send).not.toHaveBeenCalled();
     send.mockRestore();
+    unlisten();
+  });
+
+  it('听写不会启动 HTTP/实时电话，也不把文字交给 Agent', async () => {
+    useDualBrainStore.setState({ enabled: true });
+    const httpStart = vi.spyOn(useHttpAutomationStore.getState(), 'start').mockResolvedValue(undefined);
+    const liveStart = vi.spyOn(useLiveVideoStore.getState(), 'start').mockResolvedValue(undefined);
+    const submitTask = vi.spyOn(useChatStore.getState(), 'submitTask');
+    const unlisten = await useVoiceStore.getState().init();
+    const handler = handlers.at(-1)!;
+
+    handler({ method: 'voice.ptt', params: { state: 'down' } });
+    await waitFor(() => expect(useVoiceStore.getState().recording).toBe(true));
+    handler({ method: 'voice.ptt', params: { state: 'up' } });
+    await waitFor(() => expect(useVoiceStore.getState().dictationText).toBe('打开设置'));
+
+    expect(httpStart).not.toHaveBeenCalled();
+    expect(liveStart).not.toHaveBeenCalled();
+    expect(submitTask).not.toHaveBeenCalled();
+    httpStart.mockRestore();
+    liveStart.mockRestore();
+    submitTask.mockRestore();
+    unlisten();
+  });
+
+  it('电话进行中：按住说话和连续听写都不抢麦克风、不打断电话', async () => {
+    const interrupt = vi.fn();
+    useLiveVideoStore.setState({ active: true, phase: 'listening', interrupt } as never);
+    const unlisten = await useVoiceStore.getState().init();
+    const handler = handlers.at(-1)!;
+
+    handler({ method: 'voice.ptt', params: { state: 'down' } });
+    handler({ method: 'voice.ptt', params: { state: 'up' } });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(startVoiceRecording).not.toHaveBeenCalled();
+    expect(interrupt).not.toHaveBeenCalled();
+    expect(useVoiceStore.getState().recording).toBe(false);
+
+    useVoiceStore.getState().toggleContinuous();
+    expect(useVoiceStore.getState().continuous).toBe(false);
+    expect(useToastStore.getState().toasts.at(-1)?.message).toBe('电话进行中，直接在电话里说话');
     unlisten();
   });
 });

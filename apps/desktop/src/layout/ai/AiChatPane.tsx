@@ -30,7 +30,7 @@ import { AiLiveCall } from './call/AiLiveCall';
 import { AiHttpAutomationCall } from './call/AiHttpAutomationCall';
 import { useHttpAutomationStore } from '@/stores/httpAutomation.store';
 import { useDualBrainStore } from '@/stores/dualBrain.store';
-import { dispatchAutomationInput, startAutomationConversation } from '@/lib/ai/automation-input';
+import { startAutomationConversation } from '@/lib/ai/automation-input';
 import { AiTaskQueue } from './tasks/AiTaskQueue';
 import { AiTaskSendControls } from './tasks/AiTaskSendControls';
 import { useSlashCommands, type SlashCommandItem } from './composer/use-slash-commands';
@@ -97,7 +97,6 @@ export function AiChatPane(): ReactNode {
   const fastSlow = useDualBrainStore((state) => state.enabled);
   const protocol = useVoiceModelStore((state) => state.protocol);
   const realtimeModel = useLiveVideoStore((state) => state.model);
-  const liveStart = useLiveVideoStore((state) => state.start);
   const [draft, setDraft] = useState('');
   const [pluginMode, setPluginMode] = useState(false);
   const [menuIndex, setMenuIndex] = useState(0);
@@ -113,7 +112,10 @@ export function AiChatPane(): ReactNode {
   const addMenuRef = useRef<HTMLDivElement>(null);
   const voiceConversationActive = recording || transcribing || continuous;
   const voiceListening = recording || transcribing;
-  const composerValue = voiceListening ? liveText : draft;
+  // Dictation keeps what is already typed and previews the ongoing recognition after it.
+  const composerValue = voiceListening
+    ? [draft.trimEnd(), liveText].filter(Boolean).join(' ')
+    : draft;
   const slash = useMemo(() => matchSlashToken(draft), [draft]);
   const slashCommands = useSlashCommands(pluginMode, dryRun);
   const slashMatches = useMemo(
@@ -157,6 +159,19 @@ export function AiChatPane(): ReactNode {
     setPluginMode(false);
     requestAnimationFrame(() => inputRef.current?.focus());
   };
+  // Dictation only fills the composer for editing; it never sends or touches screen automation.
+  // Subscribe outside React state so each finished transcript is appended exactly once.
+  useEffect(() => useVoiceStore.subscribe((state, previous) => {
+    if (!state.dictationText || state.dictationText === previous.dictationText) return;
+    const text = state.dictationText;
+    useVoiceStore.setState({ dictationText: '' });
+    setDraft((current) => {
+      const base = current.trimEnd();
+      return base ? `${base} ${text}` : text;
+    });
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }), []);
+
   const activeModeChips = (
     <AiComposerActiveModes dryRun={dryRun} onDryRunOff={toggleDryRun}
       onPluginModeOff={pluginMode ? closePluginMode : undefined} />
@@ -196,11 +211,7 @@ export function AiChatPane(): ReactNode {
 
   const submit = (mode: AgentTaskMode = 'queue'): void => {
     if (!draft.trim() && !screenshot) return;
-    if (fastSlow && !pluginMode && screenshot) {
-      useToastStore.getState().push('直控使用当前设备画面。请移除附件，或选择后台 Agent 分析附件。');
-      return;
-    }
-    if (!pluginMode && !screenshot && dispatchAutomationInput(draft)) { setDraft(''); clearScreenshot(); return; }
+    useVoiceStore.getState().clearDictation();
     const receipt = submitTask({
       text: draft,
       ...(screenshot ? { images: [screenshot] } : {}),
@@ -219,15 +230,12 @@ export function AiChatPane(): ReactNode {
   const reasoningEffort = normalizeReasoningEffort(activeModel?.reasoningEffort);
   const startVoiceConversation = (): void => {
     setAddMenuOpen(false);
-    if (fastSlow) {
-      void startAutomationConversation().catch((error: unknown) => useToastStore.getState().push(error instanceof Error ? error.message : String(error)));
-    } else toggleContinuous();
+    toggleContinuous();
   };
   const startLiveCall = (): void => {
     setAddMenuOpen(false);
-    if (fastSlow) {
-      void startAutomationConversation().catch((error: unknown) => useToastStore.getState().push(error instanceof Error ? error.message : String(error)));
-    } else void liveStart();
+    useVoiceStore.getState().clearDictation();
+    void startAutomationConversation().catch((error: unknown) => useToastStore.getState().push(error instanceof Error ? error.message : String(error)));
   };
   const stats = useMemo(() => {
     const userTurns = messages.filter((message) => message.role === 'user').length;
@@ -497,7 +505,7 @@ export function AiChatPane(): ReactNode {
                         ? '识别中…'
                         : pluginMode
                           ? '描述要创建的插件…'
-                          : fastSlow ? (protocol === 'http' ? '单工直控 · 输入设备指令' : '双工直控 · 输入设备指令') : '发消息或创建任务，/ 调用指令'
+                          : '发消息或创建任务，/ 调用指令'
                   }
                   spellCheck={false}
                   aria-autocomplete="list"

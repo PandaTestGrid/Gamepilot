@@ -73,7 +73,7 @@ function resetStores(): void {
   } as never);
   useVoiceStore.setState({
     recording: false, transcribing: false, continuous: false, liveText: '',
-    cancelRecording: vi.fn(),
+    dictationText: '', lastDictation: '', cancelRecording: vi.fn(),
   } as never);
   useVoiceHudStore.setState({
     visible: false, captions: true, bubbleEnabled: true, drawerOpen: false, inkEnabled: false,
@@ -332,6 +332,46 @@ describe('语音浮层主窗口桥', () => {
       } as never);
       await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_bubble_show'));
       await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_bubble_hide'), { timeout: 1500 });
+    } finally {
+      stop();
+    }
+  });
+
+  it('电话进行中 HUD 输入按当前电话分流，并清掉听写气泡；主输入框不再抢自动化', async () => {
+    useDualBrainStore.setState({ enabled: true });
+    const httpSubmit = vi.fn();
+    useHttpAutomationStore.setState({ active: true, submit: httpSubmit } as never);
+    useVoiceStore.setState({ lastDictation: '听写的一句' });
+    expect(await handleVoiceHudAction({ type: 'submit', text: '打开设置' })).toEqual({ ok: true });
+    expect(httpSubmit).toHaveBeenCalledWith('打开设置');
+    expect(useVoiceStore.getState().lastDictation).toBe('');
+    expect(mocks.dispatch).not.toHaveBeenCalled();
+
+    useHttpAutomationStore.setState({ active: false } as never);
+    const liveSubmit = vi.fn();
+    useLiveVideoStore.setState({ active: true, submitInstruction: liveSubmit } as never);
+    expect(await handleVoiceHudAction({ type: 'submit', text: '往后滑' })).toEqual({ ok: true });
+    expect(liveSubmit).toHaveBeenCalledWith('往后滑');
+    expect(mocks.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('听写文字也能进气泡：浮层可见时显示最新听写，发送/输入清空后气泡隐藏', async () => {
+    const stop = startVoiceHudBridge();
+    try {
+      const overlay = new FakeChannel(VOICE_HUD_CHANNEL);
+      useVoiceHudStore.getState().setVisible(true);
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_hud_open', { drawer: false }));
+      mocks.invoke.mockClear();
+      useVoiceStore.setState({ lastDictation: '帮我打开设置' });
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_bubble_show'));
+      await vi.waitFor(() => {
+        const latest = [...FakeChannel.posted].reverse().find((message) => (message as { kind?: string }).kind === 'state') as { snapshot: { bubble: unknown; mode: string; active: boolean } };
+        expect(latest.snapshot.bubble).toEqual({ role: 'user', text: '帮我打开设置' });
+        expect(latest.snapshot).toMatchObject({ mode: 'idle', active: false });
+      });
+      useVoiceStore.getState().clearDictation();
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_bubble_hide'));
+      overlay.close();
     } finally {
       stop();
     }
