@@ -10,7 +10,7 @@ import { invoke } from '@tauri-apps/api/core';
 
 import { devLog } from '@/lib/rpc';
 
-export type PaneKind = 'screen' | 'graph' | 'events' | 'ai' | 'segmentation' | 'extension';
+export type PaneKind = 'screen' | 'graph' | 'events' | 'ai' | 'segmentation' | 'extension' | 'workflow';
 
 export interface PaneQuery {
   readonly pane: PaneKind | null;
@@ -20,6 +20,8 @@ export interface PaneQuery {
   readonly launch: 'splash' | 'main' | null;
   readonly extensionId?: string | null;
   readonly panelId?: string | null;
+  /** `pane=workflow` 时对应的文档目录 */
+  readonly workflowRoot?: string | null;
 }
 
 export interface LaunchQuery {
@@ -60,12 +62,58 @@ export function readPaneQuery(): PaneQuery {
   const pane = params.get('pane');
   const launch = params.get('launch');
   return {
-    pane: pane === 'screen' || pane === 'graph' || pane === 'events' || pane === 'ai' || pane === 'segmentation' || pane === 'extension' ? pane : null,
+    pane: pane === 'screen' || pane === 'graph' || pane === 'events' || pane === 'ai' || pane === 'segmentation' || pane === 'extension' || pane === 'workflow' ? pane : null,
     deviceId: params.get('device'),
     recLabel: params.get('label'),
     ...(pane === 'extension' ? { extensionId: params.get('extension'), panelId: params.get('panel') } : {}),
+    ...(pane === 'workflow' ? { workflowRoot: params.get('workflow') } : {}),
     launch: launch === 'splash' || launch === 'main' ? launch : null,
   };
+}
+
+/** 当前 WebView 是否是拆出来的工作流文档窗口（它不参与主窗口标签持久化）。 */
+export function isDetachedWorkflowWindow(): boolean {
+  if (typeof window === 'undefined') {
+    return false;
+  }
+  return new URLSearchParams(window.location.search).get('pane') === 'workflow';
+}
+
+export async function openWorkflowWindow(
+  workflowRoot: string,
+  title: string,
+  deviceId?: string | null,
+): Promise<void> {
+  if (!workflowRoot.trim()) {
+    throw new Error('工作流目录为空');
+  }
+  if (!isTauri()) {
+    return;
+  }
+  try {
+    await invoke('open_workflow_window', {
+      workflowRoot,
+      title,
+      deviceId: deviceId ?? null,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    devLog(`打开工作流窗口失败: ${message}`);
+    throw new Error(`无法打开工作流窗口：${message}`, { cause: error });
+  }
+}
+
+export async function redockWorkflowWindow(workflowRoot: string): Promise<void> {
+  if (!isTauri()) {
+    return;
+  }
+  try {
+    await invoke('redock_workflow_window', { workflowRoot });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    devLog(`收回工作流窗口失败: ${message}`);
+    throw new Error(`无法收回工作流窗口：${message}`, { cause: error });
+  }
 }
 
 /**

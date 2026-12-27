@@ -4,7 +4,13 @@
  * 与 store 解耦（不 import zustand / 任何 store），方便 ui.store 与子模块共用。
  */
 import { normalizeDeviceTab, type DeviceTabId } from '@/lib/device/device-kinds';
+import {
+  DEFAULT_GRID_PREVIEW,
+  GRID_PREVIEW_CHOICES,
+  type GridPreviewPreset,
+} from '@/lib/device/stream-policy';
 import { workflowRootKey } from '@/lib/workflow/workflow-root';
+import { isDetachedWorkflowWindow } from '@/lib/window/windows';
 /**
  * 素材区列表的筛选：
  * - `all`：全部识别器（默认，和以前一样）
@@ -72,6 +78,21 @@ export function loadScreenLayout(): ScreenLayout {
 }
 
 export const GRID_COLUMNS_KEY = 'gamepilot.grid-columns';
+
+export type { GridPreviewPreset } from '@/lib/device/stream-policy';
+
+export const GRID_PREVIEW_KEY = 'gamepilot.grid-preview';
+
+export function loadGridPreview(): GridPreviewPreset {
+  try {
+    const raw = window.localStorage.getItem(GRID_PREVIEW_KEY);
+    return GRID_PREVIEW_CHOICES.includes(raw as GridPreviewPreset)
+      ? (raw as GridPreviewPreset)
+      : DEFAULT_GRID_PREVIEW;
+  } catch {
+    return DEFAULT_GRID_PREVIEW;
+  }
+}
 
 export function loadGridColumns(): GridColumns {
   try {
@@ -145,6 +166,9 @@ export function seedWorkflowHistory(): WorkflowHistoryEntry[] {
 }
 
 export function saveWorkflowHistory(entries: readonly WorkflowHistoryEntry[]): void {
+  if (isDetachedWorkflowWindow()) {
+    return;
+  }
   try {
     window.localStorage.setItem(WORKFLOW_HISTORY_KEY, JSON.stringify(entries));
   } catch {
@@ -181,6 +205,9 @@ export function loadOpenWorkflowTabs(): string[] {
 }
 
 export function saveOpenWorkflowTabs(roots: readonly string[]): void {
+  if (isDetachedWorkflowWindow()) {
+    return;
+  }
   try {
     window.localStorage.setItem(OPEN_WORKFLOW_TABS_KEY, JSON.stringify(roots));
   } catch {

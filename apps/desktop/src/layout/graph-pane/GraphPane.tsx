@@ -3,6 +3,7 @@
  * 识别器在清单 `workflow.json` 的 recognizers；不再编辑 nodes/edges 状态图。
  */
 import { Component, Fragment, type ReactNode, useEffect, useRef } from 'react';
+import { Minimize2 } from 'lucide-react';
 
 import { FlowGlobalSettingsDrawer } from '@/features/graph/flow/FlowGlobalSettingsDrawer';
 import { WorkflowWorkspace } from '@/features/graph/flow/WorkflowWorkspace';
@@ -14,9 +15,12 @@ import { JevPanel } from '@/features/jev/JevPanel';
 import { PolicyPanel } from '@/features/policy/PolicyPanel';
 import { FlowRunLogPanel } from '@/layout/run/FlowRunLogPanel';
 import { PanelShell } from '@/layout/shell/PanelShell';
+import { PanelTabList } from '@/layout/shell/PanelTabBar';
+import { WorkflowTypeIcon } from '@/layout/shell/WorkflowTypeIcon';
 import { WorkflowRunControl } from '@/layout/run/WorkflowRunControl';
 import { WorkflowToolbarActions } from '@/layout/run/WorkflowToolbarActions';
 import { devLog } from '@/lib/rpc';
+import { taskName } from '@/lib/workflow/task-name';
 import { workflowTypeOf } from '@/lib/workflow/workflow-type';
 import { cachedWorkflowType, rememberWorkflowType } from '@/lib/workflow/workflow-type-cache';
 import { useLibraryStore } from '@/stores/library.store';
@@ -78,7 +82,16 @@ class CanvasBoundary extends Component<
     return <Fragment key={this.state.generation}>{this.props.children}</Fragment>;
   }
 }
-export function GraphPane({ detachedRunLog = false }: { readonly detachedRunLog?: boolean } = {}): ReactNode {
+export function GraphPane({
+  detachedRunLog = false,
+  documentWindow = false,
+  onRedock,
+}: {
+  readonly detachedRunLog?: boolean;
+  /** 独立工作流窗口：不显示主窗口那排文档标签，改用单标签 + 收回按钮 */
+  readonly documentWindow?: boolean;
+  readonly onRedock?: () => void;
+} = {}): ReactNode {
   // Both subscriptions must run on every render; `||` between hooks would skip the second one.
   const mapOpened = useMapDocumentsStore((state) => state.documents.length > 0);
   const targetFollowOpened = useTargetFollowProjectStore((state) => state.documents.length > 0);
@@ -172,6 +185,28 @@ export function GraphPane({ detachedRunLog = false }: { readonly detachedRunLog?
    *   面板里不再有「策略树 | 自动排列 | 运行策略」这种独立动作行。
    */
   const kind = currentWorkflowType === 'policy' ? 'policy' : 'jev';
+  const documentTabs = documentWindow ? (
+    <PanelTabList>
+      <div
+        role="tab"
+        aria-selected="true"
+        className="flex min-w-0 flex-1 items-center gap-1 bg-canvas px-2.5 text-badge leading-7 text-fg"
+      >
+        <WorkflowTypeIcon type={currentWorkflowType} />
+        <span className="min-w-0 truncate">{taskName(workflowRoot)}</span>
+      </div>
+      <button
+        type="button"
+        title="把标签收回主窗口"
+        aria-label="收回主窗口"
+        onClick={() => onRedock?.()}
+        className="flex shrink-0 items-center gap-1 border-l border-line px-2 text-badge text-dim hover:bg-raised hover:text-fg"
+      >
+        <Minimize2 className="size-3" />
+        收回
+      </button>
+    </PanelTabList>
+  ) : null;
   const actions = !showDocument ? undefined : currentWorkflowType === 'flow' ? (
     <GraphToolbar />
   ) : (
@@ -181,7 +216,16 @@ export function GraphPane({ detachedRunLog = false }: { readonly detachedRunLog?
     </>
   );
   return (
-    <PanelShell title="工作流" tabs={showEditorTabs || trainingOpened || navigationOpened || extensionTabs > 0 ? <GraphTabs extraDocuments={extensionTabs} /> : undefined} actions={mode ? undefined : actions}>
+    <PanelShell
+      title="工作流"
+      tabs={
+        documentTabs ??
+        (showEditorTabs || trainingOpened || navigationOpened || extensionTabs > 0 ? (
+          <GraphTabs extraDocuments={extensionTabs} />
+        ) : undefined)
+      }
+      actions={mode ? undefined : actions}
+    >
       {showDocument && currentWorkflowType === 'policy' ? (
         <PolicyPanel embedded key={workflowRoot} />
       ) : showDocument && currentWorkflowType === 'jev' ? (

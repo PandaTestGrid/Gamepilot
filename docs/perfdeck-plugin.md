@@ -1,5 +1,7 @@
 # PerfDeck × GamePilot：性能测试插件化方案
 
+> 旧扩展平台的实现记录；已迁移为 WebView 插件扩展（`extensions/perfdeck`），新扩展契约见 [plugin-system.md](plugin-system.md)。
+
 > PerfDeck 是 GamePilot 里的性能测试插件；采集链路复用上游 **HappyPerf**（Perforce），
 > 下文提到 HappyPerf 的地方都是指那套采集代码。
 

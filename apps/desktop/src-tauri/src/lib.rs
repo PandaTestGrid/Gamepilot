@@ -7,6 +7,7 @@
 //!
 //! 业务逻辑（识别、状态机、设备控制）**一律不在这里**。
 
+mod ai_cursor;
 mod engine;
 mod export;
 #[cfg(target_os = "macos")]
@@ -48,9 +49,16 @@ pub fn run() {
             window::close_launch_window,
             dev_log,
             window::finish_startup,
-            window::open_pane_window,
-            window::close_pane_window,
-            window::annotation_project_dir,
+    window::open_pane_window,
+    window::close_pane_window,
+    window::open_workflow_window,
+    window::redock_workflow_window,
+    window::close_workflow_window,
+    window::focus_main_window,
+    window::focus_screen_window,
+    window::annotation_project_dir,
+            ai_cursor::ai_cursor_show,
+            ai_cursor::ai_cursor_hide,
             export::reveal_path
         ])
         .plugin(

@@ -1,6 +1,7 @@
 /** Owner-scoped scrcpy input. Every event is ordered; disposal cancels unsent input. */
 import { rpc } from '@/lib/rpc/transport';
 import { useSessionStore } from '@/stores/session.store';
+import { createInputOwner } from './input-owner';
 
 export type RealtimeInputEvent =
   | { type: 'touch'; phase: 'down' | 'move' | 'up'; pointerId: number; x: number; y: number }
@@ -16,8 +17,7 @@ export interface RealtimeInput {
   readonly dispose: () => Promise<boolean>;
 }
 
-export function createRealtimeInput(deviceId: string): RealtimeInput {
-  const owner = `manual:${crypto.randomUUID()}`;
+export function createRealtimeInput(deviceId: string, owner = createInputOwner()): RealtimeInput {
   let disposed = false;
   let generation = 0;
   let queue = Promise.resolve(true);

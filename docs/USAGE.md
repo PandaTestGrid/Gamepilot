@@ -61,8 +61,11 @@ macOS 保留系统红绿灯（原生标题栏做成透明 Overlay），文字菜
 
 - **AI 会话**：标题栏右侧的气泡按钮，点了从右边滑出一块 360px 的会话面板（Cursor 右侧 chat 的位置），
   输入区参考 Cursor：大圆角框（发消息 / 创建任务 / 指令 / @ 文件或对话）+ 底部工具条（＋新对话 · 权限 · 模型 · 发送）；
-  Enter 发送、Shift+Enter 换行；右上角是**历史会话抽屉**（不是关闭按钮），点一条恢复旧对话。真实流式回复走引擎 `ai.chat`（OpenAI 兼容接口），
-  支持模型切换、思考过程折叠、Markdown-lite（代码块/列表/行内代码）；
+  Enter 发送、Shift+Enter 换行；Agent 忙时 Enter 默认排队，发送菜单可选「引导」或「打断并执行」。
+  引导在下一轮推理前生效，跳过尚未开始的旧动作；打断并执行会等旧任务释放设备控制权。队列按顺序在任务正常结束后执行，
+  可以移除单条或把它转成引导。手动停止或切换设备会暂停队列；切换对话或结束通话时，不执行该会话留下的任务。
+  右上角是**历史会话抽屉**（不是关闭按钮），点一条恢复旧对话。真实流式回复走引擎 `ai.chat`（OpenAI 兼容接口），
+  支持模型切换（点模型浮层里选模型和推理等级，等级可设为「关闭」关闭思考）、思考过程折叠、Markdown-lite（代码块/列表/行内代码）；
   模型在 **设置 → AI 模型** 里添加（任意兼容服务 + 任意模型名，通配；Key 只存本机）；
   接上模型后它不只是聊天：可以**截屏看设备画面、读写当前工作流并实时刷新画布、在当前工作区新建工作流、
   从画面选区域录模板、点按/滑动/按键控制设备**；工具调用会以卡片 + 截图展示在对话里（只操作当前工作区）；
@@ -76,8 +79,18 @@ macOS 保留系统红绿灯（原生标题栏做成透明 Overlay），文字菜
   `evaluate_workflow` 连续跑 1~5 次统计成功率/耗时（`read_evaluations` 看历史）；
   失败恢复：`tap_and_verify` 验证点击有没有反应，`detect_stuck` 检测卡死，`recover_game` 按返回/主页/重启工作流恢复；
   工具失败会自动写进记忆（`工具失败:<工具名>`），下次可以先 recall。
-  输入锁：一台设备同一时刻只允许一个输入所有者；后台任务/工作流在跑时 AI 的控制工具会直接拒绝，
+  输入锁：一台设备同一时刻只允许一个输入所有者；后台任务/工作流在跑时 AI 的控制工具会直接拒绝（`stop_workflow_run` / `stop_background_task` 除外，可以先停掉占用者），
   切换设备互不影响（锁按 deviceId 分开）。
+  确认与隐私：覆盖工作流 / 改键位 / 启动后台任务执行前弹确认（60 秒不回答自动拒绝）；首次把画面或语音发给
+  某个服务前确认并记住；错误里的 API Key / token 会脱敏。
+  本地即时命令：「开始 / 运行」「停止」「状态」直接操作当前工作流，不请求模型。
+  演练：输入区「演练」开关打开后，AI 的设备操作只在画面上标出落点/滑动方向，不真正执行。
+  语音：麦克风按钮或全局按住 Ctrl+Alt+Space 说话；「连续」开关会一句一句自动发送（停顿约 0.9 秒），
+  开启朗读后等回复读完再继续听。语音配置在「设置 → 语音」。
+  本地语音：「设置 → 语音 → 语音模块」选择「本地识别（离线）」，下载 SenseVoiceSmall (INT8) 和 Silero VAD
+  （合计约 231 MiB，逐文件 SHA-256 校验）。音频在本机识别，无需 Base URL / API Key；识别文本仍交给当前 AI 会话。
+  支持自动识别或指定 zh、yue、en、ja、ko。旧本地 Whisper 配置自动切换，保留已有文件。模型存在配置目录的 `models/stt`
+  （可用 `GAMEPILOT_STT_MODELS_DIR` 覆盖）；打包 sidecar 时要安装 `local-stt` 额外依赖。
 - **设置**：标题栏齿轮打开 Cursor Settings 式弹窗（左边分类 / 右边内容）：通用（面板显隐）、
   Skills（内置工作流/战斗/模板/游戏适配/故障排查，可加自定义技能，按关键词自动注入）、
   工具审计（最近 200 次工具调用的权限/成败/耗时，可清空）、
@@ -132,7 +145,7 @@ pnpm build:release
 ```bash
 cd ~/Desktop/gamepilot
 pnpm install          # 只需第一次
-cd engine && uv sync --extra ocr --extra wgc && cd ..   # 只需第一次（wgc = Windows 官方抓图通道）
+cd engine && uv sync --extra ocr && cd ..   # Windows 默认安装 WGC，OCR 按需加装
 pnpm tauri dev        # 启动（窗口几秒后出现）
 ```
 
@@ -142,8 +155,9 @@ pnpm tauri dev        # 启动（窗口几秒后出现）
 想操控本机某个窗口（模拟器、PC 游戏客户端）：切到「本机窗口」Tab，搜进程名或窗口标题，
 或直接输句柄（Windows 支持 `0x1A2B` 十六进制），点一下就连 —— 这就是把**窗口句柄绑定成设备**。
 Windows 上还可以点 Tab 头部的「屏幕上选」：鼠标移到目标窗口上点一下，直接绑定（不用在列表里翻）。
-Windows 输入方式只保留两档：**前台 SendInput**（默认，可靠但会激活目标窗口）/
-**后台同步 SendMessage**（不激活窗口；游戏没反应就换前台）。
+Windows 每个窗口的手动控制和 AI 会话共用输入方式：**前台 SendInput**（激活窗口、使用系统键鼠）/
+**后台同步 SendMessage**（界面默认，不激活窗口；失败时不会自动切前台）/
+**桌面应用**（`strategy=uia`：优先按 UI Automation 控件触发/聚焦/写文字，不移动鼠标；密码框拒绝输入；没命中或有长按手势时回退后台同步消息）。
 `post=message` / `post=hybrid`（兼容）等进阶组合仍可手写 URI 使用，只是界面不再堆按钮。
 **无线连接（Android）**：设备名后面会标出当前接法（USB / WiFi）。USB 连着的设备在标签条上有 WiFi 图标，
 设备弹层那一行的行尾也有「无线」按钮；点一下即 `adb tcpip` 切到无线并连上它的 Wi-Fi 地址，
@@ -222,6 +236,8 @@ Windows 输入方式只保留两档：**前台 SendInput**（默认，可靠但�
 
 想要"一边用它一边干活"就用默认的 `pid`；发现点了没反应就换 `global`。
 
+辅助功能（`strategy=auto|ax`）：点文本框会先聚焦；打字优先用 AX 写入并回读校验，校验不过就停下不重试；Return/Esc 在目标元素支持时走 AXConfirm/AXCancel；按坐标命中的 AX 元素必须属于绑定进程，别的窗口盖在上面不会误按。识别到的密码/安全字段默认拒绝输入（`secure_guard=0` 可关）；拿不到 AX 焦点（游戏/自绘界面）时自动回退到键盘事件。
+
 **需要两个系统权限**（缺了会明确报错）：
 
 - 系统设置 → 隐私与安全性 → **屏幕录制**：给运行 GamePilot 的程序打勾（否则抓图是空白）
@@ -238,12 +254,12 @@ Windows 输入方式只保留两档：**前台 SendInput**（默认，可靠但�
 |---|---|---|
 | 枚举 | `EnumWindows` + 进程名 / 窗口标题 / 类名（句柄 = `HWND`） | 测试窗口与真实桌面窗口都能列出 |
 | 绑定句柄 | 「本机窗口」Tab 点一行即绑定；或点「屏幕上选」直接在屏幕上点目标窗口；也可输 `Windows:///?hwnd=6698742`（手输认 `0x1A2B`） | 同一窗口的会话 id 稳定为 `windows:<句柄>` |
-| 抓图 | **WGC（Windows Graphics Capture，微软官方 API）优先**：按窗口抓、支持 D3D/GPU、被遮挡也能抓，约 50fps；装了可选的 `windows-capture` 才启用。回退链路：`PrintWindow(PW_RENDERFULLCONTENT\|PW_CLIENTONLY)` → 全黑回退 `BitBlt` 屏幕 DC / 窗口 DC | Tk 测试窗口首帧 = 客户区尺寸；**真实 Unreal 游戏窗口（SilverPalace，1280×720）实测**：WGC 720×1280 BGR、~50fps、单帧拷贝 <5ms；`PrintWindow` 23ms/帧；两种通道都抓到实时画面 |
-| 控制 | `SendInput`（默认；`ClientToScreen` 换算，点前激活目标窗口，点完鼠标回原位）/ `SendMessageTimeout`（后台同步；消息直送窗口过程，不抢焦点）/ `PostMessage`（排队消息）/ `hybrid`（临时激活+还原焦点） | SendInput 点击实测被测试窗口收到；**真实 UE 游戏窗口后台实测**：`Tab` 能打开游戏菜单（窗口保持非前台）、鼠标移动生效；原生 WinForms 按钮的后台同步点击经 RPC 全链路验证通过 |
+| 抓图 | **WGC（Windows Graphics Capture，微软官方 API）优先**：按窗口抓、支持 D3D/GPU、被遮挡也能抓；Windows 默认安装 `windows-capture`。回退链路：`PrintWindow(PW_RENDERFULLCONTENT\|PW_CLIENTONLY)` → 全黑回退 `BitBlt` 屏幕 DC / 窗口 DC | Tk 测试窗口首帧 = 客户区尺寸；**真实 Unreal 游戏窗口（SilverPalace，1280×720）实测**：WGC 720×1280 BGR、~50fps、单帧拷贝 <5ms；`PrintWindow` 23ms/帧；两种通道都抓到实时画面 |
+| 控制 | `SendInput`（前台；`ClientToScreen` 换算，点前激活目标窗口，点完鼠标回原位）/ `SendMessageTimeout`（后台同步；消息直送窗口过程，不抢焦点）/ `PostMessage`（排队消息）/ `hybrid`（临时激活+还原焦点） | SendInput 点击实测被测试窗口收到；**真实 UE 游戏窗口后台实测**：`Tab` 能打开游戏菜单（窗口保持非前台）、鼠标移动生效；原生 WinForms 按钮的后台同步点击经 RPC 全链路验证通过 |
 
 - URI：`Windows:///?hwnd=<十进制>`；也支持 `?pid=` / `?title=` / `?exe=` / `?class=` 兜底。
-- 输入方式（界面只保留两档）：`?post=global`（**前台**，SendInput）/
-  `?post=sync`（**后台**，同步 SendMessage）。引擎仍支持 `?post=message`（纯消息）/
+- 输入方式：`?post=global`（**前台**，SendInput）/
+  `?post=sync`（**后台**，同步 SendMessage）/`?post=sync&strategy=uia`（**桌面应用**）。引擎仍支持 `?post=message`（纯消息）/
   `?post=hybrid`（兼容：动作时临时激活、做完还原焦点）和 `&cursor=1`（光标跟随），需要时手写 URI。
 - **怎么选**：默认「后台」先试；游戏（尤其带反作弊/驱动级原始输入的）没反应就换「前台」。
   后台消息做不到的，不要硬绕；这是游戏侧限制。
@@ -254,8 +270,7 @@ Windows 输入方式只保留两档：**前台 SendInput**（默认，可靠但�
   投屏「输入」打开文字输入框，回车把文字转发到设备当前输入框（ADB text / 本机窗口输入）。
   全松开才抬手，画面上有摇杆环和方向指示；在输入框里打字时不会触发。
   等（节点上常用键一键点，其余键从下拉选），值就是引擎 `WINDOW_KEYS` 的键名。
-- 抓图通道：默认 `capture=auto`（有 WGC 就用，失败自动回退 PrintWindow/BitBlt）；
-  想启用 WGC 执行 `cd engine && uv sync --extra wgc`（MIT、Windows-only），
+- 抓图通道：默认 `capture=auto`（Windows 默认安装 WGC，失败自动回退 PrintWindow/BitBlt）；
   也可 `capture=wgc|printwindow|screen` 强制指定。
 - 帧率：Windows 窗口设备的引擎循环目标 **20fps**（`device.status.fpsLimit`；其它设备默认 8fps）；
   界面单画面仍按 30fps 请求，实际以设备上限为准。

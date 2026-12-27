@@ -21,14 +21,23 @@ from ..devices.ios import KIND_IOS
 from ..protocol import (
     METHOD_ACTION_RUN,
     METHOD_DEVICE_CONNECT,
+    METHOD_DEVICE_CONTROL_ACQUIRE,
+    METHOD_DEVICE_CONTROL_CANCEL,
+    METHOD_DEVICE_CONTROL_RELEASE,
     METHOD_DEVICE_DISCONNECT,
+    METHOD_DEVICE_HELD_KEYS,
     METHOD_DEVICE_KEY,
+    METHOD_DEVICE_KEYBOARD,
+    METHOD_DEVICE_POINT,
+    METHOD_DEVICE_POINTER_END,
+    METHOD_DEVICE_SCROLL,
     METHOD_DEVICE_STATUS,
     METHOD_DEVICE_STREAM,
     METHOD_DEVICE_SWIPE,
     METHOD_DEVICE_TAP,
     METHOD_DEVICE_TEXT,
     METHOD_DEVICE_TOUCH,
+    METHOD_DEVICE_UI_SNAPSHOT,
     METHOD_MAC_WINDOWS,
     METHOD_RUN_STATUS,
     METHOD_TEMPLATE_IMAGE,
@@ -137,7 +146,12 @@ def register(server: RpcServer, manager: SessionManager) -> None:
         """取识别器用的模板截图（界面里显示"我录的是什么"）。"""
         label = require_str(params, "label")
         grayscale = bool(params.get("grayscale", False))
-        return manager.template_image(label, grayscale=grayscale)
+        workflow_root = params.get("workflowRoot")
+        return manager.template_image(
+            label,
+            grayscale=grayscale,
+            workflow_root=workflow_root if isinstance(workflow_root, str) and workflow_root else None,
+        )
 
     @server.method(METHOD_MAC_WINDOWS)
     def _mac_windows(params: dict[str, Any]) -> dict[str, Any]:
@@ -215,6 +229,7 @@ def register(server: RpcServer, manager: SessionManager) -> None:
             "name": session.controller.display_name,
             "kind": getattr(session.controller, "kind", None),
             "linkNote": getattr(session.controller, "link_note", ""),
+            **({"capturePaused": True} if session.capture_paused else {}),
             "graph": session.graph.to_dict(),
         }
 
@@ -255,13 +270,24 @@ def register(server: RpcServer, manager: SessionManager) -> None:
     def _touch(params: dict[str, Any]) -> dict[str, Any]:
         """实时触控：phase=down/move/up，坐标归一化。画面栏拖动就是靠它。"""
         session = manager.get(require_str(params, "deviceId"))
-        session.touch(require_str(params, "phase"), require_float(params, "x"), require_float(params, "y"))
+        owner = params.get("owner")
+        if owner is not None and not isinstance(owner, str):
+            raise ValueError("owner 必须是字符串")
+        session.touch(
+            require_str(params, "phase"), require_float(params, "x"), require_float(params, "y"), owner
+        )
         return {"ok": True}
 
     @server.method(METHOD_DEVICE_TAP)
     def _tap(params: dict[str, Any]) -> dict[str, Any]:
         session = manager.get(require_str(params, "deviceId"))
-        session.tap(require_float(params, "x"), require_float(params, "y"))
+        owner = params.get("owner")
+        if owner is not None and not isinstance(owner, str):
+            raise ValueError("owner 必须是字符串")
+        button = params.get("button", "left")
+        if button not in ("left", "right"):
+            raise ValueError("button 只能是 left 或 right")
+        session.tap(require_float(params, "x"), require_float(params, "y"), owner, button)
         return {"ok": True}
 
     @server.method(METHOD_DEVICE_SWIPE)
@@ -270,25 +296,153 @@ def register(server: RpcServer, manager: SessionManager) -> None:
         duration = params.get("durationMs", 300)
         if not isinstance(duration, (int, float)):
             raise ValueError("durationMs 必须是数字")
+        owner = params.get("owner")
+        if owner is not None and not isinstance(owner, str):
+            raise ValueError("owner 必须是字符串")
         session.swipe(
             require_float(params, "x1"),
             require_float(params, "y1"),
             require_float(params, "x2"),
             require_float(params, "y2"),
             max(0.02, float(duration) / 1000.0),
+            owner,
+        )
+        return {"ok": True}
+
+    @server.method(METHOD_DEVICE_SCROLL)
+    def _scroll(params: dict[str, Any]) -> dict[str, Any]:
+        session = manager.get(require_str(params, "deviceId"))
+        owner = params.get("owner")
+        if owner is not None and not isinstance(owner, str):
+            raise ValueError("owner 必须是字符串")
+        delta_x = params.get("deltaX", 0)
+        if not isinstance(delta_x, (int, float)) or isinstance(delta_x, bool):
+            raise ValueError("deltaX 必须是数字")
+        session.scroll(
+            require_float(params, "x"),
+            require_float(params, "y"),
+            float(delta_x),
+            require_float(params, "deltaY"),
+            owner,
         )
         return {"ok": True}
 
     @server.method(METHOD_DEVICE_KEY)
     def _key(params: dict[str, Any]) -> dict[str, Any]:
         session = manager.get(require_str(params, "deviceId"))
-        session.press(require_str(params, "key"))
+        owner = params.get("owner")
+        if owner is not None and not isinstance(owner, str):
+            raise ValueError("owner 必须是字符串")
+        session.press(require_str(params, "key"), owner)
         return {"ok": True}
+
+    @server.method(METHOD_DEVICE_HELD_KEYS)
+    def _held_keys(params: dict[str, Any]) -> dict[str, Any]:
+        op = require_str(params, "op")
+        if op not in ("down", "up", "set", "heartbeat"):
+            raise ValueError("不支持的持续按键操作")
+        keys = params.get("keys")
+        if not isinstance(keys, list) or len(keys) > 8 or not all(isinstance(key, str) and key.strip() for key in keys):
+            raise ValueError("keys 必须是最多 8 个键名的数组")
+        if (not keys and op in ("up", "down")) or (keys and op == "heartbeat"):
+            raise ValueError("持续按键参数与操作不符")
+        session = manager.get(require_str(params, "deviceId"))
+        held = session.held_keys(require_str(params, "owner"), op, keys)
+        return {"heldKeys": held}
+
+    @server.method(METHOD_DEVICE_KEYBOARD)
+    def _keyboard(params: dict[str, Any]) -> dict[str, Any]:
+        session = manager.get(require_str(params, "deviceId"))
+        owner = params.get("owner")
+        if owner is not None and not isinstance(owner, str):
+            raise ValueError("owner 必须是字符串")
+        raw_events = params.get("events")
+        if not isinstance(raw_events, list) or not 1 <= len(raw_events) <= 100:
+            raise ValueError("events 必须包含 1..100 项")
+        events: list[dict[str, Any]] = []
+        previous = 0
+        for index, raw in enumerate(raw_events):
+            if not isinstance(raw, dict):
+                raise ValueError(f"events[{index}] 必须是对象")
+            at_ms = raw.get("atMs")
+            phase = raw.get("phase")
+            if type(at_ms) is not int or at_ms < previous or at_ms > 10_000:
+                raise ValueError(f"events[{index}].atMs 必须是 0..10000 的非递减整数")
+            if phase not in ("down", "up"):
+                raise ValueError(f"events[{index}].phase 只能是 down/up")
+            key = raw.get("key")
+            keycode = raw.get("keycode")
+            has_key = isinstance(key, str) and bool(key.strip())
+            has_code = type(keycode) is int
+            if has_key == has_code:
+                raise ValueError(f"events[{index}] 必须且只能提供 key 或 keycode")
+            if type(keycode) is int and not 0 <= keycode <= 2_147_483_647:
+                raise ValueError(f"events[{index}].keycode 超出范围")
+            event: dict[str, Any] = {"atMs": at_ms, "phase": phase}
+            if isinstance(key, str):
+                event["key"] = key
+            else:
+                event["keycode"] = keycode
+            events.append(event)
+            previous = at_ms
+        session.keyboard(events, owner)
+        return {"ok": True}
+
+    @server.method(METHOD_DEVICE_POINT)
+    def _point(params: dict[str, Any]) -> dict[str, Any]:
+        session = manager.get(require_str(params, "deviceId"))
+        return session.screen_point(require_float(params, "x"), require_float(params, "y"))
 
     @server.method(METHOD_DEVICE_TEXT)
     def _text(params: dict[str, Any]) -> dict[str, Any]:
         session = manager.get(require_str(params, "deviceId"))
-        session.text(require_str(params, "text"))
+        owner = params.get("owner")
+        if owner is not None and not isinstance(owner, str):
+            raise ValueError("owner 必须是字符串")
+        session.text(require_str(params, "text"), owner)
+        return {"ok": True}
+
+    @server.method(METHOD_DEVICE_UI_SNAPSHOT)
+    def _ui_snapshot(params: dict[str, Any]) -> dict[str, Any]:
+        session = manager.get(require_str(params, "deviceId"))
+        with session.lock:
+            controller = session.controller
+        reader = getattr(controller, "ui_snapshot", None)
+        if not callable(reader):
+            return {"supported": False, "elements": []}
+        return {
+            "supported": True,
+            "strategy": str(getattr(controller, "strategy", "")),
+            "elements": reader(),
+        }
+
+    @server.method(METHOD_DEVICE_CONTROL_ACQUIRE)
+    def _control_acquire(params: dict[str, Any]) -> dict[str, Any]:
+        if params.keys() - {"deviceId", "owner", "pointerSession"}:
+            raise ValueError("device.control.acquire 参数无效")
+        session = manager.get(require_str(params, "deviceId"))
+        owner = require_str(params, "owner")
+        if "pointerSession" in params:
+            session.acquire_agent_input(owner, require_str(params, "pointerSession"))
+        else:
+            session.acquire_agent_input(owner)
+        return {"ok": True}
+
+    @server.method(METHOD_DEVICE_CONTROL_CANCEL)
+    def _cancel_control(params: dict[str, Any]) -> dict[str, Any]:
+        manager.get(require_str(params, "deviceId")).cancel_agent_input(require_str(params, "owner"))
+        return {"ok": True}
+
+    @server.method(METHOD_DEVICE_POINTER_END)
+    def _end_pointer(params: dict[str, Any]) -> dict[str, Any]:
+        manager.get(require_str(params, "deviceId")).end_agent_pointer(require_str(params, "owner"))
+        return {"ok": True}
+
+    @server.method(METHOD_DEVICE_CONTROL_RELEASE)
+    def _control_release(params: dict[str, Any]) -> dict[str, Any]:
+        if params.keys() != {"deviceId", "owner"}:
+            raise ValueError("device.control.release 需要且仅接受 deviceId/owner")
+        manager.get(require_str(params, "deviceId")).release_agent_input(require_str(params, "owner"))
         return {"ok": True}
 
     @server.method(METHOD_DEVICE_STREAM)
@@ -303,4 +457,9 @@ def register(server: RpcServer, manager: SessionManager) -> None:
         if not isinstance(fps, (int, float)):
             raise ValueError("fps 必须是数字（0 表示暂停推帧）")
         session.set_stream_fps(float(fps))
+        max_width = params.get("maxWidth", 0)
+        quality = params.get("quality", 0)
+        if not isinstance(max_width, (int, float)) or not isinstance(quality, (int, float)):
+            raise ValueError("maxWidth / quality 必须是数字")
+        session.set_stream_preview(int(max_width), int(quality))
         return {"ok": True, "streamFps": session.stream_fps}

@@ -11,6 +11,7 @@ import {
   normalizeMappingKey,
   type DirectionKeys,
 } from '@/lib/input/keyboard-mapping-keys';
+import { supportsKeyboardMapping } from '@/lib/device/device-kinds';
 import { useDeviceStore } from '@/stores/device.store';
 import { useGameProfileStore, type GameProfile, type KeyBinding } from '@/stores/gameProfile.store';
 import { useKeyboardMapStore } from '@/stores/keyboardMap.store';
@@ -39,6 +40,11 @@ export function KeyboardJoystickOverlay({
   const manualKeys = useKeyboardMapStore((s) => s.pressedKeys);
   const feedback = useKeyboardMapStore((s) => s.aiFeedback);
   const deviceId = useDeviceStore((s) => s.activeId);
+  // PC 本机窗口不做键盘映射：即使全局 enabled=true（之前在手机上开着）也不显示摇杆 / 按键遮罩
+  const mappingSupported = useDeviceStore((s) => {
+    const device = s.devices.find((item) => item.id === s.activeId);
+    return device ? supportsKeyboardMapping(device.kind) : true;
+  });
   const profiles = useGameProfileStore((s) => s.profiles);
   const activeId = useGameProfileStore((s) => s.activeId);
   const profile = profiles.find((p) => p.id === activeId) ?? null;
@@ -223,7 +229,7 @@ export function KeyboardJoystickOverlay({
     return () => window.removeEventListener('keydown', cancel);
   }, [editing]);
 
-  if (!enabled && !aiFeedback) return null;
+  if (!mappingSupported || (!enabled && !aiFeedback)) return null;
 
   const selectedButton = typeof selection === 'number' ? (buttons[selection] ?? null) : null;
   const selectedX = selection === 'camera' && camera ? camera.centerX : (selectedButton?.x ?? center.x);

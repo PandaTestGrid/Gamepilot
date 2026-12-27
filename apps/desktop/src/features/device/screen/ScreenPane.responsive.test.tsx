@@ -15,7 +15,10 @@ vi.mock('@/lib/input/use-realtime-keyboard', () => ({ useRealtimeKeyboard: vi.fn
 vi.mock('./single-screen', () => ({ SingleScreen: () => <div data-testid="screen-viewport"><img alt="实时画面" /></div> }));
 vi.mock('./screen-grid', () => ({ ScreenGrid: () => <div data-testid="screen-grid" /> }));
 vi.mock('@/features/device/controls/EmulatorDisplayTabs', () => ({
-  EmulatorDisplayTabs: () => <div data-testid="emulator-display-tabs"><span>屏幕</span><button>主屏</button></div>,
+  EmulatorDisplayTabs: ({ addOnly }: { addOnly?: boolean }) =>
+    addOnly
+      ? <button type="button">添加屏幕</button>
+      : <div data-testid="emulator-display-tabs"><span>屏幕</span><button>主屏</button></div>,
 }));
 
 const DEVICE = 'android:responsive';

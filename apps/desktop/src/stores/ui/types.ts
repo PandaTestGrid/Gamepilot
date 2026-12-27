@@ -6,6 +6,7 @@ import type { DockTab, RecordDraft, RecordMode, RightTab } from '@/types';
 
 import type {
   GridColumns,
+  GridPreviewPreset,
   MaterialFilter,
   NodeScale,
   ScreenLayout,
@@ -83,6 +84,9 @@ export interface UiState {
   /** 多开网格列数：auto = 按可用宽度算，1/2/3 = 手动钉死 */
   readonly gridColumns: GridColumns;
   readonly setGridColumns: (columns: GridColumns) => void;
+  /** 多开网格的预览清晰度（只影响推给界面的预览 JPEG，不影响识别） */
+  readonly gridPreview: GridPreviewPreset;
+  readonly setGridPreview: (preview: GridPreviewPreset) => void;
   /** 多设备画面布局：宫格 / 演讲者 / 顶部缩略图 / 侧边缩略图 */
   readonly screenLayout: ScreenLayout;
   readonly setScreenLayout: (layout: ScreenLayout) => void;
@@ -110,6 +114,8 @@ export interface UiState {
   readonly renameOpenWorkflowTab: (fromRoot: string, toRoot: string) => void;
   readonly openWorkflowTab: (root: string) => void;
   readonly closeWorkflowTab: (root: string) => void;
+  /** 拖动标签调整顺序（把 fromRoot 移到 toRoot 的位置） */
+  readonly reorderWorkflowTabs: (fromRoot: string, toRoot: string) => void;
   /** 左右并排两个打开的工作流（副栏为快照，引擎仍只加载当前目录） */
   readonly workflowSplitOpen: boolean;
   readonly toggleWorkflowSplit: () => void;

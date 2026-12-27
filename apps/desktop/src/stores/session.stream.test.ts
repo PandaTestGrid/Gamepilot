@@ -105,6 +105,27 @@ describe('推流策略：引擎重启后旧缓存不能挡住新的 device.strea
     expect(streamFpsCalls()).toEqual([10, 10]);
   });
 
+  it('预览编码参数变化也会重新下发；完全相同则不重复', async () => {
+    useSessionStore.setState({ ready: { [DEVICE_ID]: true } });
+    const params = (): Array<Record<string, unknown>> =>
+      invoke.mock.calls
+        .filter((call) => call[1]?.method === 'device.stream')
+        .map((call) => call[1]?.params as Record<string, unknown>);
+
+    useSessionStore.getState().setStreamPolicy(DEVICE_ID, 9, 9, { maxWidth: 640, quality: 70 });
+    await flush();
+    expect(params()).toEqual([{ deviceId: DEVICE_ID, fps: 9, maxWidth: 640, quality: 70 }]);
+
+    useSessionStore.getState().setStreamPolicy(DEVICE_ID, 9, 9, { maxWidth: 640, quality: 70 });
+    await flush();
+    expect(params()).toHaveLength(1);
+
+    useSessionStore.getState().setStreamPolicy(DEVICE_ID, 9, 9, { maxWidth: 0, quality: 0 });
+    await flush();
+    expect(params()).toHaveLength(2);
+    expect(params()[1]).toMatchObject({ fps: 9, maxWidth: 0, quality: 0 });
+  });
+
   it('重启后旧的拉帧定时器被清掉：不再为已消失的会话抓帧', async () => {
     vi.useFakeTimers();
     useSessionStore.setState({ ready: { [DEVICE_ID]: true }, frames: { [DEVICE_ID]: frameState(1) } });
@@ -198,4 +219,3 @@ describe('推流策略：引擎重启后旧缓存不能挡住新的 device.strea
     expect(frameRequests()).toBeGreaterThan(1);
   });
 });
-

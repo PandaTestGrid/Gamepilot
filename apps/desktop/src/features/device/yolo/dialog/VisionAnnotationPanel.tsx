@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowUp, Check, LoaderCircle, Play, ScanSearch, Square, SquarePen, X } from 'lucide-react';
-import { ChatMarkdown } from '@/layout/ai/ChatMarkdown';
+import { ChatMarkdown } from '@/layout/ai/messages/ChatMarkdown';
 import { useAiModelsStore } from '@/stores/aiModels.store';
 import type { VisionAnnotationChatMessage } from '@/lib/ai/vision-annotation';
 import { useVisionPanelWidth } from './use-vision-panel-width';

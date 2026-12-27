@@ -116,7 +116,12 @@ describe('工作区区域（右栏 Tab 内容）', () => {
 
     // 外壳只剩：错误行 + 区域 + 底部"当前：…"（原来那排"刷新/几个工作流"按钮已经删掉）
     expect(screen.getByText(/当前工作流：/)).toBeInTheDocument();
-    expect(screen.getByText(CURRENT)).toBeInTheDocument();
+    const currentPath = screen.getByText(CURRENT);
+    expect(currentPath).toBeInTheDocument();
+    // 路径只占一行，放不下时省略号截断并保留完整路径的悬停提示
+    expect(currentPath).toHaveClass('truncate');
+    expect(currentPath).toHaveAttribute('title', CURRENT);
+    expect(currentPath.parentElement).toHaveClass('flex', 'min-w-0');
     expect(screen.queryByText('刷新')).not.toBeInTheDocument();
   });
 

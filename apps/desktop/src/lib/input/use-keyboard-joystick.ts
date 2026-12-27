@@ -6,6 +6,7 @@ import { listenMappedKeyboard } from './listen-mapped-keyboard';
 import { createRealtimeInput } from '@/lib/input/realtime-input';
 import { deviceTouch } from '@/lib/rpc';
 import { useSessionStore } from '@/stores/session.store';
+import { supportsKeyboardMapping } from '@/lib/device/device-kinds';
 import { useDeviceStore } from '@/stores/device.store';
 import { useGameProfileStore, type GameProfile, type KeyBinding } from '@/stores/gameProfile.store';
 import { useKeyboardMapStore } from '@/stores/keyboardMap.store';
@@ -258,6 +259,11 @@ export function useKeyboardJoystick(): void {
     const device = state.devices.find((item) => item.id === state.activeId);
     return device?.kind === 'android' || device?.kind === 'emulator';
   });
+  // PC 本机窗口不支持键盘映射：整段映射运行时不启动（不吃键、不发 touch、不显示轮盘）
+  const mappingUnsupported = useDeviceStore((state) => {
+    const device = state.devices.find((item) => item.id === state.activeId);
+    return device ? !supportsKeyboardMapping(device.kind) : false;
+  });
   const profile = useGameProfileStore(
     (state) => state.profiles.find((item) => item.id === state.activeId) ?? null,
   );
@@ -268,7 +274,7 @@ export function useKeyboardJoystick(): void {
   const queues = useRef(new Map<string, Promise<void>>());
 
   useEffect(() => {
-    if (!enabled || editing || targetEditing || !activeId) {
+    if (!enabled || editing || targetEditing || !activeId || mappingUnsupported) {
       return;
     }
     if (realtime && profile) return listenMappedKeyboard(activeId, profile);
@@ -455,5 +461,5 @@ export function useKeyboardJoystick(): void {
       document.removeEventListener('visibilitychange', onVisibilityChange);
       releaseAll();
     };
-  }, [activeId, buttons, center.x, center.y, editing, enabled, radius, realtime, options, profile, targetEditing]);
+  }, [activeId, buttons, center.x, center.y, editing, enabled, mappingUnsupported, radius, realtime, options, profile, targetEditing]);
 }

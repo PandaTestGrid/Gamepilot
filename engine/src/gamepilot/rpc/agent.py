@@ -61,6 +61,7 @@ def register(server: RpcServer, manager: SessionManager) -> None:
         if not isinstance(max_duration_ms, int) or isinstance(max_duration_ms, bool):
             raise ValueError("maxDurationMs 必须是整数")
         session = manager.get(device_id)
+        owner = require_str(params, "owner") if "owner" in params else None
         # 与 policy.run.start 的 active_task_for 检查互斥：check + submit 必须原子，
         # 否则两个 RPC 并发都能通过检查，随后同时发输入。
         with session._lifecycle_lock:
@@ -74,6 +75,8 @@ def register(server: RpcServer, manager: SessionManager) -> None:
                 interval_ms=interval_ms,
                 max_duration_ms=max_duration_ms,
                 name=optional_str(params, "name") or "",
+                owner=owner,
+                cancel_event=session.active_agent_event(owner) if owner else None,
             )
         logger.info("后台任务已提交: %s device=%s actions=%d", task["taskId"], device_id, len(actions))
         return task
@@ -86,6 +89,11 @@ def register(server: RpcServer, manager: SessionManager) -> None:
 
     @server.method(METHOD_AGENT_TASKS)
     def _tasks(params: dict[str, Any]) -> dict[str, Any]:
-        _ = params
         assert TASKS is not None
+        if "taskId" in params:
+            task = TASKS.get(require_str(params, "taskId"))
+            if task is None:
+                return {"tasks": []}
+            task.pop("actions", None)
+            return {"tasks": [task]}
         return {"tasks": TASKS.list_tasks()}

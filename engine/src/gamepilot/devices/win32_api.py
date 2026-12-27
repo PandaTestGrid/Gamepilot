@@ -43,10 +43,14 @@ PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 WM_MOUSEMOVE = 0x0200
 WM_LBUTTONDOWN = 0x0201
 WM_LBUTTONUP = 0x0202
+WM_RBUTTONDOWN = 0x0204
+WM_RBUTTONUP = 0x0205
+WM_MOUSEWHEEL = 0x020A
 WM_KEYDOWN = 0x0100
 WM_KEYUP = 0x0101
 WM_CHAR = 0x0102
 MK_LBUTTON = 0x0001
+MK_RBUTTON = 0x0002
 
 # 子窗口命中测试：后台消息必须投递给真正处理输入的那个子窗口（Chromium/Electron 的
 # 渲染窗、Tk 的 Canvas 都是子窗口，投给顶层会被丢掉）
@@ -78,6 +82,9 @@ INPUT_KEYBOARD = 1
 MOUSEEVENTF_MOVE = 0x0001
 MOUSEEVENTF_LEFTDOWN = 0x0002
 MOUSEEVENTF_LEFTUP = 0x0004
+MOUSEEVENTF_RIGHTDOWN = 0x0008
+MOUSEEVENTF_RIGHTUP = 0x0010
+MOUSEEVENTF_WHEEL = 0x0800
 MOUSEEVENTF_ABSOLUTE = 0x8000
 MOUSEEVENTF_VIRTUALDESK = 0x4000
 KEYEVENTF_KEYUP = 0x0002
@@ -215,7 +222,7 @@ def filter_windows(raw: list[dict[str, Any]]) -> list[WinWindow]:
             continue
         width = int(item.get("width", 0) or 0)
         height = int(item.get("height", 0) or 0)
-        if width < MIN_WINDOW_SIZE[0] or height < MIN_WINDOW_SIZE[1]:
+        if not bool(item.get("minimized", False)) and (width < MIN_WINDOW_SIZE[0] or height < MIN_WINDOW_SIZE[1]):
             continue
         seen.add(hwnd)
         out.append(
@@ -254,6 +261,24 @@ class _RECT(ctypes.Structure):
 
 class _POINT(ctypes.Structure):
     _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
+
+
+class _FILETIME(ctypes.Structure):
+    _fields_ = [("dwLowDateTime", wintypes.DWORD), ("dwHighDateTime", wintypes.DWORD)]
+
+
+class _GUITHREADINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("flags", wintypes.DWORD),
+        ("hwndActive", wintypes.HWND),
+        ("hwndFocus", wintypes.HWND),
+        ("hwndCapture", wintypes.HWND),
+        ("hwndMenuOwner", wintypes.HWND),
+        ("hwndMoveSize", wintypes.HWND),
+        ("hwndCaret", wintypes.HWND),
+        ("rcCaret", _RECT),
+    ]
 
 
 class _BITMAPINFOHEADER(ctypes.Structure):
@@ -355,6 +380,8 @@ class _Api:
         user32.GetClassNameW.restype = ctypes.c_int
         user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
         user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(_GUITHREADINFO)]
+        user32.GetGUIThreadInfo.restype = wintypes.BOOL
         user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
         user32.GetWindowLongPtrW.restype = _LONG_PTR
         user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(_RECT)]
@@ -472,6 +499,14 @@ class _Api:
             ctypes.POINTER(wintypes.DWORD),
         ]
         kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        kernel32.GetProcessTimes.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(_FILETIME),
+            ctypes.POINTER(_FILETIME),
+            ctypes.POINTER(_FILETIME),
+            ctypes.POINTER(_FILETIME),
+        ]
+        kernel32.GetProcessTimes.restype = wintypes.BOOL
 
     def enable_dpi_awareness(self) -> None:
         """声明进程 DPI 感知：否则缩放 125%/150% 时窗口矩形与像素坐标会被系统虚拟化。"""
@@ -653,6 +688,75 @@ def _window_info(hwnd: int, api: _Api | None = None) -> WinWindow | None:
         minimized=bool(api.user32.IsIconic(hwnd)),
         protected=protected,
     )
+
+
+def process_start_time(api: _Api, pid: int) -> int | None:
+    """进程创建时间（FILETIME 64 位）。拿不到（受保护/权限更高）返回 None。"""
+    if pid <= 0:
+        return None
+    handle = api.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return None
+    try:
+        created = _FILETIME()
+        exited = _FILETIME()
+        kernel = _FILETIME()
+        user = _FILETIME()
+        if not api.kernel32.GetProcessTimes(
+            handle,
+            ctypes.byref(created),
+            ctypes.byref(exited),
+            ctypes.byref(kernel),
+            ctypes.byref(user),
+        ):
+            return None
+        return (int(created.dwHighDateTime) << 32) | int(created.dwLowDateTime)
+    finally:
+        api.kernel32.CloseHandle(handle)
+
+
+def _window_pid(api: _Api, hwnd: int) -> int:
+    pid_value = wintypes.DWORD(0)
+    api.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_value))
+    return int(pid_value.value)
+
+
+def _same_process(api: _Api, hwnd: int, pid: int, start_time: int | None) -> bool:
+    if hwnd <= 0 or pid <= 0 or not api.user32.IsWindow(hwnd):
+        return False
+    if _window_pid(api, hwnd) != pid:
+        return False
+    if start_time is not None:
+        current = process_start_time(api, pid)
+        if current is None or current != start_time:
+            return False
+    return True
+
+
+def focus_window(
+    api: _Api,
+    root_hwnd: int,
+    *,
+    pid: int,
+    start_time: int | None = None,
+) -> int:
+    """目标窗口所在 UI 线程当前真正接收键盘输入的窗口。
+
+    依次取线程的焦点窗口 / 光标所在窗口 / 活动窗口，且必须仍属于同一个进程实例；
+    都拿不到就退回顶层窗口（保持以前的行为，不让后台输入直接失效）。
+    """
+    if root_hwnd <= 0 or not api.user32.IsWindow(root_hwnd):
+        return 0
+    thread_id = int(api.user32.GetWindowThreadProcessId(root_hwnd, None))
+    if thread_id:
+        info = _GUITHREADINFO()
+        info.cbSize = ctypes.sizeof(_GUITHREADINFO)
+        if api.user32.GetGUIThreadInfo(thread_id, ctypes.byref(info)):
+            for candidate in (info.hwndFocus, info.hwndCaret, info.hwndActive):
+                hwnd = int(candidate or 0)
+                if _same_process(api, hwnd, pid, start_time):
+                    return hwnd
+    return root_hwnd
 
 
 def _raw_window(api: _Api, hwnd: int) -> dict[str, Any]:
@@ -993,4 +1097,3 @@ def pick_window(timeout: float = 15.0, api: _Api | None = None) -> dict[str, Any
         return None
     finally:
         overlay.close()
-

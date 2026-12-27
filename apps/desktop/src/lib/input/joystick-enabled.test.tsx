@@ -34,7 +34,7 @@ beforeEach(() => {
   useGameProfileStore.setState({ profiles: [profile], activeId: profile.id });
   useKeyboardMapStore.setState({ enabled: true, editing: false, center: { x: 0.2, y: 0.8 }, radius: 0.1, vector: { dx: 0, dy: 0 }, pressedKeys: [] });
 });
-describe.each(['windows', 'android'] as const)('joystick lifecycle on %s', (kind) => {
+describe.each(['ios', 'android'] as const)('joystick lifecycle on %s', (kind) => {
   beforeEach(() => {
     useDeviceStore.setState({ activeId: 'device', devices: [{ id: 'device', name: 'Device', uri: 'device', kind, status: 'connected', resolution: [720, 1280], fps: 30 }] });
   });
@@ -62,5 +62,24 @@ describe.each(['windows', 'android'] as const)('joystick lifecycle on %s', (kind
     key('keydown', 'w');
     await waitFor(() => expect(kind === 'android' ? send : touch).toHaveBeenCalled());
     hook.unmount();
+  });
+});
+
+describe('PC 本机窗口不参与键盘映射', () => {
+  it('kind=windows：即使映射开着也不吃键、不发 touch、不更新摇杆向量', async () => {
+    useDeviceStore.setState({
+      activeId: 'win',
+      devices: [{ id: 'win', name: 'Code.exe', uri: 'Windows:///?hwnd=1', kind: 'windows', status: 'connected', resolution: [1920, 1032], fps: 30 }],
+    });
+    renderHook(() => useKeyboardJoystick());
+    for (const value of ['w', 'a', 's', 'd', 'j']) {
+      expect(key('keydown', value).defaultPrevented).toBe(false);
+      key('keyup', value);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(send).not.toHaveBeenCalled();
+    expect(touch).not.toHaveBeenCalled();
+    expect(useKeyboardMapStore.getState().vector).toEqual({ dx: 0, dy: 0 });
+    expect(useKeyboardMapStore.getState().pressedKeys).toEqual([]);
   });
 });

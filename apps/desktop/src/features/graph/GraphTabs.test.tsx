@@ -4,7 +4,8 @@
  * 这里只管"标签条 → 会话层"这条链路（切目录由 `switchWorkflow` 负责，它自己那套有测试）。
  * 关标签**不删文件**，所以任何一个用例都不该出现删除类调用。
  */
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { invoke } from '@tauri-apps/api/core';
 import { useWorkspaceModeStore } from '@/stores/workspace-mode.store';
 import { useMapDocumentsStore as navigationStore } from '@/stores/map-documents.store';
 import { useTrainingProjectSelectionStore as trainingStore } from '@/layout/training/training-project-selection.store';
@@ -120,6 +121,73 @@ describe('状态图标签条', () => {
 
     expect(useUiStore.getState().openWorkflowTabs).toEqual([]);
     expect(switchWorkflow).not.toHaveBeenCalled();
+  });
+
+  it('把工作流标签拖出标签条下方：切到相邻标签并拆成独立窗口', async () => {
+    const globals = globalThis as { __TAURI_INTERNALS__?: unknown };
+    globals.__TAURI_INTERNALS__ = {};
+    vi.mocked(invoke).mockClear();
+    try {
+      const switchWorkflow = setup([A, B], A);
+      const label = screen.getByText('斗技');
+      const titleButton = label.closest('button[role="presentation"]');
+      expect(titleButton).not.toBeNull();
+      fireEvent.pointerDown(titleButton!, { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
+      fireEvent.pointerMove(window, { clientX: 10, clientY: 220, pointerId: 1 });
+      fireEvent.pointerUp(window, { clientX: 10, clientY: 220, pointerId: 1 });
+      await waitFor(() => {
+        expect(invoke).toHaveBeenCalledWith(
+          'open_workflow_window',
+          expect.objectContaining({ workflowRoot: A }),
+        );
+      });
+      expect(switchWorkflow).toHaveBeenCalledWith(B);
+      await waitFor(() => expect(useUiStore.getState().openWorkflowTabs).toEqual([B]));
+    } finally {
+      delete globals.__TAURI_INTERNALS__;
+    }
+  });
+
+  it('左右拖动工作流标签：在标签条内交换顺序，不拆出窗口', async () => {
+    const globals = globalThis as { __TAURI_INTERNALS__?: unknown };
+    globals.__TAURI_INTERNALS__ = {};
+    vi.mocked(invoke).mockClear();
+    const originalElementFromPoint = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
+    try {
+      setup([A, B, C], A);
+      const list = screen.getByRole('tablist');
+      vi.spyOn(list, 'getBoundingClientRect').mockReturnValue({
+        x: 0,
+        y: 0,
+        left: 0,
+        top: 0,
+        right: 600,
+        bottom: 28,
+        width: 600,
+        height: 28,
+        toJSON: () => ({}),
+      });
+      const targetTab = screen.getByText('排位').closest<HTMLElement>('[data-workflow-root]');
+      Object.defineProperty(document, 'elementFromPoint', {
+        value: vi.fn(() => targetTab),
+        configurable: true,
+      });
+      const titleButton = screen.getByText('斗技').closest('button[role="presentation"]');
+      expect(titleButton).not.toBeNull();
+      fireEvent.pointerDown(titleButton!, { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
+      fireEvent.pointerMove(window, { clientX: 200, clientY: 10, pointerId: 1 });
+      expect(document.querySelector('.workflow-tab-ghost')?.textContent).toContain('斗技');
+      fireEvent.pointerUp(window, { clientX: 200, clientY: 10, pointerId: 1 });
+      await waitFor(() => expect(useUiStore.getState().openWorkflowTabs).toEqual([B, C, A]));
+      expect(invoke).not.toHaveBeenCalledWith('open_workflow_window', expect.anything());
+    } finally {
+      if (originalElementFromPoint) {
+        Object.defineProperty(document, 'elementFromPoint', originalElementFromPoint);
+      } else {
+        delete (document as { elementFromPoint?: unknown }).elementFromPoint;
+      }
+      delete globals.__TAURI_INTERNALS__;
+    }
   });
 
   it('切走之后：还在跑的那份工作流标签前面有运行点（不要转圈）', () => {

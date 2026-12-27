@@ -6,7 +6,13 @@
  */
 import { normalizeDeviceTab } from '@/lib/device/device-kinds';
 
-import { DEVICE_TAB_KEY, GRID_COLUMNS_KEY, NODE_SCALE_KEY, SCREEN_LAYOUT_KEY } from './prefs';
+import {
+  DEVICE_TAB_KEY,
+  GRID_COLUMNS_KEY,
+  GRID_PREVIEW_KEY,
+  NODE_SCALE_KEY,
+  SCREEN_LAYOUT_KEY,
+} from './prefs';
 import type { UIGet, UISet, UiState } from './types';
 
 export function createPanesActions(
@@ -15,6 +21,7 @@ export function createPanesActions(
 ): Pick<
   UiState,
   | 'setGridColumns'
+  | 'setGridPreview'
   | 'setScreenLayout'
   | 'setMaterialFilter'
   | 'setNodeScale'
@@ -47,6 +54,14 @@ export function createPanesActions(
         // 记不住就算了，本次会话内照常生效
       }
       set({ gridColumns });
+    },
+    setGridPreview: (gridPreview) => {
+      try {
+        window.localStorage.setItem(GRID_PREVIEW_KEY, gridPreview);
+      } catch {
+        // 记不住就算了，本次会话内照常生效
+      }
+      set({ gridPreview });
     },
     setMaterialFilter: (materialFilter) => set({ materialFilter }),
     setNodeScale: (nodeScale) => {

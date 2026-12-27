@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 import { useDeviceStore } from '@/stores/device.store';
 import { useEventStore } from '@/stores/event.store';
-import { useSessionStore } from '@/stores/session.store';
+import { useSessionStore, type FrameState } from '@/stores/session.store';
 import type { DeviceRuntime } from '@/types';
 
 const handlers = vi.hoisted(
@@ -61,6 +61,30 @@ describe('截图失败与恢复通知', () => {
     } finally {
       scan.mockRestore();
     }
+  });
+
+  it('最小化是画面暂停，保留已选窗口和最后一帧，并在恢复时清理状态', () => {
+    const id = 'windows:100';
+    const frame = { imageUrl: 'data:image/jpeg;base64,AAAA', index: 2 } as FrameState;
+    useDeviceStore.setState({
+      devices: [{ ...DEVICE, id, kind: 'windows', uri: 'Windows:///?hwnd=100' }],
+      activeId: id,
+    });
+    useSessionStore.setState({
+      ready: { [id]: true },
+      frames: { [id]: frame },
+      links: { [id]: { channel: 'win32', note: '某游戏' } },
+    });
+
+    notify('device.capture.paused', { deviceId: id });
+    expect(useDeviceStore.getState().activeId).toBe(id);
+    expect(useDeviceStore.getState().devices[0]?.status).toBe('connected');
+    expect(useSessionStore.getState().frames[id]).toBe(frame);
+    expect(useSessionStore.getState().links[id]?.capturePaused).toBe(true);
+    expect(useSessionStore.getState().error).toBeNull();
+
+    notify('device.recovered', { deviceId: id, channel: 'win32', linkNote: '某游戏' });
+    expect(useSessionStore.getState().links[id]?.capturePaused).toBeUndefined();
   });
 
   it('相同的失败只提示一次，画面恢复后重新显示已连接并更新通道说明', () => {

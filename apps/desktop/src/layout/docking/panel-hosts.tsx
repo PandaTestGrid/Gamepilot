@@ -27,5 +27,5 @@ export function StableWorkspacePanel({ id, content, hosts }: { id: string; conte
     hosts.headerHosts.set(id, headerHost); hosts.placeHeader(id);
     return () => { hosts.hosts.delete(id); hosts.headerHosts.delete(id); host.remove(); headerHost.remove(); };
   }, [id, host, headerHost, hosts]);
-  return <DockPanelChromeContext.Provider value={{ docked: true, headerTarget: headerHost }}>{createPortal(content, host, id)}</DockPanelChromeContext.Provider>;
+  return <DockPanelChromeContext.Provider value={{ docked: true, headerTarget: headerHost, panelId: id }}>{createPortal(content, host, id)}</DockPanelChromeContext.Provider>;
 }

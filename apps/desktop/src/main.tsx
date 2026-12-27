@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import { App } from '@/App';
+import { AiCursorOverlay } from '@/components/AiCursorOverlay';
 import '@/index.css';
 import { AppErrorBoundary, reportReactError } from '@/layout/shell/AppErrorBoundary';
 import { StartupApp } from '@/layout/shell/StartupApp';
@@ -18,9 +19,18 @@ const root = createRoot(container, {
   onCaughtError: reportReactError,
   onUncaughtError: reportReactError,
 });
+const overlay = new URLSearchParams(window.location.search).get('overlay');
 root.render(
   <StrictMode>
-    <AppErrorBoundary>{readLaunchQuery().launch === 'splash' ? <StartupApp /> : <App />}</AppErrorBoundary>
+    <AppErrorBoundary>
+      {overlay === 'ai-cursor' ? (
+        <AiCursorOverlay />
+      ) : readLaunchQuery().launch === 'splash' ? (
+        <StartupApp />
+      ) : (
+        <App />
+      )}
+    </AppErrorBoundary>
   </StrictMode>,
 );
 

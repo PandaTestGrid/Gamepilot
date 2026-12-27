@@ -1,0 +1,74 @@
+.ai-live-avatar {
+  width: min(56cqw, 30cqh, 184px);
+  background: radial-gradient(circle at 50% 32%, #8fd6e8 0%, #5fb2cc 62%, #3c86a3 100%);
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+}
+
+.ai-live-avatar[data-kind='pilot'] {
+  cursor: default;
+}
+
+.ai-live-avatar__status {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+
+.ai-live-avatar--stage {
+  width: min(72cqw, 50cqh, 280px);
+}
+
+.ai-live-avatar__canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.ai-live-avatar__fallback {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.ai-live-avatar .pilot-blink,
+.ai-live-avatar .pilot-speaking {
+  opacity: 0;
+}
+
+.ai-live-avatar[data-phase='speaking'] .pilot-speaking {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ai-live-avatar .pilot-eyes {
+    animation: pilot-eyes 5s steps(1) infinite;
+  }
+
+  .ai-live-avatar .pilot-blink {
+    animation: pilot-blink 5s steps(1) infinite;
+  }
+
+  .ai-live-avatar[data-phase='speaking'] .pilot-speaking {
+    animation: pilot-voice 720ms steps(1) infinite;
+  }
+}
+
+@keyframes pilot-eyes {
+  0%, 98% { opacity: 1; }
+  95% { opacity: 0; }
+}
+
+@keyframes pilot-blink {
+  0%, 98% { opacity: 0; }
+  95% { opacity: 1; }
+}
+
+@keyframes pilot-voice {
+  0%, 42%, 80% { opacity: 1; }
+  22%, 66%, 92% { opacity: 0; }
+}

@@ -62,6 +62,7 @@ export interface ConnectResult {
   /** Android：scrcpy（H.264）| dvt（iOS）| quartz（macOS 窗口） */
   readonly channel: string;
   readonly linkNote: string;
+  readonly capturePaused?: boolean;
   readonly graph: GraphPayload;
   /** 人类可读的名字（iOS 型号 / macOS 窗口标题）；界面用它显示设备条目 */
   readonly name?: string;
@@ -140,6 +141,7 @@ export interface DeviceNotificationPayload {
   readonly resolution?: readonly [number, number];
   readonly channel?: string;
   readonly linkNote?: string;
+  readonly capturePaused?: boolean;
   readonly error?: string;
   readonly graph?: GraphPayload;
 }
@@ -202,13 +204,26 @@ export function deviceTouch(
   phase: 'down' | 'move' | 'up',
   x: number,
   y: number,
+  owner?: string,
 ): Promise<unknown> {
-  return rpc('device.touch', { deviceId, phase, x, y });
+  return rpc('device.touch', { deviceId, phase, x, y, ...(owner ? { owner } : {}) });
 }
 
 /** 手动控制：归一化坐标轻触 */
-export function deviceTap(deviceId: string, x: number, y: number): Promise<unknown> {
-  return rpc('device.tap', { deviceId, x, y });
+export function deviceTap(
+  deviceId: string,
+  x: number,
+  y: number,
+  owner?: string,
+  button?: 'left' | 'right',
+): Promise<unknown> {
+  return rpc('device.tap', {
+    deviceId,
+    x,
+    y,
+    ...(owner ? { owner } : {}),
+    ...(button && button !== 'left' ? { button } : {}),
+  });
 }
 
 /** 手动控制：归一化坐标滑动 */
@@ -219,18 +234,94 @@ export function deviceSwipe(
   x2: number,
   y2: number,
   durationMs: number,
+  owner?: string,
 ): Promise<unknown> {
-  return rpc('device.swipe', { deviceId, x1, y1, x2, y2, durationMs });
+  return rpc('device.swipe', { deviceId, x1, y1, x2, y2, durationMs, ...(owner ? { owner } : {}) });
+}
+
+/** 手动控制：在归一化坐标处滚动鼠标滚轮，deltaY 为正向上滚。 */
+export function deviceScroll(
+  deviceId: string,
+  x: number,
+  y: number,
+  deltaX: number,
+  deltaY: number,
+  owner?: string,
+): Promise<unknown> {
+  return rpc('device.scroll', { deviceId, x, y, deltaX, deltaY, ...(owner ? { owner } : {}) });
 }
 
 /** 手动文字输入：转发到设备输入框（ADB text / 本机窗口输入） */
-export function deviceText(deviceId: string, text: string): Promise<unknown> {
-  return rpc('device.text', { deviceId, text });
+export function deviceText(deviceId: string, text: string, owner?: string): Promise<unknown> {
+  return rpc('device.text', { deviceId, text, ...(owner ? { owner } : {}) });
+}
+
+export interface UiControlElement {
+  readonly role: string;
+  readonly name?: string;
+  readonly id?: string;
+  readonly interactive: boolean;
+  readonly password?: boolean;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export function deviceUiSnapshot(deviceId: string): Promise<{
+  supported: boolean;
+  strategy?: string;
+  elements: UiControlElement[];
+}> {
+  return rpc('device.ui.snapshot', { deviceId });
 }
 
 /** 手动控制：功能键（back / home / recents / power / volume_up / volume_down） */
-export function deviceKey(deviceId: string, key: string): Promise<unknown> {
-  return rpc('device.key', { deviceId, key });
+export function deviceKey(deviceId: string, key: string, owner?: string): Promise<unknown> {
+  return rpc('device.key', { deviceId, key, ...(owner ? { owner } : {}) });
+}
+
+export interface DeviceKeyboardEvent {
+  readonly atMs: number;
+  readonly phase: 'down' | 'up';
+  readonly key?: string;
+  readonly keycode?: number;
+}
+
+export function deviceKeyboard(
+  deviceId: string,
+  events: readonly DeviceKeyboardEvent[],
+  owner?: string,
+): Promise<unknown> {
+  return rpc('device.keyboard', { deviceId, events, ...(owner ? { owner } : {}) });
+}
+
+/** 只读：把当前 Windows 窗口的归一化坐标换算成桌面屏幕像素。 */
+export function devicePoint(deviceId: string, x: number, y: number): Promise<{ x: number; y: number }> {
+  return rpc<{ x: number; y: number }>('device.point', { deviceId, x, y });
+}
+
+/** AI 输入租约：由引擎裁决；任何手动输入都会立即撤销该 owner。 */
+export function acquireAgentControl(deviceId: string, owner: string, pointerSession?: string): Promise<unknown> {
+  return rpc('device.control.acquire', { deviceId, owner, ...(pointerSession ? { pointerSession } : {}) });
+}
+
+export function endAgentPointer(deviceId: string, owner: string): Promise<unknown> {
+  return rpc('device.control.pointer.end', { deviceId, owner });
+}
+
+export type HeldKeyOp = 'down' | 'up' | 'set' | 'heartbeat';
+
+export function deviceHeldKeys(deviceId: string, owner: string, op: HeldKeyOp, keys: string[]): Promise<{ heldKeys: string[] }> {
+  return rpc('device.keyboard.hold', { deviceId, owner, op, keys });
+}
+
+export function cancelAgentControl(deviceId: string, owner: string): Promise<unknown> {
+  return rpc('device.control.cancel', { deviceId, owner });
+}
+
+export function releaseAgentControl(deviceId: string, owner: string): Promise<unknown> {
+  return rpc('device.control.release', { deviceId, owner });
 }
 
 /** Android scrcpy：复制手机选中文本并读取手机剪贴板。 */
@@ -254,8 +345,16 @@ export function releaseAllInput(deviceId: string): Promise<unknown> {
  * 引擎的截图、识别、状态机照常跑，只是不再编码 JPEG 推给界面：
  * 多设备同时投屏时，这是最大的一笔开销（每帧 60~143KB，14fps 就是 1~2MB/s）。
  */
-export function setStreamFps(deviceId: string, fps: number): Promise<unknown> {
-  return rpc('device.stream', { deviceId, fps });
+export function setStreamFps(
+  deviceId: string,
+  fps: number,
+  preview?: { readonly maxWidth: number; readonly quality: number },
+): Promise<unknown> {
+  return rpc('device.stream', {
+    deviceId,
+    fps,
+    ...(preview ? { maxWidth: preview.maxWidth, quality: preview.quality } : {}),
+  });
 }
 
 export function connectDevice(uri: string): Promise<ConnectResult> {
@@ -340,7 +439,10 @@ export interface TemplateImage {
   readonly png: string;
 }
 
-export function templateImage(label: string, grayscale = false): Promise<TemplateImage> {
-  return rpc<TemplateImage>('template.image', { label, grayscale });
+export function templateImage(label: string, grayscale = false, workflowRoot?: string): Promise<TemplateImage> {
+  return rpc<TemplateImage>('template.image', {
+    label,
+    grayscale,
+    ...(workflowRoot ? { workflowRoot } : {}),
+  });
 }
-

@@ -243,7 +243,10 @@ describe('素材区：独立分类折叠', () => {
     for (const id of ['ai', 'template', 'text']) {
       expect(screen.getByTestId(`material-group-toggle-${id}`)).toHaveAttribute('aria-expanded', 'true');
     }
-    expect(screen.getByText(/还没有素材/)).toBeInTheDocument();
+    const hint = screen.getByTestId('material-empty-hint');
+    expect(hint).toHaveTextContent('还没有素材');
+    expect(hint).toHaveClass('mt-auto');
+    expect(hint.parentElement).toHaveClass('flex', 'flex-col');
   });
 });
 
@@ -315,8 +318,10 @@ describe('素材区：头部右侧的录制工具', () => {
     for (const label of ['框选录制', '点选录制', '文字识别', '录操作']) {
       expect(within(tools).getByRole('button', { name: label })).toBeInTheDocument();
     }
-    // 右侧：这一行里它后面没有别的兄弟节点（搜索框是 flex-1，把它顶到最右）
-    expect(headerRow().lastElementChild).toBe(tools);
+    // 右侧：AI 识别 + 录制工具作为一组放在这一行最右
+    const actions = within(headerRow()).getByTestId('material-header-actions');
+    expect(headerRow().lastElementChild).toBe(actions);
+    expect(actions).toContainElement(tools);
   });
 
   it('「文字识别」点了走 OCR 框选入口（没有工作流时给出提示，不是点了没反应）', () => {
@@ -328,10 +333,30 @@ describe('素材区：头部右侧的录制工具', () => {
     expect(useSessionStore.getState().error).toContain('还没有工作流');
   });
 
-  it('收起素材区后录制工具还在（它们跟着画面走，不跟着列表收）', () => {
+  it('收起素材区后录制工具跟着收起（和素材列表待在同一个折叠区里）', () => {
     setup({ open: false });
     expect(screen.queryByTestId('material-search')).toBeNull();
-    expect(within(headerRow()).getByRole('group', { name: '录制工具' })).toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: '录制工具' })).toBeNull();
+    expect(screen.queryByTestId('material-ai-recognizer')).toBeNull();
+  });
+
+  it('嵌入内容浏览器时，工具排在素材内容行的头部（不占停靠面板标题行）', () => {
+    const { ref } = fakePanelRef();
+    render(
+      <MaterialArea
+        deviceId={DEVICE}
+        recognizers={ROWS}
+        panelRef={ref}
+        embedded
+        alwaysOpen
+        variant="grid"
+      />,
+    );
+
+    expect(screen.queryByTestId('material-toggle')).toBeNull();
+    const actions = screen.getByTestId('material-header-actions');
+    expect(within(actions).getByRole('group', { name: '录制工具' })).toBeInTheDocument();
+    expect(within(actions).getByTestId('material-ai-recognizer')).toBeInTheDocument();
   });
 });
 
@@ -340,8 +365,8 @@ describe('素材区：行内改名', () => {
     useUiStore.setState({ materialFilter: 'all', materialOpen: true });
   });
 
-  it('双击名字 → 输入框 → 回车提交', () => {
-    const { rename } = setup();
+  it.each(['list', 'grid'] as const)('%s：双击名字 → 输入框 → 回车提交', (variant) => {
+    const { rename } = setup({ variant });
 
     fireEvent.doubleClick(screen.getByText('main_region_1'));
     const input = screen.getByTestId('recognizer-name-input');
@@ -508,6 +533,15 @@ describe('素材区：AI 识别入口', () => {
       ],
       activeId: DEVICE,
     });
+  });
+
+  it('AI 识别入口只显示图标（文字只留在可访问名称和提示里）', () => {
+    setup();
+
+    const button = screen.getByTestId('material-ai-recognizer');
+    expect(button).toHaveAttribute('aria-label', 'AI 识别');
+    expect(button).not.toHaveTextContent('AI 识别');
+    expect(button.querySelector('svg')).not.toBeNull();
   });
 
   it('设备未连接时 AI 识别不可点，避免弹出「设备未连接」错误', () => {

@@ -1,0 +1,52 @@
+{
+  "manifestVersion": 2,
+  "apiVersion": 1,
+  "id": "memory",
+  "name": "内存修改器",
+  "version": "1.0.0",
+  "publisher": "GamePilot",
+  "description": "Windows 本机进程内存读取、写入、扫描、指针链、特征码与冻结",
+  "engines": {
+    "gamepilot": ">=0.2.0"
+  },
+  "platforms": [
+    "windows-x64"
+  ],
+  "runtime": {
+    "type": "python",
+    "entry": "backend.py"
+  },
+  "contributes": {
+    "views": [
+      {
+        "id": "main",
+        "title": "内存修改器",
+        "kind": "web",
+        "entry": "ui/index.html"
+      }
+    ]
+  },
+  "checksums": {
+    "ai-tools.json": "b5805c0253f1099681be8813232a2540d9bac1f01208f7e92100645af8682409",
+    "ai_assistant.py": "2beeaf1d8a207f7ee7af5d192f535159dc472e60344a7ee39d9f90751b5aad97",
+    "ai_stream.py": "6267576aea4de718fb614e0fc6b73d711df8ee0cdb89366965067328bc51aecf",
+    "backend.py": "9a0bb2d9a064e8ffa12570e3e9af50ab8e9d91ef44a4b789059aeb3f33f98792",
+    "libs/pymem/__init__.py": "9ad9258de29dd3654ee930fab8459f55ab97b552b364ece43f4b3c4ab032a284",
+    "libs/pymem/exception.py": "4af3c4e269eb383a51a9a046e9b36af066736f39dfad15e5eac9dd44ea3af68e",
+    "libs/pymem/memory.py": "225d8f8641f6fd68ebbab6653fa65452e6310f2b0d6399d5915c2596bcc39039",
+    "libs/pymem/pattern.py": "c00e8e2594a1c5b224993ddabbbc6863154ddc71fe4387e1a23c1a830ec10487",
+    "libs/pymem/process.py": "f86c67dbf773b04f24fc30f075555459d62cd9665243cfe6ac594c54cfe5a74e",
+    "libs/pymem/ptypes.py": "29895ff82c5cc1aa7b9b259bb35d724725efaff0ed54c60fe6b09c9ad7f6b039",
+    "libs/pymem/ressources/__init__.py": "26adb8be9714bd70fadff69c25c31e58b1b155a19cbb84e49f8d3eba2c9684bb",
+    "libs/pymem/ressources/advapi32.py": "e3afa8134b5a24ed0834b5198bd4742e07c6c2604231933bab483d3cdc9455f0",
+    "libs/pymem/ressources/kernel32.py": "b16218a6ca3a1beaaa060baf1e8d59bb093c933cc6b3d3dcbab3009ac9f6981f",
+    "libs/pymem/ressources/ntdll.py": "ada1567f8b1f5e4add077fabb299c030183ff48bed2370f594f9e17a25d9e591",
+    "libs/pymem/ressources/psapi.py": "75df93f6ce85a47fcae76056dc7801d9105eefb67aabbcd88053d277f830afb5",
+    "libs/pymem/ressources/structure.py": "17f2cfb7c5613a3e675c1e413205a188cf72595466bc85ee72e85c6b9f6b5790",
+    "libs/pymem/thread.py": "0cf5c80224caa41c316b0afe13e4406b06def5312b7852b6e34009a356b14f83",
+    "memory_ops.py": "b2e7badeab5adf593de4762e1eac0e025522bb73968757fcd0f04f5faa1e5028",
+    "PYMEM-LICENSE": "2c444b53fa0ea4675f6cd5e105102cd6ae78895a44a0ba675683699bfb84bb1e",
+    "README.md": "9d12de5eeaa875be69a7e937525b3b1cd6b05cca075580e50b942d87aaa8df95",
+    "ui/index.html": "e95f6f935dea00738e2f450c19bda3a659fa99a85a2fdba06d16e4c44172e8b0"
+  }
+}

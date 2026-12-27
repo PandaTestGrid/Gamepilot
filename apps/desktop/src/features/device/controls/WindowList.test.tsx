@@ -3,7 +3,7 @@
  *
  * 覆盖的每条都是用户在 Windows / macOS 上真会碰到的：
  *   - win32 句柄按 0x 十六进制展示，点行直接用窗口自带的 deviceId + URI 连接；
- *   - 输入方式只保留「前台 / 后台」两档（`post=global` / `post=sync`）；
+ *   - 前台 / 后台 / 桌面应用按实际连接显示；
  *   - 手输 `0x1A2B` 能换算成十进制拼 `Windows:///?hwnd=6699`；
  *   - 平台不允许（macOS 缺屏幕录制权限）时把原因讲清楚；
  *   - 已绑定的窗口点一下 = 切过去，而不是重连。
@@ -89,7 +89,7 @@ describe('本机窗口选择器', () => {
     vi.mocked(windowPick).mockReset();
   });
 
-  it('Windows：句柄按 0x 展示，点行用 item.deviceId + 绑定 URI 连接（默认前台 SendInput）', async () => {
+  it('Windows：句柄按 0x 展示，桌面应用默认使用 UIA + 兼容前台输入', async () => {
     const user = userEvent.setup();
     const { connect } = setup(WIN32_RESULT);
 
@@ -98,7 +98,10 @@ describe('本机窗口选择器', () => {
     expect(screen.getByText('1280×700')).toBeInTheDocument();
 
     await user.click(screen.getByText('Game.exe').closest('button') as HTMLButtonElement);
-    expect(connect).toHaveBeenCalledWith('windows:6698742', 'Windows:///?hwnd=6698742&post=global');
+    expect(connect).toHaveBeenCalledWith(
+      'windows:6698742',
+      'Windows:///?hwnd=6698742&post=hybrid&strategy=uia',
+    );
   });
 
   it('Windows：选「后台」后连接 URI 带 post=sync（同步消息，游戏后台控制走它）', async () => {
@@ -112,14 +115,59 @@ describe('本机窗口选择器', () => {
     expect(connect).toHaveBeenCalledWith('windows:6698742', 'Windows:///?hwnd=6698742&post=sync');
   });
 
-  it('Windows：输入方式只保留「前台 / 后台」两档', async () => {
+  it('Windows：选「桌面应用」后带 strategy=uia 与兼容前台回退', async () => {
+    const user = userEvent.setup();
+    const { connect } = setup(WIN32_RESULT);
+    await screen.findByText('Game.exe');
+
+    await user.click(screen.getByRole('button', { name: '桌面应用' }));
+    await user.click(screen.getByText('Game.exe').closest('button') as HTMLButtonElement);
+
+    expect(connect).toHaveBeenCalledWith(
+      'windows:6698742',
+      'Windows:///?hwnd=6698742&post=hybrid&strategy=uia',
+    );
+  });
+
+  it('Windows：只展示前台、后台、桌面应用三档', async () => {
     setup(WIN32_RESULT);
     await screen.findByText('Game.exe');
 
     expect(screen.getByRole('button', { name: '前台' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '后台' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '桌面应用' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '兼容' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '后台+光标' })).not.toBeInTheDocument();
+  });
+
+  it('切前台后重新打开和切回后台都以实际绑定的模式为准', async () => {
+    const user = userEvent.setup();
+    vi.mocked(windowList).mockResolvedValue(WIN32_RESULT);
+    const onReconnect = vi.fn();
+    const view = (post: string) => (
+      <WindowList
+        connected={new Set(['windows:6698742'])}
+        activeDeviceId="windows:6698742"
+        activeWindowUri={`Windows:///?hwnd=6698742&post=${post}`}
+        onConnect={vi.fn()}
+        onActivate={vi.fn()}
+        onReconnect={onReconnect}
+      />
+    );
+    const first = render(view('sync'));
+    await user.click(await screen.findByRole('button', { name: '前台' }));
+    expect(onReconnect).toHaveBeenCalledWith('windows:6698742', 'Windows:///?hwnd=6698742&post=global');
+    first.unmount();
+
+    const reopened = render(view('global'));
+    expect(await screen.findByRole('button', { name: '前台', pressed: true })).toBeInTheDocument();
+    expect(screen.getByText(/手动和 AI 都会激活/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '后台' }));
+    expect(onReconnect).toHaveBeenLastCalledWith('windows:6698742', 'Windows:///?hwnd=6698742&post=sync');
+    reopened.rerender(view('sync'));
+    expect(screen.getByRole('button', { name: '后台', pressed: true })).toBeInTheDocument();
+    reopened.rerender(view('sync&strategy=uia'));
+    expect(screen.getByRole('button', { name: '桌面应用', pressed: true })).toBeInTheDocument();
   });
 
   it('已绑定的窗口切输入方式 = 就地重连（否则用户会以为切了没生效）', async () => {
@@ -151,7 +199,7 @@ describe('本机窗口选择器', () => {
     await user.type(input, '0x1A2B');
     await user.click(screen.getByRole('button', { name: '连接' }));
 
-    expect(connect).toHaveBeenCalledWith('windows:6699', 'Windows:///?hwnd=6699&post=global');
+    expect(connect).toHaveBeenCalledWith('windows:6699', 'Windows:///?hwnd=6699&post=hybrid&strategy=uia');
   });
 
   it('macOS 缺屏幕录制权限：说明原因并给出系统设置路径', async () => {
@@ -204,7 +252,10 @@ describe('本机窗口选择器', () => {
 
     await user.click(screen.getByRole('button', { name: /屏幕上选/ }));
     await waitFor(() =>
-      expect(connect).toHaveBeenCalledWith('windows:6698742', 'Windows:///?hwnd=6698742&post=global'),
+      expect(connect).toHaveBeenCalledWith(
+        'windows:6698742',
+        'Windows:///?hwnd=6698742&post=hybrid&strategy=uia',
+      ),
     );
   });
 
@@ -215,6 +266,9 @@ describe('本机窗口选择器', () => {
     // 手写 URI 里的进阶参数（hybrid/cursor）在界面切档时也要清掉
     expect(withPostMode('Windows:///?hwnd=6698742&post=hybrid&cursor=1', 'sync')).toBe(
       'Windows:///?hwnd=6698742&post=sync',
+    );
+    expect(withPostMode(base, 'desktop')).toBe(
+      'Windows:///?hwnd=6698742&post=hybrid&strategy=uia',
     );
   });
 });

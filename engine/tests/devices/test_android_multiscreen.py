@@ -205,6 +205,7 @@ def test_input_only_goes_through_scrcpy(monkeypatch: pytest.MonkeyPatch) -> None
     controller.click(0.5, 0.25)
     controller.swipe(0.1, 0.2, 0.4, 0.6, duration=0.3)
     controller.press("back")
+    controller.press("Backspace")
     controller.text("hello")
     controller.key("home")
 
@@ -213,6 +214,7 @@ def test_input_only_goes_through_scrcpy(monkeypatch: pytest.MonkeyPatch) -> None
         ("click", 0.5, 0.25),
         ("swipe", 0.1, 0.2, 0.4, 0.6),
         ("key", 4),
+        ("key", 67),
         ("text", "hello"),
         ("key", 3),
     ]
@@ -221,6 +223,18 @@ def test_input_only_goes_through_scrcpy(monkeypatch: pytest.MonkeyPatch) -> None
     controller._client_device.swipe.assert_not_called()
     controller._client_device.keyevent.assert_not_called()
     controller._client_device.send_keys.assert_not_called()
+
+
+def test_android_common_keys_include_menu_and_volume_mute(monkeypatch: pytest.MonkeyPatch) -> None:
+    controller = _controller(monkeypatch, display=23, physical=42)
+    controller._display_info = _screen(23)
+    channel = FakeChannel()
+    controller._scrcpy = channel
+
+    controller.press("menu")
+    controller.press("volume_mute")
+
+    assert channel.calls == [("key", 82), ("key", 164)]
 
 
 def test_broken_control_channel_raises_and_closes(monkeypatch: pytest.MonkeyPatch) -> None:

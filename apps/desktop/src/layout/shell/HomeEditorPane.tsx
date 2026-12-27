@@ -72,8 +72,9 @@ export function HomeEditorPane(): ReactNode {
       </div>)}
       {extensionPanels.filter((item) => item.location !== 'window').map((item) => {
         const key = extensionPanelKey(item.extensionId, item.panel.id);
-        return <div key={key} data-testid={`extension-document-${key}`} className={mode === 'extension' && extensionActiveKey === key ? 'h-full min-h-0' : 'hidden'}>
-          <Suspense fallback={null}><ExtensionPanelHost extensionId={item.extensionId} panelId={item.panel.id} /></Suspense>
+        const active = mode === 'extension' && extensionActiveKey === key;
+        return <div key={key} data-testid={`extension-document-${key}`} className={active ? 'h-full min-h-0' : 'hidden'}>
+          <Suspense fallback={null}><ExtensionPanelHost extensionId={item.extensionId} panelId={item.panel.id} registerForAgent={active} /></Suspense>
         </div>;
       })}
       <div className={showingAi || mode ? 'hidden' : 'h-full min-h-0'}>

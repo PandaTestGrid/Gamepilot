@@ -23,6 +23,7 @@ import { createPanesActions } from './ui/panes';
 import {
   loadDeviceTab,
   loadGridColumns,
+  loadGridPreview,
   loadScreenLayout,
   loadNodeScale,
   loadOpenWorkflowTabs,
@@ -34,13 +35,21 @@ import type { UiState } from './ui/types';
 
 export type {
   GridColumns,
+  GridPreviewPreset,
   MaterialFilter,
   NodeScale,
   ScreenLayout,
   SwipeRecordMode,
   WorkflowHistoryEntry,
 } from './ui/prefs';
-export { GRID_COLUMN_CHOICES, loadDeviceTab, NODE_SCALES, SCREEN_LAYOUTS } from './ui/prefs';
+export {
+  GRID_COLUMN_CHOICES,
+  loadDeviceTab,
+  NODE_SCALES,
+  SCREEN_LAYOUTS,
+} from './ui/prefs';
+export { GRID_PREVIEW_CHOICES, GRID_PREVIEW_LABELS } from '@/lib/device/stream-policy';
+export { loadGridPreview } from './ui/prefs';
 
 /** 策略节点录制的目标/成果类型（策略面板接线时用）。 */
 export type { PolicyRecResult, PolicyRecTarget } from './ui/types';
@@ -63,6 +72,7 @@ export const useUiStore = create<UiState>()((set, get) => ({
   materialFilter: 'all',
   nodeScale: loadNodeScale(),
   gridColumns: loadGridColumns(),
+  gridPreview: loadGridPreview(),
   screenLayout: loadScreenLayout(),
   materialOpen: true,
   leftPaneOpen: true,

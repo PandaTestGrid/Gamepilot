@@ -1,139 +1,166 @@
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { ExtensionPanelHost } from './ExtensionPanelHost';
-import { listExtensions, loadExtensionPanel, type ExtensionPanelPayload } from '@/lib/rpc/extensions';
-vi.mock('@/lib/rpc/extensions', () => ({ listExtensions: vi.fn(), loadExtensionPanel: vi.fn() }));
-vi.mock('./NativeExtensionPanel', () => ({
-  NativeExtensionPanel: ({ payload }: { payload: ExtensionPanelPayload }) => (
-    <div data-testid="host-view">{payload.extension.version}</div>
-  ),
+import { waitForMountedExtensionPanel } from '@/lib/window/extension-panel-registry';
+import {
+  invokeExtension,
+  listExtensions,
+  loadExtensionView,
+  runExtensionAction,
+  type ExtensionViewPayload,
+} from '@/lib/rpc/extensions';
+
+vi.mock('@/lib/rpc/extensions', () => ({
+  listExtensions: vi.fn(),
+  loadExtensionView: vi.fn(),
+  runExtensionAction: vi.fn(),
+  invokeExtension: vi.fn(),
 }));
-vi.mock('./WebExtensionPanel', () => ({
-  WebExtensionPanel: ({ payload }: { payload: ExtensionPanelPayload }) => (
-    <div data-testid="web-view">{payload.extension.version}</div>
-  ),
-}));
-const payload: ExtensionPanelPayload = {
-  renderer: 'host',
-  html: '',
-  panel: { id: 'main', title: 'Tool', view: 'douzero.assistant.v1', location: 'right' },
-  extension: { id: 'test', name: 'Test', version: '1' },
-  permissions: [],
+
+const payload: ExtensionViewPayload = {
+  extension: { id: 'e', name: 'E', version: '1.0.0' },
+  view: { id: 'main', title: 'Main' },
+  ui: {
+    type: 'stack',
+    children: [
+      { type: 'text', text: 'count=0' },
+      { type: 'button', label: '加一', action: 'inc' },
+      {
+        type: 'form',
+        action: 'save',
+        fields: [{ name: 'name', label: '名称', kind: 'text', value: 'a' }],
+      },
+    ],
+  },
+  state: { count: 0 },
 };
+
 beforeEach(() => {
-  vi.clearAllMocks();
-  vi.mocked(loadExtensionPanel).mockResolvedValue(payload);
-  vi.mocked(listExtensions).mockResolvedValue({ extensions: [], root: '' });
-});
-afterEach(cleanup);
-it('renders nothing during loading, never a transient webpage container', async () => {
-  let resolve!: (value: ExtensionPanelPayload) => void;
-  vi.mocked(loadExtensionPanel).mockImplementation(
-    () =>
-      new Promise((done) => {
-        resolve = done;
-      }),
-  );
-  const view = render(<ExtensionPanelHost extensionId="test" panelId="main" />);
-  expect(view.container.innerHTML).toBe('');
-  await act(async () => {
-    resolve(payload);
-    await Promise.resolve();
-  });
-  expect(await screen.findByTestId('host-view')).toHaveTextContent('1');
-  expect(view.container.querySelector('iframe')).toBeNull();
-});
-it('mounts only the registered native host renderer', async () => {
-  render(<ExtensionPanelHost extensionId="test" panelId="main" />);
-  expect(await screen.findByTestId('host-view')).toBeInTheDocument();
-  expect(loadExtensionPanel).toHaveBeenCalledWith('test', 'main');
-});
-it('mounts the sandboxed web renderer for a web panel', async () => {
-  vi.mocked(loadExtensionPanel).mockResolvedValue({
-    ...payload,
-    renderer: 'web',
-    html: '<html><body>plugin</body></html>',
-  });
-  render(<ExtensionPanelHost extensionId="test" panelId="main" />);
-  expect(await screen.findByTestId('web-view')).toHaveTextContent('1');
-  expect(screen.queryByTestId('host-view')).toBeNull();
-});
-it('rejects an unsupported panel renderer', async () => {
-  vi.mocked(loadExtensionPanel).mockResolvedValue({
-    ...payload,
-    renderer: 'webview' as unknown as ExtensionPanelPayload['renderer'],
-    html: '<script>bad()</script>',
-  });
-  const view = render(<ExtensionPanelHost extensionId="test" panelId="main" />);
-  expect(await screen.findByRole('alert')).toHaveTextContent('不支持的面板渲染方式');
-  expect(view.container.querySelector('iframe,script')).toBeNull();
-  expect(screen.queryByTestId('host-view')).toBeNull();
-});
-it('shows load failures without mounting a renderer', async () => {
-  vi.mocked(loadExtensionPanel).mockRejectedValue(Error('加载失败'));
-  render(<ExtensionPanelHost extensionId="test" panelId="main" />);
-  expect(await screen.findByRole('alert')).toHaveTextContent('加载失败');
-});
-it('ignores old panel responses after its identity changes', async () => {
-  let resolve!: (value: ExtensionPanelPayload) => void;
-  vi.mocked(loadExtensionPanel).mockImplementationOnce(
-    () =>
-      new Promise((done) => {
-        resolve = done;
-      }),
-  );
-  const view = render(<ExtensionPanelHost extensionId="old" panelId="main" />);
-  view.rerender(<ExtensionPanelHost extensionId="new" panelId="main" />);
-  await screen.findByTestId('host-view');
-  await act(async () => {
-    resolve({ ...payload, extension: { ...payload.extension, version: 'stale' } });
-    await Promise.resolve();
-  });
-  expect(screen.getByTestId('host-view')).not.toHaveTextContent('stale');
-});
-it('revokes a disabled or removed panel on installation changes', async () => {
-  render(<ExtensionPanelHost extensionId="test" panelId="main" />);
-  await screen.findByTestId('host-view');
-  act(() => {
-    window.dispatchEvent(new Event('gamepilot:extensions-changed'));
-  });
-  expect(screen.queryByTestId('host-view')).toBeNull();
-  expect(await screen.findByRole('alert')).toHaveTextContent('扩展已禁用或卸载');
-});
-it('reloads an enabled panel on cross-window revision changes', async () => {
   vi.mocked(listExtensions).mockResolvedValue({
-    extensions: [{ id: 'test', enabled: true, installed: true }] as Awaited<
-      ReturnType<typeof listExtensions>
-    >['extensions'],
     root: '',
+    extensions: [{
+      id: 'e', name: 'E', version: '1.0.0', enabled: true, installed: true,
+      manifestVersion: 2, apiVersion: 1, engines: { gamepilot: '>=0.2.0' },
+      platforms: ['windows-x64'], commands: [], views: [payload.view],
+      runtime: { type: 'python', status: 'active' },
+    }],
   });
-  render(<ExtensionPanelHost extensionId="test" panelId="main" />);
-  await screen.findByTestId('host-view');
-  vi.mocked(loadExtensionPanel).mockResolvedValue({
+  vi.mocked(loadExtensionView).mockResolvedValue(payload);
+  vi.mocked(invokeExtension).mockReset();
+  vi.mocked(runExtensionAction).mockResolvedValue({
     ...payload,
-    extension: { ...payload.extension, version: '2' },
+    ui: {
+      type: 'stack',
+      children: [
+        { type: 'text', text: 'count=1' },
+        { type: 'button', label: '加一', action: 'inc' },
+        {
+          type: 'form',
+          action: 'save',
+          fields: [{ name: 'name', label: '名称', kind: 'text', value: 'a' }],
+        },
+      ],
+    },
+    state: { count: 1 },
   });
-  act(() => {
-    window.dispatchEvent(new StorageEvent('storage', { key: 'gamepilot:extensions-revision' }));
-  });
-  await waitFor(() => expect(screen.getByTestId('host-view')).toHaveTextContent('2'));
 });
-it('removes observers on unmount and ignores unresolved payloads', async () => {
-  let resolve!: (value: ExtensionPanelPayload) => void;
-  vi.mocked(loadExtensionPanel).mockImplementation(
-    () =>
-      new Promise((done) => {
-        resolve = done;
-      }),
+
+it('renders web views in an isolated container with the injected bridge', async () => {
+  vi.mocked(loadExtensionView).mockResolvedValue({
+    extension: payload.extension,
+    view: { ...payload.view, kind: 'web' },
+    kind: 'web',
+    html: '<!doctype html><html><head></head><body><div id="root"></div></body></html>',
+    state: null,
+  });
+  render(<ExtensionPanelHost extensionId="e" panelId="main" />);
+  const frame = await screen.findByTitle('Main');
+  expect(frame.tagName).toBe('IFRAME');
+  expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
+  expect(frame.getAttribute('srcdoc')).toContain('window.gamepilot');
+  expect(frame.getAttribute('srcdoc')).toContain('"id":"e"');
+});
+
+it('renders declarative UI and sends actions with the current state', async () => {
+  render(<ExtensionPanelHost extensionId="e" panelId="main" />);
+  expect(await screen.findByText('count=0')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '加一' }));
+  await waitFor(() =>
+    expect(runExtensionAction).toHaveBeenCalledWith('e', 'main', 'inc', {}, { count: 0 }),
   );
-  const view = render(<ExtensionPanelHost extensionId="test" panelId="main" />);
-  view.unmount();
-  await act(async () => {
-    resolve(payload);
-    await Promise.resolve();
-  });
+  expect(await screen.findByText('count=1')).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('名称'), { target: { value: 'b' } });
+  fireEvent.submit(screen.getByRole('button', { name: '提交' }).closest('form')!);
+  await waitFor(() =>
+    expect(runExtensionAction).toHaveBeenLastCalledWith('e', 'main', 'save', { name: 'b' }, { count: 1 }),
+  );
+});
+
+it('keeps one action in flight for rapid manual clicks, then continues from its updated state', async () => {
+  let finish: ((value: ExtensionViewPayload) => void) | undefined;
+  vi.mocked(runExtensionAction).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  render(<ExtensionPanelHost extensionId="e" panelId="main" />);
+  const button = await screen.findByRole('button', { name: '加一' });
+  fireEvent.click(button);
+  fireEvent.click(button);
+  expect(runExtensionAction).toHaveBeenCalledTimes(1);
   act(() => {
-    window.dispatchEvent(new Event('gamepilot:extensions-changed'));
+    finish?.({
+      ...payload,
+      ui: { type: 'stack', children: [{ type: 'text', text: 'count=1' }, { type: 'button', label: '加一', action: 'inc' }] },
+      state: { count: 1 },
+    });
   });
-  expect(listExtensions).not.toHaveBeenCalled();
+  const next = await screen.findByRole('button', { name: '加一' });
+  fireEvent.click(next);
+  await waitFor(() => expect(runExtensionAction).toHaveBeenCalledTimes(2));
+  expect(runExtensionAction).toHaveBeenLastCalledWith('e', 'main', 'inc', {}, { count: 1 });
+});
+
+it('ignores an old action result after the extension refreshes', async () => {
+  let finish: ((value: ExtensionViewPayload) => void) | undefined;
+  vi.mocked(runExtensionAction).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  render(<ExtensionPanelHost extensionId="e" panelId="main" />);
+  fireEvent.click(await screen.findByRole('button', { name: '加一' }));
+  expect(runExtensionAction).toHaveBeenCalledTimes(1);
+  act(() => { window.dispatchEvent(new Event('gamepilot:extensions-changed')); });
+  await waitFor(() => expect(loadExtensionView).toHaveBeenCalledTimes(2));
+  act(() => {
+    finish?.({
+      ...payload,
+      ui: { type: 'stack', children: [{ type: 'text', text: 'stale count=1' }] },
+      state: { count: 1 },
+    });
+  });
+  expect(await screen.findByText('count=0')).toBeInTheDocument();
+  expect(screen.queryByText('stale count=1')).toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('动作失败保留面板、已成功的状态和按钮，下一次操作成功后清除错误', async () => {
+  render(<ExtensionPanelHost extensionId="e" panelId="main" registerForAgent />);
+  fireEvent.click(await screen.findByRole('button', { name: '加一' }));
+  await screen.findByText('count=1');
+  vi.mocked(runExtensionAction).mockRejectedValueOnce(new Error('引擎返回错误: UI state too large'));
+  fireEvent.click(screen.getByRole('button', { name: '加一' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('UI state too large');
+  expect(screen.getByText('count=1')).toBeVisible();
+  expect(screen.getByRole('button', { name: '加一' })).toBeEnabled();
+  const panel = await waitForMountedExtensionPanel('e', 'main');
+  expect(panel.payload.state).toEqual({ count: 1 });
+  await act(async () => { await panel.runAction('inc', {}); });
+  expect(runExtensionAction).toHaveBeenLastCalledWith('e', 'main', 'inc', {}, { count: 1 });
+  expect(loadExtensionView).toHaveBeenCalledOnce();
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+});
+
+it('初次加载失败仍可由等待方重载一次', async () => {
+  vi.mocked(loadExtensionView).mockRejectedValueOnce(new Error('加载失败'));
+  render(<ExtensionPanelHost extensionId="e" panelId="main" registerForAgent />);
+  expect(await screen.findByRole('alert')).toHaveTextContent('加载失败');
+  expect(screen.queryByRole('button', { name: '加一' })).toBeNull();
+  const panel = await waitForMountedExtensionPanel('e', 'main');
+  expect(loadExtensionView).toHaveBeenCalledTimes(2);
+  expect(panel.payload.state).toEqual({ count: 0 });
+  expect(screen.queryByRole('alert')).toBeNull();
 });

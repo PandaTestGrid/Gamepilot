@@ -10,7 +10,7 @@
  * 显隐来自 ui.store；自定义布局存 localStorage（layout/custom-layouts.ts）。
  */
 import { Check, ChevronRight, LayoutDashboard, Maximize, Trash2 } from 'lucide-react';
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 
 import { DEBUG_DOCK_TABS } from '@/features/debug/tabs';
 import {
@@ -30,8 +30,10 @@ import {
 } from '@/layout/shell/layout-specs';
 import { useDismissOnOutside } from '@/lib/hooks/use-dismiss-on-outside';
 import { cn } from '@/lib/utils';
-import { devLog } from '@/lib/rpc';
+import { useWindowFullscreen } from '@/layout/shell/use-window-fullscreen';
 import { useUiStore } from '@/stores/ui.store';
+import { useSidebarViewStore } from '@/stores/sidebar-view.store';
+import { useExtensionManager } from '@/features/extensions/extension-manager.store';
 
 export function MenuSection({ children }: { readonly children: ReactNode }): ReactNode {
   return <div className="px-3 pt-1.5 pb-0.5 text-[10px] tracking-wide text-faint">{children}</div>;
@@ -93,20 +95,20 @@ export function WindowMenu({
   const [saving, setSaving] = useState(false);
   const [layoutName, setLayoutName] = useState('');
   const [saved, setSaved] = useState<SavedLayouts>({});
-  const [fullscreen, setFullscreen] = useState(false);
+  const { fullscreen, toggle: toggleFullscreen } = useWindowFullscreen();
   const buttonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
   const leftPaneOpen = useUiStore((state) => state.leftPaneOpen);
   const rightPaneOpen = useUiStore((state) => state.rightPaneOpen);
-  const materialOpen = useUiStore((state) => state.materialOpen);
   const dockOpen = useUiStore((state) => state.dockOpen);
   const dockTab = useUiStore((state) => state.dockTab);
 
   const toggleLeftPane = useUiStore((state) => state.toggleLeftPane);
   const toggleRightPane = useUiStore((state) => state.toggleRightPane);
-  const setMaterialOpen = useUiStore((state) => state.setMaterialOpen);
   const toggleDock = useUiStore((state) => state.toggleDock);
+  const sidebarView = useSidebarViewStore((state) => state.view);
+  const extensionsOpen = useExtensionManager((state) => state.open);
 
   useDismissOnOutside(open, () => setOpen(false), [buttonRef, menuRef], {
     onResize: true,
@@ -132,31 +134,7 @@ export function WindowMenu({
     setOpen(true);
   };
 
-  /* ------------------------------------------------------------ 全屏 */
-  useEffect(() => {
-    let active = true;
-    void import('@tauri-apps/api/window')
-      .then(({ getCurrentWindow }) => getCurrentWindow().isFullscreen())
-      .then((value) => {
-        if (active) {
-          setFullscreen(Boolean(value));
-        }
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const toggleFullscreen = useCallback((): void => {
-    void import('@tauri-apps/api/window')
-      .then(({ getCurrentWindow }) => getCurrentWindow().setFullscreen(!fullscreen))
-      .then(() => setFullscreen((value) => !value))
-      .catch((error: unknown) => {
-        devLog(`切换全屏失败: ${error instanceof Error ? error.message : String(error)}`);
-      });
-  }, [fullscreen]);
-
+  /* ------------------------------------------------------------ 全屏（本菜单和标签条按钮共用同一个 hook） */
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== 'F11') {
@@ -241,18 +219,22 @@ export function WindowMenu({
         >
           <MenuSection>面板</MenuSection>
           <MenuItem checked={leftPaneOpen} onClick={toggleLeftPane}>
-            画面栏（投屏 + 内容浏览器）
+            画面栏（投屏）
           </MenuItem>
           <MenuItem
-            checked={leftPaneOpen && materialOpen}
+            checked={rightPaneOpen && sidebarView === 'materials' && !extensionsOpen}
             onClick={() => {
-              if (!leftPaneOpen) {
-                toggleLeftPane();
+              const sidebar = useSidebarViewStore.getState();
+              useExtensionManager.getState().hide();
+              if (rightPaneOpen && sidebar.view === 'materials') {
+                sidebar.select('workspace');
+                return;
               }
-              setMaterialOpen(!materialOpen);
+              sidebar.select('materials');
+              if (!rightPaneOpen) toggleRightPane();
             }}
           >
-            内容浏览器（项目 + 素材 · 投屏下面）
+            素材（右栏）
           </MenuItem>
           <MenuItem checked={rightPaneOpen} onClick={toggleRightPane}>
             工作区（右栏）

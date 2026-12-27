@@ -88,8 +88,11 @@ export function WorkspaceLibraryPane(): ReactNode {
         <WorkspacePanel />
       </div>
 
-      <div className="shrink-0 border-t border-line px-2 py-1 text-badge text-faint">
-        当前工作流：<span className="text-dim">{currentRoot || '未选择'}</span>
+      <div className="flex min-w-0 shrink-0 items-center border-t border-line px-2 py-1 text-badge text-faint">
+        <span className="shrink-0 whitespace-nowrap">当前工作流：</span>
+        <span className="min-w-0 flex-1 truncate text-dim" title={currentRoot || undefined}>
+          {currentRoot || '未选择'}
+        </span>
       </div>
     </div>
   );

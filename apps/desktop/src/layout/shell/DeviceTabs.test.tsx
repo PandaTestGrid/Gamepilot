@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -6,7 +6,6 @@ import { DeviceTabs } from '@/layout/shell/DeviceTabs';
 import { enableWireless } from '@/lib/rpc';
 import { useDeviceStore } from '@/stores/device.store';
 import { useSessionStore } from '@/stores/session.store';
-import { useUiStore } from '@/stores/ui.store';
 import type { DeviceRuntime } from '@/types';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(() => Promise.resolve({})) }));
@@ -110,18 +109,55 @@ describe('顶部设备标签：哪台在执行哪份工作流', () => {
     expect(switchWorkflow).toHaveBeenCalledWith('/p/甲/斗技');
   });
 
-  it('「添加设备」跟在最后一个标签后面，打开设备弹层', async () => {
-    const user = userEvent.setup();
-    useUiStore.setState({ devicePopoverOpen: false });
-    render(<DeviceTabs />);
-
-    const add = screen.getByRole('button', { name: '添加设备' });
-    expect(screen.getByTestId('device-tab-dev-b').nextElementSibling).toBe(add);
-    await user.click(add);
-    expect(useUiStore.getState().devicePopoverOpen).toBe(true);
+  it('inline：嵌进画面面板头时只留紧凑的设备标签，不再重复连接计数', () => {
+    render(<DeviceTabs inline />);
+    const root = screen.getByTestId('device-tabs-inline');
+    expect(root).not.toHaveClass('h-full');
+    expect(within(root).getByTestId('device-tab-dev-a')).toHaveTextContent('MuMu');
+    expect(within(root).getByTestId('device-tab-dev-b')).toHaveTextContent('SM-G9980');
+    expect(within(root).queryByText(/台已连接/)).toBeNull();
   });
 
-  it('超过四台仍显示全部设备并保留添加入口', () => {
+  it('inline：编辑器式标签条单行排开，激活标签常显操作，设备多了横向滚动而不是压成点', () => {
+    const devices = Array.from({ length: 7 }, (_, index) => ({
+      ...PHONE,
+      id: `many-${index}`,
+      name: `窗口 ${index} — 很长的设备名称`,
+    }));
+    useDeviceStore.setState({ devices, activeId: devices[0]!.id });
+    render(<DeviceTabs inline />);
+    const root = screen.getByTestId('device-tabs-inline');
+    expect(root).toHaveClass('flex', 'shrink');
+    expect(root).not.toHaveClass('grid', 'flex-wrap');
+    const tabs = within(root).getAllByTestId(/^device-tab-many-/);
+    expect(tabs).toHaveLength(7);
+    for (const tab of tabs) expect(tab.className).toContain('max-w-[13rem]');
+    // 激活标签不参与收窄（名字和常显操作都保住），其余标签可收窄到 9rem
+    expect(tabs[0]).toHaveClass('shrink-0', 'bg-active');
+    for (const tab of tabs.slice(1)) {
+      expect(tab).toHaveClass('shrink');
+      expect(tab.className).toContain('min-w-[9rem]');
+    }
+    // 激活标签：操作排在标签里常显（不再靠悬停浮层），名字旁边一直有断开
+    const activeActions = tabs[0]!.querySelector(':scope > span:last-child')!;
+    expect(activeActions.className).toContain('flex');
+    expect(activeActions.className).not.toContain('absolute');
+    expect(activeActions.className).not.toContain('hidden');
+    expect(within(activeActions as HTMLElement).getByTitle('断开')).toBeInTheDocument();
+    // 未激活标签：操作是悬停浮层，平时不占名字宽度
+    const idleActions = tabs[1]!.querySelector(':scope > span:last-child')!;
+    expect(idleActions.className).toContain('absolute');
+    expect(idleActions.className).toContain('group-hover:flex');
+    expect(within(root).getByText('窗口 0 — 很长的设备名称')).toBeInTheDocument();
+  });
+
+  it('不再重复「添加设备」入口（已移到画面面板头）', () => {
+    render(<DeviceTabs />);
+    expect(screen.queryByRole('button', { name: '添加设备' })).toBeNull();
+    expect(screen.queryByTestId('device-add')).toBeNull();
+  });
+
+  it('超过四台仍显示全部设备与连接计数', () => {
     const devices = Array.from({ length: 12 }, (_, index) => ({
       ...PHONE,
       id: `many-${index}`,
@@ -133,14 +169,14 @@ describe('顶部设备标签：哪台在执行哪份工作流', () => {
     expect(screen.getAllByTestId(/^device-tab-many-/)).toHaveLength(12);
     expect(screen.getByText('12 台已连接')).toBeInTheDocument();
     expect(screen.queryByText(/上限 4/)).toBeNull();
-    expect(screen.getByRole('button', { name: '添加设备' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: '添加设备' })).toBeNull();
   });
 
-  it('没有设备时也能直接添加', () => {
+  it('没有设备时只显示连接计数', () => {
     useDeviceStore.setState({ devices: [], activeId: undefined });
     render(<DeviceTabs />);
 
-    expect(screen.getByRole('button', { name: '添加设备' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '添加设备' })).toBeNull();
     expect(screen.getByText('0 台已连接')).toBeInTheDocument();
   });
 

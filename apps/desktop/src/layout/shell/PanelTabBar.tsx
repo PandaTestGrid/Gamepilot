@@ -41,6 +41,8 @@ export function PanelTab({
   live = false,
   liveHint,
   confirming = false,
+  onLabelPointerDown,
+  dataWorkflowRoot,
 }: {
   active: boolean;
   label: string;
@@ -59,6 +61,10 @@ export function PanelTab({
   liveHint?: string;
   /** 运行中关标签：先确认，再关 */
   confirming?: boolean;
+  /** 标签标题上的指针按下：工作流标签用它拖出独立窗口 */
+  onLabelPointerDown?: (event: React.PointerEvent<HTMLButtonElement>) => void;
+  /** 工作流标签对应的目录（标签拖拽排序/拆出窗口用） */
+  dataWorkflowRoot?: string;
 }): ReactNode {
   const contextMenu = useDocumentTabMenu(onClose);
   const hint = [fullTitle ?? label, live ? (liveHint ?? '运行中') : null].filter(Boolean).join('\n');
@@ -70,6 +76,7 @@ export function PanelTab({
       aria-selected={active}
       aria-busy={busy || live || undefined}
       title={hint}
+      data-workflow-root={dataWorkflowRoot}
       className={cn(
         // 带类型图标时给标签多留一点宽度，否则「策略」这种两字标签会被 ✕ 挤成省略号
         icon ? 'min-w-[5.75rem]' : 'min-w-[4.5rem]',
@@ -87,6 +94,7 @@ export function PanelTab({
         tabIndex={-1}
         className="flex min-w-0 flex-1 items-center gap-1 px-2.5 py-0 text-left text-badge leading-7"
         onClick={onSelect}
+        onPointerDown={onLabelPointerDown}
       >
         {icon ? <span className="flex shrink-0 items-center">{icon}</span> : null}
         {busy ? <RunBusySpinner className="text-faint" /> : live ? <RunLiveDot /> : null}

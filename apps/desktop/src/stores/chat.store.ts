@@ -8,14 +8,36 @@
 import { create } from 'zustand';
 
 import {
-  AGENT_TOOLS,
+  agentToolsForDevice,
   buildAgentContext,
   executeToolCall,
   hasActiveHold,
   releaseActiveHold,
   toolControlsDevice,
+  toolNeedsInputLock,
   type AgentToolPermission,
 } from '@/lib/ai/agent-tools';
+import {
+  AgentTaskScheduler,
+  type AgentTaskInput,
+  type AgentTaskMode,
+  type AgentTaskOutcome,
+  type AgentTaskReceipt,
+  type AgentTaskRun,
+  type AgentTaskSnapshot,
+} from '@/lib/ai/agent-task-scheduler';
+import { recentChatHistory } from '@/lib/ai/chat-history-window';
+import { conversationHasImages, ensureEgressConsent } from '@/lib/ai/egress-consent';
+import { previewToolCall } from '@/lib/ai/dry-run-preview';
+import { PLUGIN_MODE_PROMPT } from '@/lib/ai/plugin-tool-defs';
+import { PluginAuthoringTurn } from '@/lib/ai/plugin-authoring-turn';
+import { isPluginPanelTool, isPluginTool, PluginInteractions, PLUGIN_QUESTION_TOOL, type PluginReply } from '@/lib/ai/plugin-interaction';
+import { parseInstantCommand, type InstantCommand } from '@/lib/ai/instant-commands';
+import { recordTiming } from '@/lib/ai/latency';
+import { redactSecrets } from '@/lib/ai/redact';
+import { runInstantWorkflowCommand } from '@/lib/ai/run-instant-workflow-command';
+import { setAiCursorOwner } from '@/lib/window/ai-cursor';
+import { assessToolRisk } from '@/lib/ai/tool-risk';
 import {
   aiChat,
   aiChatCancel,
@@ -27,35 +49,18 @@ import { useAiAgentStore } from '@/stores/aiAgent.store';
 import { useAgentAuditStore } from '@/stores/agentAudit.store';
 import { useAgentMemoryStore } from '@/stores/agentMemory.store';
 import { useAgentSceneStore } from '@/stores/agentScene.store';
-import { acquireDeviceInput, releaseDeviceInput } from '@/lib/ai/input-guard';
-import { useAiModelsStore } from '@/stores/aiModels.store';
+import { TurnInput } from '@/lib/ai/turn-input';
+import { useAiModelsStore, type AiModelConfig } from '@/stores/aiModels.store';
+import { confirmAction } from '@/stores/confirm.store';
 import { useDeviceStore } from '@/stores/device.store';
+import { useDryRunStore } from '@/stores/dryRun.store';
+import { useLibraryStore } from '@/stores/library.store';
+import { sessionHandleOrNull } from '@/stores/session/access';
+import { archiveChatHistory, loadHistory, saveHistory } from './chat/chat-history';
+import type { ChatHistoryEntry, ChatMessage } from './chat/chat-message';
+import { pluginPanelContext } from './chat/plugin-panel-context';
 
-export interface ChatToolView {
-  readonly name: string;
-  readonly label: string;
-  readonly detail?: string;
-  readonly image?: string;
-  readonly status: 'running' | 'done' | 'error';
-}
-
-export interface ChatMessage {
-  readonly id: number;
-  readonly role: 'user' | 'assistant' | 'tool';
-  readonly text: string;
-  readonly reasoning: string;
-  readonly streaming: boolean;
-  readonly error: string | null;
-  readonly finishReason?: string | null;
-  readonly tool?: ChatToolView;
-}
-
-export interface ChatHistoryEntry {
-  readonly id: number;
-  readonly title: string;
-  readonly messages: readonly ChatMessage[];
-  readonly updatedAt: number;
-}
+export type { ChatHistoryEntry, ChatMessage, ChatToolView } from './chat/chat-message';
 
 interface ChatState {
   readonly messages: readonly ChatMessage[];
@@ -70,61 +75,30 @@ interface ChatState {
   readonly activeRequestId: string | null;
   readonly streamingId: number | null;
   readonly busy: boolean;
-  readonly send: (text: string) => void;
+  readonly tasks: AgentTaskSnapshot;
+  readonly submitTask: (input: AgentTaskInput, mode?: AgentTaskMode) => AgentTaskReceipt;
+  readonly promoteTask: (id: string) => AgentTaskReceipt;
+  readonly removeTask: (id: string) => void;
+  readonly resumeTaskQueue: (owner?: string) => string | undefined;
+  readonly stopTaskOwner: (owner: string, discard?: boolean) => void;
+  readonly send: (text: string, delegated?: boolean) => void;
+  /** 实时语音模型委派任务：复用完整 Agent 工具循环，并返回最终文本结果。 */
+  readonly delegateTask: (text: string) => Promise<string>;
   readonly cancel: () => void;
   readonly clear: () => void;
+  readonly answerPluginCard: (id: number, reply: PluginReply) => boolean;
   readonly handleEvent: (payload: AiChatEventPayload) => void;
 }
 
 let nextId = 1;
 let listening = false;
-let cancelRequested = false;
 const pending = new Map<string, (payload: AiChatEventPayload) => void>();
 
-const HISTORY_KEY = 'gamepilot.ai-history.v1';
-const MAX_HISTORY = 20;
-let nextHistoryId = 1;
-
-function stripForStorage(messages: readonly ChatMessage[]): ChatMessage[] {
-  return messages.map((message) =>
-    message.tool?.image ? { ...message, tool: { ...message.tool, image: undefined } } : message,
+function redactChatError(text: string): string {
+  return redactSecrets(
+    text,
+    useAiModelsStore.getState().models.map((model) => model.apiKey),
   );
-}
-
-function loadHistory(): ChatHistoryEntry[] {
-  try {
-    const raw = window.localStorage.getItem(HISTORY_KEY);
-    if (!raw) {
-      return [];
-    }
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) {
-      return [];
-    }
-    const entries = parsed.filter(
-      (item): item is ChatHistoryEntry =>
-        Boolean(item) &&
-        typeof item === 'object' &&
-        typeof (item as ChatHistoryEntry).id === 'number' &&
-        typeof (item as ChatHistoryEntry).title === 'string' &&
-        Array.isArray((item as ChatHistoryEntry).messages),
-    );
-    nextHistoryId = Math.max(0, ...entries.map((item) => item.id)) + 1;
-    return entries;
-  } catch {
-    return [];
-  }
-}
-
-function saveHistory(entries: readonly ChatHistoryEntry[]): void {
-  try {
-    window.localStorage.setItem(
-      HISTORY_KEY,
-      JSON.stringify(entries.map((entry) => ({ ...entry, messages: stripForStorage(entry.messages) }))),
-    );
-  } catch {
-    // 历史存不下不影响当前会话
-  }
 }
 
 function newRequestId(): string {
@@ -141,6 +115,18 @@ function ensureListener(): void {
   }
   listening = true;
   void onEngineNotification((notification) => {
+    if (
+      notification.method === 'safety.stop' ||
+      (notification.method === 'safety.interrupt' &&
+        (!notification.params.deviceId || notification.params.deviceId === useDeviceStore.getState().activeId) &&
+        (notification.params as { reason?: string } | undefined)?.reason === 'manual_input')
+    ) {
+      const state = useChatStore.getState();
+      if (state.busy || state.streamingId !== null || state.tasks.queue.length) {
+        state.cancel();
+      }
+      return;
+    }
     if (notification.method !== 'ai.chat.event') {
       return;
     }
@@ -151,7 +137,35 @@ function ensureListener(): void {
 }
 
 export const useChatStore = create<ChatState>()((set, get) => {
-  let activeController: AbortController | null = null;
+  let activeRunId: string | null = null;
+  const pluginInteractions = new PluginInteractions();
+
+  const taskScope = (): string => {
+    const devices = useDeviceStore.getState();
+    const session = sessionHandleOrNull()?.getState();
+    return JSON.stringify([
+      devices.activeId, devices.devices.find(({ id }) => id === devices.activeId)?.status,
+      useLibraryStore.getState().workspaceRoot, session?.currentWorkflow?.root,
+      session?.switchingWorkflow, session?.switchingWorkflowRoot,
+      get().permission, useDryRunStore.getState().enabled,
+    ]);
+  };
+
+  const addUserMessage = (text: string, images: readonly string[] = []): number => {
+    const id = nextId++;
+    set((state) => ({
+      messages: [...state.messages, {
+        id,
+        role: 'user',
+        text,
+        ...(images.length ? { images } : {}),
+        reasoning: '',
+        streaming: false,
+        error: null,
+      }],
+    }));
+    return id;
+  };
 
   const patchMessage = (id: number, patch: Partial<ChatMessage>): void => {
     set((state) => ({
@@ -162,9 +176,16 @@ export const useChatStore = create<ChatState>()((set, get) => {
   const sendTurn = async (
     conversation: AiChatMessageParam[],
     assistantId: number,
-    model: { baseUrl: string; apiKey: string; model: string },
+    model: {
+      baseUrl: string;
+      apiKey: string;
+      model: string;
+      reasoningEffort?: AiModelConfig['reasoningEffort'];
+    },
+    pluginMode = false,
   ): Promise<AiChatEventPayload> => {
     ensureListener();
+    const startedAt = Date.now();
     const requestId = newRequestId();
     set({ activeRequestId: requestId, streamingId: assistantId });
     const done = new Promise<AiChatEventPayload>((resolve) => {
@@ -177,21 +198,36 @@ export const useChatStore = create<ChatState>()((set, get) => {
         apiKey: model.apiKey,
         model: model.model,
         messages: conversation,
-        tools: AGENT_TOOLS,
+        tools: agentToolsForDevice(
+          useDeviceStore
+            .getState()
+            .devices.find((item) => item.id === useDeviceStore.getState().activeId)?.kind,
+          pluginMode,
+        ),
         toolChoice: 'auto',
+        ...(model.reasoningEffort && model.reasoningEffort !== 'auto'
+          ? { reasoningEffort: model.reasoningEffort }
+          : {}),
       });
     } catch (error) {
       pending.delete(requestId);
       const message = error instanceof Error ? error.message : String(error);
-      return { requestId, kind: 'error', error: `发送失败：${message}` };
+      return { requestId, kind: 'error', error: redactChatError(`发送失败：${message}`) };
     }
-    return done;
+    const payload = await done;
+    recordTiming('model', Date.now() - startedAt, model.model || '服务端默认模型');
+    return payload;
   };
 
-  const runAgent = async (text: string): Promise<void> => {
+  const runAgent = async (task: AgentTaskRun): Promise<AgentTaskOutcome> => {
+    const { text, images = [], pluginMode = false, delegated, signal } = task;
+    const cancelled: AgentTaskOutcome = { status: 'cancelled', text: '任务已取消' };
     const model = useAiModelsStore.getState().active();
+    set({ subtask: null });
+    const userId = addUserMessage(text, images);
     if (!model) {
       const id = nextId++;
+      const error = '还没有配置 AI 模型：先到「设置 → AI 模型」添加一个 OpenAI 兼容模型。';
       set((state) => ({
         messages: [
           ...state.messages,
@@ -201,53 +237,81 @@ export const useChatStore = create<ChatState>()((set, get) => {
             text: '',
             reasoning: '',
             streaming: false,
-            error: '还没有配置 AI 模型：先到「设置 → AI 模型」添加一个 OpenAI 兼容模型。',
+            error,
           },
         ],
       }));
-      return;
+      return { status: 'failed', text: error };
     }
 
-    const controller = new AbortController();
-    const { signal } = controller;
-    activeController = controller;
-    const stopped = (): boolean => signal.aborted || cancelRequested;
-    // 本次运行占着的设备输入锁：持续移动期间保留，move_stop / 取消 / 结束时释放。
-    const inputLock: { deviceId: string | null } = { deviceId: null };
-    const userId = nextId++;
-    set((state) => ({
-      messages: [
-        ...state.messages,
-        { id: userId, role: 'user', text, reasoning: '', streaming: false, error: null },
-      ],
-      busy: true,
-    }));
+    const toolController = new AbortController();
+    const abortTools = () => toolController.abort();
+    signal.addEventListener('abort', abortTools, { once: true });
+    if (signal.aborted) abortTools();
+    const toolSignal = toolController.signal;
+    setAiCursorOwner('chat', get().permission !== 'readonly' && !useDryRunStore.getState().enabled);
+    const stopped = (): boolean => signal.aborted;
+    const inputLock = new TurnInput(toolSignal);
+    const pluginTurn = new PluginAuthoringTurn();
+    const pluginDevice = pluginMode ? useDeviceStore.getState().activeId : undefined;
 
     try {
-      const history = get()
-        .messages.filter(
-          (message) =>
-            message.role !== 'tool' &&
-            !message.error &&
-            message.text.trim().length > 0 &&
-            message.id !== userId,
-        )
-        .map((message) => ({ role: message.role, content: message.text }));
+      const history = recentChatHistory(
+        get().messages.filter((message) => message.id !== userId).flatMap((message) => {
+          const card = message.tool?.plugin;
+          if (!pluginMode || card?.kind !== 'question' || !card.reply || message.tool?.status !== 'done') return [message];
+          return [
+            { ...message, role: 'assistant' as const, text: card.prompt },
+            { ...message, role: 'user' as const, text: card.reply },
+          ];
+        }),
+      );
+      const userContent = images.length
+        ? [
+            ...(text.trim() ? [{ type: 'text', text }] : []),
+            ...images.map((image) => ({ type: 'image_url', image_url: { url: image } })),
+          ]
+        : text;
+      const baseContext = await buildAgentContext(text, useAgentSceneStore.getState().scene);
       const conversation: AiChatMessageParam[] = [
         {
           role: 'system',
-          content: await buildAgentContext(text, useAgentSceneStore.getState().scene),
+          content: pluginMode ? `${baseContext}\n\n${PLUGIN_MODE_PROMPT}` : baseContext,
         },
         ...history,
-        { role: 'user', content: text },
+        { role: 'user', content: userContent },
       ];
       if (stopped()) {
-        return;
+        return cancelled;
       }
       const maxTurns = useAiAgentStore.getState().maxToolTurns;
-      for (let turn = 0; turn < maxTurns; turn += 1) {
+      for (let turn = 0; maxTurns <= 0 || turn < maxTurns; turn += 1) {
         if (stopped()) {
-          return;
+          return cancelled;
+        }
+        if (task.hasSteering()) {
+          pluginTurn.invalidatePlan();
+          // End cross-tool holds before replanning; keep the completed tool results in context.
+          if (hasActiveHold()) await releaseActiveHold();
+          await inputLock.release();
+          if (stopped()) return cancelled;
+          for (const steering of task.takeSteering()) {
+            addUserMessage(steering);
+            conversation.push({ role: 'user', content: steering });
+          }
+        }
+        const turnModel = useAiModelsStore.getState().active() ?? model;
+        if (conversationHasImages(conversation)) {
+          const confirmStarted = Date.now();
+          const allowed = await ensureEgressConsent(turnModel.baseUrl, 'screen', task.preflightSignal());
+          recordTiming('confirm', Date.now() - confirmStarted, 'screen');
+          if (stopped()) {
+            return cancelled;
+          }
+          if (task.hasSteering()) { turn--; continue; }
+          if (!allowed) {
+            throw new Error('未允许把画面发送到这个 AI 服务');
+          }
         }
         const assistantId = nextId++;
         set((state) => ({
@@ -256,14 +320,23 @@ export const useChatStore = create<ChatState>()((set, get) => {
             { id: assistantId, role: 'assistant', text: '', reasoning: '', streaming: true, error: null },
           ],
         }));
-        const done = await sendTurn(conversation, assistantId, model);
-        if (stopped()) {
-          return;
+        // 会话进行中改模型/推理等级，从下一次模型调用起生效。
+        const done = await sendTurn(
+          conversation,
+          assistantId,
+          turnModel,
+          pluginMode,
+        );
+        if (stopped() || done.cancelled) {
+          return cancelled;
         }
         if (done.kind === 'error') {
-          patchMessage(assistantId, { streaming: false, error: done.error || 'AI 请求失败' });
+          patchMessage(assistantId, {
+            streaming: false,
+            error: redactChatError(done.error || 'AI 请求失败'),
+          });
           set({ activeRequestId: null, streamingId: null });
-          return;
+          return { status: 'failed', text: redactChatError(done.error || 'AI 请求失败') };
         }
         const current = get().messages.find((message) => message.id === assistantId);
         patchMessage(assistantId, {
@@ -275,8 +348,17 @@ export const useChatStore = create<ChatState>()((set, get) => {
         set({ activeRequestId: null, streamingId: null });
 
         const toolCalls = done.toolCalls ?? [];
-        if (toolCalls.length === 0 || stopped()) {
-          return;
+        if (stopped()) return cancelled;
+        if (toolCalls.length === 0) {
+          const reply = current?.text || done.content || '';
+          if (task.hasSteering()) {
+            if (reply) conversation.push({ role: 'assistant', content: reply });
+            continue;
+          }
+          if (done.finishReason === 'length' || done.finishReason === 'content_filter') {
+            return { status: 'failed', text: 'AI 回复提前结束' };
+          }
+          return { status: 'completed', text: reply.trim() || '任务已结束' };
         }
         conversation.push({
           role: 'assistant',
@@ -285,9 +367,29 @@ export const useChatStore = create<ChatState>()((set, get) => {
         });
 
         const imageMessages: AiChatMessageParam[] = [];
+        const interactiveCall = pluginMode
+          ? toolCalls.find((call) => call.function.name === PLUGIN_QUESTION_TOOL)
+            ?? toolCalls.find((call) => call.function.name === 'create_plugin')
+          : undefined;
         for (const call of toolCalls) {
           if (stopped()) {
-            return;
+            return cancelled;
+          }
+          const skipStaleTool = (id?: number): void => {
+            const content = '未执行：用户更新了任务要求';
+            conversation.push({ role: 'tool', tool_call_id: call.id, content });
+            if (id !== undefined) patchMessage(id, {
+              streaming: false, text: content,
+              tool: { name: call.function.name, label: '已跳过', status: 'done' },
+            });
+          };
+          if (task.hasSteering()) {
+            skipStaleTool();
+            continue;
+          }
+          if (interactiveCall && call !== interactiveCall) {
+            conversation.push({ role: 'tool', tool_call_id: call.id, content: '未执行：请完成当前交互卡，再根据结果单独调用' });
+            continue;
           }
           const toolId = nextId++;
           set((state) => ({
@@ -300,46 +402,168 @@ export const useChatStore = create<ChatState>()((set, get) => {
                 reasoning: '',
                 streaming: true,
                 error: null,
-                tool: { name: call.function.name, label: call.function.name, status: 'running' },
+                tool: {
+                  name: call.function.name, status: 'running',
+                  label: call.function.name === 'create_plugin' ? '准备插件实现'
+                    : call.function.name === 'run_plugin' ? '验证插件'
+                      : call.function.name,
+                },
               },
             ],
           }));
           const startedAt = Date.now();
           const toolName = call.function.name;
           const deviceId = useDeviceStore.getState().activeId;
-          const controlsDevice = toolControlsDevice(toolName) && Boolean(deviceId);
-          // 持续移动（move_start 之后还没 move_stop）期间输入锁留在本次运行手里：
-          // move_update/move_stop 沿用不重新申请，其他设备工具必须先把移动停下来。
-          const continuingHold =
-            hasActiveHold() && (toolName === 'move_update' || toolName === 'move_stop');
+          const controlsDevice = toolNeedsInputLock(toolName) && Boolean(deviceId);
           try {
-            if (controlsDevice && hasActiveHold() && !continuingHold) {
-              throw new Error('还有一次持续移动没有 move_stop：先停下来再执行其他设备操作');
+            if (pluginMode && (toolControlsDevice(toolName) || isPluginPanelTool(toolName)) && deviceId !== pluginDevice) {
+              throw new Error('当前平台已切换，请在新平台重新发起插件任务');
             }
-            if (controlsDevice && deviceId && !continuingHold) {
-              await acquireDeviceInput(deviceId);
-              inputLock.deviceId = deviceId;
+            let actualCall = call;
+            let inlineInstall = false;
+            if (isPluginTool(toolName)) {
+              if (!pluginMode) throw new Error('请先开启插件模式');
+              const prepared = await pluginTurn.prepare(call, {
+                scope: taskScope,
+                scrub: redactChatError,
+                permission: get().permission,
+                dryRun: useDryRunStore.getState().enabled,
+                wait: async (card) => {
+                  if (hasActiveHold()) await releaseActiveHold();
+                  await inputLock.release();
+                  const preflight = task.preflightSignal();
+                  if (stopped() || preflight.aborted || task.hasSteering()) return null;
+                  setAiCursorOwner('chat', false);
+                  const answer = pluginInteractions.wait(toolId, card, preflight);
+                  patchMessage(toolId, { tool: { name: toolName, label: toolName, status: 'running', plugin: card } });
+                  const reply = await answer;
+                  if (!stopped() && useDeviceStore.getState().activeId === pluginDevice) {
+                    setAiCursorOwner('chat', get().permission !== 'readonly' && !useDryRunStore.getState().enabled);
+                  }
+                  return reply;
+                },
+              });
+              if (stopped()) return cancelled;
+              if (task.hasSteering()) { skipStaleTool(toolId); continue; }
+              if (prepared?.kind === 'question' || prepared?.kind === 'reuse') {
+                patchMessage(toolId, {
+                  streaming: false,
+                  tool: prepared.kind === 'question'
+                    ? { name: toolName, label: '插件需求', status: 'done', plugin: prepared.card }
+                    : { name: toolName, label: '沿用已确认方案', status: 'done' },
+                });
+                conversation.push({ role: 'tool', tool_call_id: call.id, content: prepared.content });
+                continue;
+              }
+              if (prepared?.kind === 'install') {
+                actualCall = prepared.call;
+                inlineInstall = true;
+                patchMessage(toolId, {
+                  tool: { name: toolName, label: '正在安装插件', status: 'running',
+                    plugin: { kind: 'draft', name: prepared.name } },
+                });
+              }
+            }
+            const risk = assessToolRisk(toolName, call.function.arguments);
+            // A draft prepared in rehearsal can only preview, even if the switch changes mid-turn.
+            const previewOnly = toolName === 'create_plugin' && !inlineInstall;
+            if (risk.confirm && !inlineInstall && !previewOnly) {
+              const confirmStarted = Date.now();
+              const allowed = await confirmAction(
+                {
+                  title: '确认 AI 操作',
+                  message: `AI 想${risk.reason}，允许吗？`,
+                  confirmLabel: '允许',
+                  cancelLabel: '拒绝',
+                  timeoutMs: 60_000,
+                },
+                task.preflightSignal(),
+              );
+              recordTiming('confirm', Date.now() - confirmStarted, toolName);
+              if (stopped()) {
+                return cancelled;
+              }
+              if (task.hasSteering()) { skipStaleTool(toolId); continue; }
+              if (!allowed) {
+                throw new Error(`用户拒绝了这次操作（${risk.reason}）`);
+              }
+            }
+            if (previewOnly || useDryRunStore.getState().enabled) {
+              const preview = previewToolCall(toolName, call.function.arguments);
+              if (preview) {
+                const previewDevice = useDeviceStore.getState().activeId;
+                if (previewDevice) {
+                  useDryRunStore.getState().mark({
+                    deviceId: previewDevice,
+                    label: preview.label,
+                    ...preview.marker,
+                  });
+                }
+                patchMessage(toolId, {
+                  streaming: false,
+                  text: preview.content,
+                  tool: {
+                    name: call.function.name,
+                    label: '演练',
+                    detail: preview.detail,
+                    status: 'done',
+                  },
+                });
+                useAgentAuditStore.getState().record({
+                  tool: call.function.name,
+                  permission: get().permission,
+                  ok: true,
+                  detail: `演练：${preview.label}`,
+                  durationMs: Date.now() - startedAt,
+                });
+                conversation.push({
+                  role: 'tool',
+                  tool_call_id: call.id,
+                  content: preview.content,
+                });
+                continue;
+              }
+            }
+            if (previewOnly) throw new Error('安装插件前需要确认实现');
+            if (controlsDevice && deviceId) {
+              await inputLock.acquire(deviceId, toolName, hasActiveHold());
             }
             // Cancellation can win while the asynchronous input guard is acquiring.
             // The lock is kept while a hold is active, otherwise released in finally.
             if (stopped()) {
-              return;
+              return cancelled;
             }
+            if (task.hasSteering()) { skipStaleTool(toolId); continue; }
             if (controlsDevice && useDeviceStore.getState().activeId !== deviceId) {
               throw new Error('当前设备已切换，请在新设备上重新发起操作');
             }
-            const outcome = await executeToolCall(call, get().permission, signal);
-            if (stopped()) {
-              return;
+            const panelTool = pluginMode && isPluginPanelTool(toolName);
+            const scope = panelTool ? taskScope() : undefined;
+            const outcome = await executeToolCall(actualCall, get().permission, toolSignal, {
+              deviceInputOwner: inputLock.owner,
+              delegated,
+              ...(panelTool ? {
+                pluginPanel: pluginPanelContext(get().messages, task.preflightSignal(), () => taskScope() === scope, async () => {
+                  if (hasActiveHold()) await releaseActiveHold();
+                  await inputLock.release();
+                }),
+              } : {}),
+            });
+            if (outcome.touchHeld !== undefined) inputLock.setTouchHeld(outcome.touchHeld);
+            recordTiming('tool', Date.now() - startedAt, toolName);
+            if (stopped() && outcome.plugin?.kind !== 'installed') {
+              return cancelled;
             }
             patchMessage(toolId, {
               streaming: false,
+              error: null,
               text: outcome.content,
               tool: {
                 name: call.function.name,
                 label: outcome.label,
                 detail: outcome.detail,
                 image: outcome.image,
+                plugin: outcome.plugin,
                 status: 'done',
               },
             });
@@ -350,6 +574,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
               detail: outcome.label,
               durationMs: Date.now() - startedAt,
             });
+            if (stopped()) return cancelled;
             conversation.push({ role: 'tool', tool_call_id: call.id, content: outcome.content });
             if (outcome.subtask) {
               set({ subtask: outcome.subtask });
@@ -366,7 +591,9 @@ export const useChatStore = create<ChatState>()((set, get) => {
               });
             }
           } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
+            const message = redactChatError(
+              error instanceof Error ? error.message : String(error),
+            );
             if (stopped()) {
               if (message.includes('cleanup failed')) {
                 useAgentAuditStore
@@ -379,7 +606,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
                     durationMs: Date.now() - startedAt,
                   });
               }
-              return;
+              return cancelled;
             }
             useAgentAuditStore.getState().record({
               tool: call.function.name,
@@ -392,37 +619,39 @@ export const useChatStore = create<ChatState>()((set, get) => {
             patchMessage(toolId, {
               streaming: false,
               error: message,
-              tool: { name: call.function.name, label: call.function.name, status: 'error' },
+              tool: { name: call.function.name, label: call.function.name, status: 'error',
+                plugin: get().messages.find((item) => item.id === toolId)?.tool?.plugin },
             });
             conversation.push({ role: 'tool', tool_call_id: call.id, content: `工具失败：${message}` });
           } finally {
-            if (inputLock.deviceId && !hasActiveHold()) {
-              releaseDeviceInput(inputLock.deviceId);
-              inputLock.deviceId = null;
-            }
+            await inputLock.finishTool(hasActiveHold());
           }
         }
         if (imageMessages.length > 0) {
           conversation.push(...imageMessages);
         }
       }
-      const limitId = nextId++;
-      set((state) => ({
-        messages: [
-          ...state.messages,
-          {
-            id: limitId,
-            role: 'assistant',
-            text: '',
-            reasoning: '',
-            streaming: false,
-            error: `工具调用超过 ${maxTurns} 轮，已停下；可以在「设置 → AI 模型 → Agent」调大上限，或把任务拆小一点。`,
-          },
-        ],
-      }));
+      const limitMessage = `工具调用超过 ${maxTurns} 轮，已停下；可以在「设置 → AI 模型 → Agent」调大上限，或把任务拆小一点。`;
+      if (maxTurns > 0) {
+        const limitId = nextId++;
+        set((state) => ({
+          messages: [
+            ...state.messages,
+            {
+              id: limitId,
+              role: 'assistant',
+              text: '',
+              reasoning: '',
+              streaming: false,
+              error: limitMessage,
+            },
+          ],
+        }));
+      }
+      return { status: 'failed', text: limitMessage };
     } catch (error) {
+      const message = redactChatError(error instanceof Error ? error.message : String(error));
       if (!stopped()) {
-        const message = error instanceof Error ? error.message : String(error);
         set((state) => ({
           messages: [
             ...state.messages,
@@ -437,37 +666,110 @@ export const useChatStore = create<ChatState>()((set, get) => {
           ],
         }));
       }
+      return stopped() ? cancelled : { status: 'failed', text: message };
     } finally {
-      controller.abort();
+      signal.removeEventListener('abort', abortTools);
+      abortTools();
       // 会话结束/取消时兜底松开持续移动的手指，避免设备上留一个按住的触点。
       if (hasActiveHold()) {
         await releaseActiveHold();
       }
-      if (inputLock.deviceId) {
-        releaseDeviceInput(inputLock.deviceId);
-        inputLock.deviceId = null;
-      }
+      await inputLock.release();
       // newChat/clear may already have started another run while this one unwinds.
-      if (activeController === controller) {
-        activeController = null;
-        set({ activeRequestId: null, streamingId: null, busy: false });
+      if (activeRunId === task.id) {
+        setAiCursorOwner('chat', false);
+        set({ activeRequestId: null, streamingId: null });
       }
     }
   };
 
+  const runInstant = async (command: InstantCommand, task: AgentTaskRun): Promise<AgentTaskOutcome> => {
+    const scope = taskScope();
+    const { signal } = task;
+    addUserMessage(task.text);
+    const assistantId = nextId++;
+    let result: AgentTaskOutcome;
+    try {
+      const deviceId = useDeviceStore.getState().activeId;
+      if (!deviceId) throw new Error('没有当前设备：先连接一台设备');
+      if (command === 'start' && get().permission !== 'full') throw new Error('启动工作流需要完全权限');
+      if (command === 'start' && useDryRunStore.getState().enabled) throw new Error('演练模式不启动工作流');
+      const text = await runInstantWorkflowCommand(command, deviceId, signal, () => scope === taskScope());
+      result = { status: 'completed', text };
+    } catch (error) {
+      result = { status: 'failed', text: redactChatError(error instanceof Error ? error.message : String(error)) };
+    }
+    if (signal.aborted) return { status: 'cancelled', text: '任务已取消' };
+    const ok = result.status === 'completed';
+    set((state) => ({
+      messages: [...state.messages, {
+        id: assistantId, role: 'assistant', text: ok ? result.text : '',
+        reasoning: '', streaming: false, error: ok ? null : result.text,
+      }],
+    }));
+    return result;
+  };
+
+  const interruptRequest = (): void => {
+    setAiCursorOwner('chat', false);
+    const requestId = get().activeRequestId;
+    if (requestId) {
+      void aiChatCancel(requestId).catch(() => undefined);
+      const resolve = pending.get(requestId);
+      pending.delete(requestId);
+      resolve?.({ requestId, kind: 'error', error: '已停止生成' });
+    }
+    set((state) => ({
+      activeRequestId: null,
+      streamingId: null,
+      messages: state.messages.map((message) => message.streaming ? {
+        ...message,
+        streaming: false,
+        ...(message.tool ? { error: '操作已取消', tool: { ...message.tool, status: 'error' as const } } : {}),
+      } : message),
+    }));
+  };
+
+  const instantCommand = (input: AgentTaskInput) =>
+    input.delegated || input.images?.length || input.pluginMode ? null : parseInstantCommand(input.text);
+  const scheduler = new AgentTaskScheduler({
+    scope: taskScope,
+    execute: (task) => {
+      activeRunId = task.id;
+      const command = instantCommand(task);
+      return command ? runInstant(command, task) : runAgent(task);
+    },
+    interrupt: interruptRequest,
+    changed: (tasks) => set({ tasks, busy: !!tasks.active }),
+    errorText: (error) => redactChatError(error instanceof Error ? error.message : String(error)),
+  });
+
+  let watchingScope = false;
+  const submitTask = (input: AgentTaskInput, mode?: AgentTaskMode): AgentTaskReceipt => {
+    if (get().busy && !scheduler.snapshot().active) {
+      return { status: 'rejected', message: '其他 AI 会话正在运行' };
+    }
+    if (!watchingScope) {
+      watchingScope = true;
+      let previous = taskScope();
+      const changed = (): void => {
+        const next = taskScope();
+        if (next === previous) return;
+        previous = next;
+        scheduler.scopeChanged();
+      };
+      useDeviceStore.subscribe(changed);
+      useLibraryStore.subscribe(changed);
+      useDryRunStore.subscribe(changed);
+    }
+    ensureListener();
+    return scheduler.submit({ ...input, steerable: input.steerable ?? !instantCommand(input) }, mode);
+  };
+
   const archiveCurrent = (): void => {
     const { messages, history } = get();
-    const firstUser = messages.find((message) => message.role === 'user' && message.text.trim());
-    if (!firstUser) {
-      return;
-    }
-    const entry: ChatHistoryEntry = {
-      id: nextHistoryId++,
-      title: firstUser.text.replace(/\s+/g, ' ').slice(0, 40) || '新对话',
-      messages: stripForStorage(messages),
-      updatedAt: Date.now(),
-    };
-    const next = [entry, ...history].slice(0, MAX_HISTORY);
+    const next = archiveChatHistory(messages, history);
+    if (!next) return;
     saveHistory(next);
     set({ history: next });
   };
@@ -480,23 +782,33 @@ export const useChatStore = create<ChatState>()((set, get) => {
     activeRequestId: null,
     streamingId: null,
     busy: false,
+    tasks: scheduler.snapshot(),
+    submitTask,
+    promoteTask: (id) => scheduler.promote(id),
+    removeTask: (id) => scheduler.remove(id),
+    resumeTaskQueue: (owner) => scheduler.resume(owner),
+    stopTaskOwner: (owner, discard) => scheduler.stop(owner, discard),
+    answerPluginCard: (id, reply) => pluginInteractions.answer(id, reply),
 
     setPermission: (permission) => {
       if (permission !== get().permission) {
         get().cancel();
         set({ permission });
+        scheduler.scopeChanged();
       }
     },
 
     newChat: () => {
-      get().cancel();
+      scheduler.reset();
+      activeRunId = null;
       useAgentSceneStore.getState().reset();
       archiveCurrent();
       set({ messages: [], activeRequestId: null, streamingId: null, busy: false, subtask: null });
     },
 
     openConversation: (id) => {
-      get().cancel();
+      scheduler.reset();
+      activeRunId = null;
       useAgentSceneStore.getState().reset();
       archiveCurrent();
       const entry = get().history.find((item) => item.id === id);
@@ -520,67 +832,29 @@ export const useChatStore = create<ChatState>()((set, get) => {
       set({ history: next });
     },
 
-    send: (text) => {
-      const trimmed = text.trim();
-      if (!trimmed || get().busy) {
-        return;
-      }
-      if (!useAiModelsStore.getState().active()) {
-        const id = nextId++;
-        set((state) => ({
-          messages: [
-            ...state.messages,
-            { id, role: 'user', text: trimmed, reasoning: '', streaming: false, error: null },
-            {
-              id: id + 1,
-              role: 'assistant',
-              text: '',
-              reasoning: '',
-              streaming: false,
-              error: '还没有配置 AI 模型：先到「设置 → AI 模型」添加一个 OpenAI 兼容模型。',
-            },
-          ],
-        }));
-        nextId += 1;
-        return;
-      }
-      cancelRequested = false;
-      void runAgent(trimmed);
+    send: (text, delegated = false) => {
+      if (text.trim() && !get().busy) submitTask({ text, delegated });
+    },
+
+    delegateTask: async (text) => {
+      if (!text.trim()) return '任务内容为空';
+      if (get().busy) throw new Error('当前 AI 会话正忙，请稍后再试');
+      const receipt = submitTask({ text, delegated: true });
+      if (receipt.status === 'rejected') throw new Error(receipt.message);
+      if (receipt.status === 'steering') throw new Error('委派未启动任务');
+      const outcome = await receipt.completion;
+      if (outcome.status === 'failed') throw new Error(outcome.text);
+      return outcome.text;
     },
 
     cancel: () => {
-      cancelRequested = true;
-      activeController?.abort();
-      const requestId = get().activeRequestId;
-      if (requestId) {
-        void aiChatCancel(requestId).catch(() => undefined);
-        const resolve = pending.get(requestId);
-        pending.delete(requestId);
-        resolve?.({ requestId, kind: 'error', error: '已停止生成' });
-      }
-      const streamingId = get().streamingId;
-      if (streamingId !== null) {
-        patchMessage(streamingId, { streaming: false });
-      }
-      set((state) => ({
-        activeRequestId: null,
-        streamingId: null,
-        messages: state.messages.map((message) =>
-          message.streaming
-            ? {
-                ...message,
-                streaming: false,
-                ...(message.tool
-                  ? { error: '操作已取消', tool: { ...message.tool, status: 'error' as const } }
-                  : {}),
-              }
-            : message,
-        ),
-      }));
+      if (!scheduler.snapshot().active) interruptRequest();
+      scheduler.stop();
     },
 
     clear: () => {
-      get().cancel();
+      scheduler.reset();
+      activeRunId = null;
       set({ messages: [], activeRequestId: null, streamingId: null, busy: false, subtask: null });
     },
 
@@ -608,7 +882,10 @@ export const useChatStore = create<ChatState>()((set, get) => {
         return;
       }
       if (payload.kind === 'error' && streamingId !== null) {
-        patchMessage(streamingId, { streaming: false, error: payload.error || 'AI 请求失败' });
+        patchMessage(streamingId, {
+          streaming: false,
+          error: redactChatError(payload.error || 'AI 请求失败'),
+        });
       }
       if (payload.kind === 'done' && streamingId !== null) {
         patchMessage(streamingId, { streaming: false });

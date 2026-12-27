@@ -90,3 +90,18 @@ def test_joystick_sends_down_move_up() -> None:
     assert [call[1] for call in phases] == ["down", "move", "up"]
     assert phases[1][2] > 0.18
     assert phases[1][3] < 0.8
+
+
+def test_cancel_all_active_only_cancels_running_tasks() -> None:
+    queue = AgentTaskQueue(lambda payload: None)
+    session = FakeSession()
+    task = queue.submit(
+        device_id="dev-1",
+        session=session,
+        actions=[{"type": "wait", "ms": 500}],
+        repeat=5,
+    )
+
+    assert queue.cancel_all_active() == 1
+    _wait_status(queue, task["taskId"], "cancelled")
+    assert queue.cancel_all_active() == 0

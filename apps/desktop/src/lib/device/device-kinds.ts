@@ -82,6 +82,11 @@ export function isWirelessDevice(device: DeviceRuntime): boolean {
   return Boolean(serial && serial.includes(':') && !serial.startsWith('127.0.0.1:'));
 }
 
+/** 键盘映射（电脑键盘 → 触屏摇杆 / 按键）只服务移动端；PC 本机窗口（kind=windows，含 macOS 本机窗口）不参与映射。 */
+export function supportsKeyboardMapping(kind: DeviceKind): boolean {
+  return kind !== 'windows';
+}
+
 /** 可一键转无线的 USB 设备：只认 Android 真机，模拟器/附屏不适用。 */
 export function usbSerial(device: DeviceRuntime): string | null {
   if (device.kind !== 'android' || device.id.includes(':virtual:')) {

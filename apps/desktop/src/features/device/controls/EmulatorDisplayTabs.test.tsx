@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -80,28 +80,42 @@ describe('模拟器窗口栏', () => {
     useUiStore.setState({ controlMode: true, recordMode: 'off', recordActionMode: false, draft: null });
   });
 
-  it('在画面上方显示主屏与应用屏；点已连接的屏切换画面和导航控制', async () => {
+  it('独立的屏幕行已去掉：设备/附屏标签在画面标题栏里，点已连接的屏切换画面和导航控制', async () => {
     const user = userEvent.setup();
     render(<ScreenPane />);
 
-    const tabs = screen.getByRole('group', { name: '模拟器窗口切换' });
-    expect(within(tabs).getByRole('button', { name: /主屏/ })).toHaveAttribute('aria-current', 'true');
-    expect(within(tabs).getByRole('button', { name: /^屏4 ·/ })).toHaveAttribute(
-      'title',
-      expect.stringContaining('com.netease.onmyoji'),
-    );
+    // 下方那排「屏幕 ● 主屏 ● 屏4」不再出现；「添加屏幕」收进右侧的 ⋮ 菜单
+    expect(screen.queryByRole('group', { name: '模拟器窗口切换' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '更多画面工具' }));
+    const menu = screen.getByRole('menu', { name: '更多画面工具' });
+    await user.click(within(menu).getByRole('menuitem', { name: '添加屏幕' }));
+    expect(screen.getByRole('group', { name: '可添加的模拟器屏幕' })).toBeInTheDocument();
+    const tabs = screen.getByTestId('device-tabs-inline');
+    expect(within(tabs).getByTestId(`device-tab-${MAIN.id}`)).toBeInTheDocument();
+    expect(within(tabs).getByTestId(`device-tab-${GAME.id}`)).toHaveTextContent('com.netease.onmyoji');
     expect(screen.getByAltText('MuMu 12 实时画面')).toHaveAttribute('src', 'data:image/jpeg;base64,AAAA');
 
-    await user.click(within(tabs).getByRole('button', { name: /^屏4 ·/ }));
+    await user.click(within(tabs).getByText(/屏4/));
     expect(useDeviceStore.getState().activeId).toBe(GAME.id);
     expect(screen.getByAltText(`${GAME.name} 实时画面`)).toHaveAttribute(
       'src',
       'data:image/jpeg;base64,BBBB',
     );
-    expect(within(tabs).getByRole('button', { name: /^屏4 ·/ })).toHaveAttribute('aria-current', 'true');
     await user.click(screen.getByRole('button', { name: '返回' }));
     expect(useSessionStore.getState().pressKey).toHaveBeenCalledWith(GAME.id, 'back');
     expect(useSessionStore.getState().connect).not.toHaveBeenCalled();
+  });
+
+  it('addOnly：作为菜单项嵌进「更多」菜单，不出现整行屏幕标签，点开后通知外层', async () => {
+    const user = userEvent.setup();
+    const onOpen = vi.fn();
+    render(<EmulatorDisplayTabs addOnly onOpen={onOpen} />);
+    expect(screen.queryByTestId('emulator-display-tabs')).toBeNull();
+    const add = screen.getByRole('menuitem', { name: '添加屏幕' });
+    expect(add).toHaveTextContent('添加屏幕');
+    await user.click(add);
+    expect(onOpen).toHaveBeenCalledOnce();
+    expect(screen.getByRole('group', { name: '可添加的模拟器屏幕' })).toBeInTheDocument();
   });
 
   it('默认只有主屏，展开「添加屏幕」自动刷新实际附屏，但仍需显式接入', async () => {

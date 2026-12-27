@@ -35,7 +35,6 @@ def _entry(data: bytes, **overrides):
         "version": "1.0.0",
         "apiVersion": 1,
         "platforms": ["macos-arm64"],
-        "permissions": ["storage"],
         "download": "https://github.com/PandaTestGrid/gamepilot-extensions/releases/download/v1/demo.zip",
         "sha256": hashlib.sha256(data).hexdigest(),
         "size": len(data),
@@ -52,7 +51,56 @@ def test_parse_index_normalizes_entry():
     data = b"zip-bytes"
     result = registry.parse_index(_index(data))
     assert result["extensions"][0]["id"] == "gamepilot.demo"
-    assert result["extensions"][0]["permissions"] == ["storage"]
+    assert "permissions" not in result["extensions"][0]
+
+
+def test_parse_index_accepts_platform_assets():
+    mac = b"mac-zip"
+    win = b"win-zip"
+    index = _index(
+        mac,
+        platforms=["macos-arm64", "windows-x64"],
+        assets=[
+            {"platform": "macos-arm64", "download": "https://github.com/PandaTestGrid/gamepilot-extensions/releases/download/v1/demo-mac.zip", "sha256": hashlib.sha256(mac).hexdigest(), "size": len(mac)},
+            {"platform": "windows-x64", "download": "https://github.com/PandaTestGrid/gamepilot-extensions/releases/download/v1/demo-win.zip", "sha256": hashlib.sha256(win).hexdigest(), "size": len(win)},
+        ],
+    )
+    entry = registry.parse_index(index)["extensions"][0]
+    assert [item["platform"] for item in entry["assets"]] == ["macos-arm64", "windows-x64"]
+
+
+def test_parse_index_rejects_asset_platform_mismatch():
+    index = _index(b"x", assets=[{"platform": "windows-x64", "download": "https://github.com/demo.zip", "sha256": "0" * 64, "size": 1}])
+    with pytest.raises(ValueError, match="平台包"):
+        registry.parse_index(index)
+
+
+def test_install_selects_asset_for_current_platform(monkeypatch, tmp_path: Path):
+    data = b"zip-bytes"
+    index = registry.parse_index(_index(
+        data,
+        platforms=["macos-arm64", "windows-x64"],
+        assets=[
+            {"platform": "macos-arm64", "download": "https://github.com/demo-mac.zip", "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)},
+            {"platform": "windows-x64", "download": "https://github.com/demo-win.zip", "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)},
+        ],
+    ))
+    selected = []
+    monkeypatch.setattr(registry, "current_platform", lambda: "windows-x64")
+    monkeypatch.setattr(registry, "download", lambda entry, destination: selected.append(entry["download"]))
+    class _Manager:
+        def install(self, archive, callback=None):
+            assert archive.name == "extension.zip"
+    registry.install("gamepilot.demo", index=index, manager=_Manager())
+    assert selected == ["https://github.com/demo-win.zip"]
+
+
+def test_install_rejects_unsupported_platform(monkeypatch):
+    data = b"zip-bytes"
+    index = registry.parse_index(_index(data))
+    monkeypatch.setattr(registry, "current_platform", lambda: "linux-x64")
+    with pytest.raises(ValueError, match="当前平台"):
+        registry.install("gamepilot.demo", index=index, manager=object())
 
 
 def test_parse_index_allows_empty_registry():

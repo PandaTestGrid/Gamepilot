@@ -341,3 +341,16 @@
     margin: 0;
   }
 }
+
+/*
+ * React Flow 的连线预览 svg 自带 z-index:1001；画布没有 stacking context 时它会
+ * 逃出去盖住菜单栏和弹框，并且线条本身会接收指针事件。把画布隔离成独立层，
+ * 预览线只负责画，不参与点击。
+ */
+.react-flow {
+  isolation: isolate;
+}
+
+.react-flow__connectionline {
+  pointer-events: none;
+}

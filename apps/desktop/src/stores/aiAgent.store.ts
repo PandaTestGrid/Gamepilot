@@ -8,19 +8,28 @@ import { create } from 'zustand';
 const STORAGE_KEY = 'gamepilot.ai-agent.v1';
 export const DEFAULT_MAX_TOOL_TURNS = 8;
 export const MIN_TOOL_TURNS = 1;
-export const MAX_TOOL_TURNS_LIMIT = 60;
+/** 0 = 不限轮数：一直跑到模型自己结束或用户手动停止。 */
+export const UNLIMITED_TOOL_TURNS = 0;
+
+function normalizeMaxTurns(value: number): number {
+  if (!Number.isFinite(value)) {
+    return DEFAULT_MAX_TOOL_TURNS;
+  }
+  return value <= UNLIMITED_TOOL_TURNS
+    ? UNLIMITED_TOOL_TURNS
+    : Math.max(MIN_TOOL_TURNS, Math.round(value));
+}
 
 function loadMaxTurns(): number {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    const value = Number(raw);
-    if (Number.isFinite(value)) {
-      return Math.min(MAX_TOOL_TURNS_LIMIT, Math.max(MIN_TOOL_TURNS, Math.round(value)));
+    if (raw === null || raw.trim() === '') {
+      return DEFAULT_MAX_TOOL_TURNS;
     }
+    return normalizeMaxTurns(Number(raw));
   } catch {
-    // ignore
+    return DEFAULT_MAX_TOOL_TURNS;
   }
-  return DEFAULT_MAX_TOOL_TURNS;
 }
 
 interface AiAgentState {
@@ -31,7 +40,7 @@ interface AiAgentState {
 export const useAiAgentStore = create<AiAgentState>()((set) => ({
   maxToolTurns: loadMaxTurns(),
   setMaxToolTurns: (value) => {
-    const next = Math.min(MAX_TOOL_TURNS_LIMIT, Math.max(MIN_TOOL_TURNS, Math.round(value || DEFAULT_MAX_TOOL_TURNS)));
+    const next = normalizeMaxTurns(value);
     try {
       window.localStorage.setItem(STORAGE_KEY, String(next));
     } catch {

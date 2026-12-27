@@ -5,8 +5,9 @@
  *   - 打开 Tab 就枚举窗口（一次 `window.list`），带**搜索**（进程 / App 名 / 标题 / 句柄）；
  *   - 行显示 `句柄 进程/App · 标题  尺寸`，点一下就连；**已绑定的窗口**标出来（点它=切换过去）；
  *   - Windows 的句柄按 `0x` 十六进制展示（HWND 本身就是十六进制语义），macOS 用十进制；
- *   - Windows 可选输入方式只保留两档：**前台 SendInput**（可靠，会激活窗口）/
- *     **后台同步 SendMessage**（不抢焦点，先试它；游戏只认真实输入时用前台）；
+ *   - Windows 输入方式三档：**前台 SendInput**（可靠，会激活窗口）/
+ *     **后台同步 SendMessage**（不抢焦点，先试它；游戏只认真实输入时用前台）/
+ *     **桌面应用**（`strategy=uia`：优先 UIA 语义操作，不移动鼠标，没命中回退后台消息）；
  *     `post=hybrid` / `cursor=1` 等进阶组合仍可手写 URI 使用，只是界面不再堆按钮；
  *   - 没有「屏幕录制」权限（macOS）时直接说明"抓到的是空白"并给出系统设置路径；
  *   - 手输句柄仍然保留（窗口列表有时抓不到某些 App / 窗口），win32 接受 `0x` 十六进制。
@@ -16,21 +17,17 @@ import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react
 
 import { windowList, windowPick, type WindowInfo, type WindowListResult } from '@/lib/rpc';
 import { cn } from '@/lib/utils';
+import { windowPostModeFromUri, withPostMode, type WindowPostMode } from './window-post-mode';
 
-/**
- * Windows 的输入方式（界面只保留两档）：
- *   - `global`：前台 SendInput（会激活目标窗口，操作后焦点留在游戏）；
- *   - `sync`：后台同步 SendMessage（Win32 消息直送窗口过程；不抢焦点）。
- *
- * 引擎仍支持 `post=message` / `post=hybrid` / `cursor=1`，需要时手输 URI 即可。
- */
-export type WindowPostMode = 'global' | 'sync';
+export { withPostMode, type WindowPostMode } from './window-post-mode';
 
+/** 输入方式的读写都在 `window-post-mode.ts`（设备弹层的输入方式与画面栏「控制」菜单共用）。 */
 export interface WindowListProps {
   /** 已经连上的窗口 deviceId（`windows:6698742` / `macos:89`）→ 用来标「已绑定」 */
   readonly connected: ReadonlySet<string>;
   /** 当前活动的设备 id：切输入方式时如果是已绑定的窗口，就地重连让新方式立即生效 */
   readonly activeDeviceId?: string;
+  readonly activeWindowUri?: string;
   readonly onConnect: (deviceId: string, uri: string) => void;
   /** 已绑定的窗口换输入方式：先断开再连（不传就只记住选择，下次连接生效） */
   readonly onReconnect?: (deviceId: string, uri: string) => void;
@@ -42,15 +39,6 @@ export function formatWindowHandle(handle: number, platform: string): string {
   return platform === 'win32' ? `0x${handle.toString(16).toUpperCase()}` : String(handle);
 }
 
-/** 把输入方式拼进连接 URI（先清掉旧的 post/cursor 参数，重复调用不会叠加）。 */
-export function withPostMode(uri: string, mode: WindowPostMode): string {
-  const cleaned = uri
-    .replace(/([?&])(post|cursor)=[^&]*/g, '')
-    .replace(/\?&/, '?')
-    .replace(/&$/, '');
-  const separator = cleaned.includes('?') ? '&' : '?';
-  return `${cleaned}${separator}post=${mode}`;
-}
 
 /**
  * 手输句柄解析：win32 接受 `0x1A2B` 这样的十六进制，内部统一换成十进制；
@@ -105,6 +93,7 @@ function describeError(error: unknown): string {
 export function WindowList({
   connected,
   activeDeviceId,
+  activeWindowUri,
   onConnect,
   onReconnect,
   onActivate,
@@ -117,7 +106,10 @@ export function WindowList({
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
   const [handle, setHandle] = useState('');
-  const [postMode, setPostMode] = useState<WindowPostMode>('global');
+  const [pendingMode, setPostMode] = useState<WindowPostMode>('desktop');
+  const boundUri =
+    activeDeviceId?.startsWith('windows:') && connected.has(activeDeviceId) ? activeWindowUri : undefined;
+  const postMode = boundUri ? windowPostModeFromUri(boundUri) : pendingMode;
   const [picking, setPicking] = useState(false);
 
   const isWindows = platform === 'win32';
@@ -202,8 +194,9 @@ export function WindowList({
       return;
     }
     const bound = windows.find((item) => item.deviceId === activeDeviceId);
-    if (bound && onReconnect) {
-      onReconnect(bound.deviceId, withPostMode(bound.uri, mode));
+    const uri = bound?.uri ?? boundUri;
+    if (uri && onReconnect) {
+      onReconnect(activeDeviceId, withPostMode(uri, mode));
     }
   };
 
@@ -307,7 +300,7 @@ export function WindowList({
               {item.minimized && (
                 <span
                   className="shrink-0 rounded-sm border border-line px-1 text-badge text-pending"
-                  title="窗口最小化：可能抓到黑屏，恢复窗口后更稳"
+                  title="窗口最小化"
                 >
                   最小化
                 </span>
@@ -320,7 +313,9 @@ export function WindowList({
                   管理员
                 </span>
               )}
-              <span className="w-14 shrink-0 text-right text-badge text-faint">{size}</span>
+              {(!item.minimized || (width > 1 && height > 1)) && (
+                <span className="w-14 shrink-0 text-right text-badge text-faint">{size}</span>
+              )}
               <span
                 className={cn('w-12 shrink-0 text-right text-badge', isBound ? 'text-brand' : 'text-faint')}
               >
@@ -388,6 +383,18 @@ export function WindowList({
               >
                 后台
               </button>
+              <button
+                type="button"
+                aria-pressed={postMode === 'desktop'}
+                onClick={() => selectMode('desktop')}
+                title="桌面应用优先用 UI Automation；没命中时临时激活窗口使用系统输入，完成后还原焦点"
+                className={cn(
+                  'h-5 rounded-sm px-1.5 text-badge',
+                  postMode === 'desktop' ? 'bg-active text-fg' : 'text-dim hover:bg-raised',
+                )}
+              >
+                桌面应用
+              </button>
             </div>
           )}
         </div>
@@ -395,8 +402,10 @@ export function WindowList({
           <span className="truncate">
             {isWindows
               ? postMode === 'global'
-                ? '前台输入会激活目标窗口，点完鼠标放回原处（最可靠）'
-                : '后台同步：不激活窗口、不抢焦点；游戏没反应就换「前台」'
+                ? '前台：手动和 AI 都会激活目标窗口、使用系统键鼠'
+                : postMode === 'desktop'
+                  ? '桌面应用：优先 UI Automation；没命中时临时激活窗口输入并还原焦点'
+                  : '后台同步：不激活窗口、不抢焦点；游戏没反应就换「前台」'
               : '抓的是这个窗口的画面；句柄会随窗口重开而变，重新挑一个即可'}
           </span>
         </div>

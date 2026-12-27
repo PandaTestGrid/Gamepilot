@@ -48,6 +48,7 @@ export interface AgentEventPayload {
 
 export function agentRun(params: {
   deviceId: string;
+  owner?: string;
   actions: readonly AgentAction[];
   repeat?: number;
   intervalMs?: number;
@@ -64,7 +65,7 @@ export function agentCancel(taskId: string): Promise<{ cancelled: boolean }> {
   return rpc<{ cancelled: boolean }>('agent.cancel', { taskId });
 }
 
-export function agentTasks(): Promise<{ tasks: AgentTaskSnapshot[] }> {
-  return rpc<{ tasks: AgentTaskSnapshot[] }>('agent.tasks', {});
+export function agentTasks(taskId?: string): Promise<{ tasks: AgentTaskSnapshot[] }> {
+  return rpc<{ tasks: AgentTaskSnapshot[] }>('agent.tasks', taskId ? { taskId } : {});
 }
 

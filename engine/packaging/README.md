@@ -19,7 +19,7 @@ ADB 的配套 DLL 不等于设备的 Windows USB 驱动；连接 USB 真机仍�
 
 ```bash
 cd engine
-uv sync --extra ocr --group packaging
+uv sync --extra ocr --extra local-stt --group packaging
 uv run python packaging/build_sidecar.py
 ```
 

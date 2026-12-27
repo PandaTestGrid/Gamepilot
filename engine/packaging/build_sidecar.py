@@ -54,7 +54,7 @@ def run_pyinstaller(adb_dir: Path, scrcpy_server: Path, ocr_dir: Path) -> Path:
         - `packaging/yolo_train_entry.py`：bootstrap 入口（宿主 python 执行）；
         - `trainer-src/gamepilot/{__init__,core/**/*.py}`：入口要 import 的纯 Python 源码。
           保留 core 子包结构（训练入口 `yolo_trainer` 只依赖标准库；后续若引用 core 其它模块也不缺）。
-        运行时由 `core/training_jobs.py` 从 `sys._MEIPASS` 下取这两个固定位置。
+        运行时由 `core/training/training_jobs.py` 从 `sys._MEIPASS` 下取这两个固定位置。
         """
         stage = BUILD_DIR / "trainer-assets"
         if stage.exists():
@@ -90,12 +90,16 @@ def run_pyinstaller(adb_dir: Path, scrcpy_server: Path, ocr_dir: Path) -> Path:
         f"--specpath={BUILD_DIR}",
         "--collect-submodules",
         "gamepilot",
+        "--collect-submodules",
+        "gamepilot_extension",
         "--collect-all",
         "adbutils",
         "--collect-all",
         "rapidocr_onnxruntime",
         "--collect-all",
         "onnxruntime",
+        "--collect-all",
+        "sherpa_onnx",
         "--collect-all",
         "cv2",
         "--collect-all",
@@ -111,7 +115,7 @@ def run_pyinstaller(adb_dir: Path, scrcpy_server: Path, ocr_dir: Path) -> Path:
         *add_data(trainer_src, "trainer-src"),
         *add_data(trainer_entry_dir, "packaging"),
     ]
-    # 可选：装了 windows-capture（`uv sync --extra wgc`）就把 WGC 抓图通道一起打进去；
+    # Windows 默认安装 windows-capture；把 WGC 原生模块一起打包。
     # 没装则引擎自动回退 PrintWindow/BitBlt，不影响运行。
     if importlib.util.find_spec("windows_capture") is not None:
         cmd.extend(["--collect-all", "windows_capture"])

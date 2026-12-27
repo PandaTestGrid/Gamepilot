@@ -4,7 +4,7 @@ import { useExtensionWorkbench } from '@/features/extensions/extension-workbench
 import { useWorkspaceModeStore } from '@/stores/workspace-mode.store';
 import { ProjectDocumentTabs } from './ProjectDocumentTabs';
 
-const panel = { id: 'table', title: '斗地主', view: 'douzero.assistant.v1' as const, location: 'right' as const };
+const panel = { id: 'table', title: '斗地主' };
 
 beforeEach(() => {
   useExtensionWorkbench.setState({ panels: [], activeKey: null });
@@ -26,9 +26,12 @@ it('扩展面板作为编辑区标签：打开即激活，点标签切换，关�
 
 it('声明为独立窗口的面板不出现在标签条', () => {
   render(<ProjectDocumentTabs />);
-  act(() => useExtensionWorkbench.getState().open('douzero', { ...panel, location: 'window' }));
+  act(() => {
+    useExtensionWorkbench.getState().open('douzero', panel);
+    useExtensionWorkbench.getState().relocate('douzero', panel.id, 'window');
+  });
   expect(screen.queryByText('斗地主')).not.toBeInTheDocument();
-  expect(useWorkspaceModeStore.getState().mode).toBeNull();
+  expect(useExtensionWorkbench.getState().panels[0]!.location).toBe('window');
 });
 
 

@@ -11,7 +11,8 @@ from typing import TYPE_CHECKING, Any
 from ..core.flow.flow_engine import FlowEngine
 from ..core.frame import Frame
 from ..core.state_machine import Engine
-from ..protocol import NOTIFY_DEVICE_FAILED, NOTIFY_DEVICE_RECOVERED
+from ..devices.capture_state import CapturePausedError
+from ..protocol import NOTIFY_DEVICE_CAPTURE_PAUSED, NOTIFY_DEVICE_FAILED, NOTIFY_DEVICE_RECOVERED
 
 if TYPE_CHECKING:
     from .device import DeviceSession
@@ -56,12 +57,31 @@ class CaptureService:
             started = time.perf_counter()
             try:
                 image = self.session.controller.screenshot()
+            except CapturePausedError:
+                if self.session._stop.is_set():
+                    break
+                failures = 0
+                if not self.session.capture_paused:
+                    self.session.capture_paused = True
+                    self.session.fps = 0.0
+                    # 前端保留已显示的最后一帧；引擎不再把它当作可用于识别或自动化的实时帧。
+                    self.session.last_frame = None
+                    with self.session._frame_ready:
+                        self.session._latest_frame = None
+                        self.session._frame_ready.notify_all()
+                    self.session.emit(
+                        NOTIFY_DEVICE_CAPTURE_PAUSED,
+                        {"deviceId": self.session.device_id},
+                    )
+                self.session._stop.wait(0.25)
+                continue
             except Exception as exc:
                 if self.session._stop.is_set():
                     break  # 用户已断开；迟到的截图异常不能再把设备标成 failed
                 failures += 1
                 message = f"截图失败: {exc}"
-                if failures >= 3 and message != self.session.capture_error:
+                if failures >= 3 and (message != self.session.capture_error or self.session.capture_paused):
+                    self.session.capture_paused = False
                     self.session.capture_error = message
                     self.session.emit(
                         NOTIFY_DEVICE_FAILED,
@@ -79,18 +99,6 @@ class CaptureService:
                 break  # 截图完成时会话已停，不能把旧帧或恢复通知再推给前端
             failures = 0
             channel = getattr(self.session.controller, "channel", "")
-            if self.session.capture_error is not None or channel != last_channel:
-                self.session.capture_error = None
-                self.session.emit(
-                    NOTIFY_DEVICE_RECOVERED,
-                    {
-                        "deviceId": self.session.device_id,
-                        "channel": channel,
-                        "linkNote": getattr(self.session.controller, "link_note", ""),
-                    },
-                )
-            last_channel = channel
-
             self.session.capture_ms = (time.perf_counter() - started) * 1000
             self.session.index += 1
             frame = Frame(
@@ -105,6 +113,18 @@ class CaptureService:
             with self.session._frame_ready:
                 self.session._latest_frame = frame
                 self.session._frame_ready.notify()
+            if self.session.capture_paused or self.session.capture_error is not None or channel != last_channel:
+                self.session.capture_paused = False
+                self.session.capture_error = None
+                self.session.emit(
+                    NOTIFY_DEVICE_RECOVERED,
+                    {
+                        "deviceId": self.session.device_id,
+                        "channel": channel,
+                        "linkNote": getattr(self.session.controller, "link_note", ""),
+                    },
+                )
+            last_channel = channel
             self.session.frame_subscribers.publish(frame)
             recording_id = self.session._recording_id
             if recording_id is not None and self.session._recordings.select_frame(recording_id):
@@ -186,6 +206,20 @@ class CaptureService:
         self.session.stream_fps = max(0.0, float(fps))
         logger.info("推流帧率: %.1f fps (设备 %s)", self.session.stream_fps, self.session.device_id)
 
+    def set_stream_preview(self, max_width: int = 0, quality: int = 0) -> None:
+        width = max(0, int(max_width))
+        jpeg_quality = max(0, min(100, int(quality)))
+        if width == self.session.stream_max_width and jpeg_quality == self.session.stream_quality:
+            return
+        self.session.stream_max_width = width
+        self.session.stream_quality = jpeg_quality
+        # 画面没变时缓存的是上一套参数的 JPEG；清掉强制下一帧重新编码。
+        self.session._last_seq = None
+        self.session._last_jpeg = None
+        logger.info(
+            "推流预览: maxWidth=%d quality=%d (设备 %s)", width, jpeg_quality, self.session.device_id
+        )
+
     def _emit_frame(
         self,
         frame: Frame,
@@ -194,20 +228,37 @@ class CaptureService:
         snapshot: tuple[Engine | FlowEngine, int, float, list[dict[str, Any]]] | None = None,
     ) -> None:
         # 画面没变（scrcpy 静止时会重复同一帧）就复用上次的 JPEG，省掉一次编码
+        max_width = self.session.stream_max_width
+        quality = self.session.stream_quality
+        preview_override = max_width > 0 or quality > 0
         seq = getattr(self.session.controller, "_frame_seq", None)
         if seq is not None and seq == self.session._last_seq and self.session._last_jpeg is not None:
             jpeg_bytes = self.session._last_jpeg
         else:
-            jpeg_bytes = self.session._encode_jpeg(frame.image)
+            if preview_override:
+                jpeg_bytes = self.session._encode_jpeg(
+                    frame.image,
+                    max_width=max_width or self.session.jpeg_width,
+                    quality=quality or self.session.jpeg_quality,
+                )
+            else:
+                jpeg_bytes = self.session._encode_jpeg(frame.image)
             self.session._last_seq = seq
             self.session._last_jpeg = jpeg_bytes
+
+        height, width = frame.image.shape[:2]
+        history_width, history_height = int(width), int(height)
+        limit = (max_width or self.session.jpeg_width) if preview_override else self.session.jpeg_width
+        if limit > 0 and width > limit:
+            history_width = int(limit)
+            history_height = max(1, int(height * limit / float(width)))
 
         if jpeg_bytes:
             with self.session._history_lock:
                 if len(self.session._frame_history) == self.session._history_limit:
                     self.session._history_bytes -= len(self.session._frame_history[0][1])
                 self.session._frame_history.append(
-                    (frame.index, jpeg_bytes, int(frame.size[0]), int(frame.size[1]), frame.ts)
+                    (frame.index, jpeg_bytes, history_width, history_height, frame.ts)
                 )
                 self.session._history_bytes += len(jpeg_bytes)
                 while (

@@ -1,12 +1,13 @@
 /**
  * 多开网格：按真实可用宽高自动分列，每格一套「头栏 / 画面 / 脚栏」。
  *
- * 按键条跟着当前设备那一格走（整片网格只有一条）——挂网格外面时看不出按的是哪台设备。
+ * 每格的导航键（返回/桌面/最近任务）放在该格自己的脚栏里——挂整片网格外面时看不出按的是哪台设备。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { DraftForm } from '@/features/device/record/DraftForm';
+import { DeviceControls } from '@/features/device/controls/DeviceControls';
 import { DraftSelectionBox, SelectionFrame } from '@/features/device/controls/SelectionBox';
 import { gridColumnsFor } from '@/features/device/controls/grid-columns';
 import { useScreenSurface } from '@/features/device/screen/use-screen-surface';
@@ -19,15 +20,17 @@ import { taskName } from '@/lib/workflow/task-name';
 import { cn } from '@/lib/utils';
 import { connectedDevices, useDeviceStore } from '@/stores/device.store';
 import { useNavigationStore } from '@/stores/navigation.store';
-import type { FrameState } from '@/stores/session.store';
 import { useSessionStore } from '@/stores/session.store';
 import { useUiStore } from '@/stores/ui.store';
-import type { RecordDraft } from '@/types';
+import type { DeviceKind, RecordDraft } from '@/types';
 
+import { CapturePausedBadge } from './CapturePausedBadge';
 import { CaptureRoiOverlay } from './CaptureRoiOverlay';
 import { KeyboardJoystickOverlay } from './KeyboardJoystickOverlay';
 import { screenCursorClass } from './cursor';
 import { DetectionOverlay, OcrOverlay } from './overlays';
+import { DryRunOverlay } from './DryRunOverlay';
+import { AiScreenCursor } from './AiScreenCursor';
 import { useScreenPortalHostRef } from './screen-portal-host';
 
 /** 上一次写"多开瓦片状态"的时间：那行带帧号，不限频就是每帧一条（见 ScreenGrid 里的注释） */
@@ -47,7 +50,6 @@ export function ScreenGrid({
   const devices = useDeviceStore((state) => state.devices);
   const activeId = useDeviceStore((state) => state.activeId);
   const setActive = useDeviceStore((state) => state.setActive);
-  const frames = useSessionStore((state) => state.frames);
   const links = useSessionStore((state) => state.links);
   const connected = useMemo(() => connectedDevices(devices), [devices]);
   const gridRef = useRef<HTMLDivElement>(null);
@@ -80,16 +82,17 @@ export function ScreenGrid({
   useEffect(() => {
     onMeasure(gridBox);
   }, [gridBox, onMeasure]);
-  // 用最"宽"的那块画面比例来判断浪费：横屏设备并排反而更省黑边
-  const widestAspect = useMemo(() => {
-    const aspects = connected
-      .map((device) => {
-        const resolution = frames[device.id]?.resolution ?? device.resolution;
-        return resolution && resolution[1] > 0 ? resolution[0] / resolution[1] : 0;
-      })
-      .filter((value) => value > 0);
-    return aspects.length > 0 ? Math.max(...aspects) : 9 / 16;
-  }, [connected, frames]);
+  // 订阅派生数值而非 frames 整表：单帧更新只让对应的瓦片重绘，不带动整片网格。
+  const widestAspect = useSessionStore((state) => {
+    let widest = 0;
+    for (const device of connected) {
+      const resolution = state.frames[device.id]?.resolution ?? device.resolution;
+      if (resolution && resolution[1] > 0) {
+        widest = Math.max(widest, resolution[0] / resolution[1]);
+      }
+    }
+    return widest > 0 ? widest : 9 / 16;
+  });
   const columns = gridColumnsFor({
     width: gridBox.width,
     height: gridBox.height,
@@ -107,10 +110,11 @@ export function ScreenGrid({
    * 十几秒就被滚掉一份 —— 引擎崩溃的原因、stderr 的最后几行全跟着丢。
    * 现在是"变了才写，且最快 2 秒一条"：既看得到状态变化，也留得住历史。
    */
-  useEffect(() => {
+  useEffect(() => useSessionStore.subscribe((state, previous) => {
+    if (state.frames === previous.frames) return;
     const summary = connected
       .map((device) => {
-        const frame = frames[device.id];
+        const frame = state.frames[device.id];
         const urlKind = !frame?.imageUrl ? '空' : frame.imageUrl.startsWith('blob:') ? 'blob' : 'data';
         return `${device.name}=#${frame?.index ?? '-'}/${urlKind}/${frame ? frame.fps.toFixed(0) : '0'}fps`;
       })
@@ -121,7 +125,7 @@ export function ScreenGrid({
       lastGridLoggedAt = now;
       devLog(`多开瓦片状态: ${summary}`);
     }
-  });
+  }), [connected]);
 
   // 网格尺寸诊断：多开"看不到画面"时，先看容器和瓦片有没有高度（曾经塌成 0）
   useEffect(() => {
@@ -153,8 +157,8 @@ export function ScreenGrid({
       key={device.id}
       deviceId={device.id}
       name={device.name}
+      kind={device.kind}
       resolution={device.resolution}
-      frame={frames[device.id]}
       link={links[device.id]}
       active={device.id === activeId}
       activeInGrid={connected.some((item) => item.id === activeId)}
@@ -173,8 +177,8 @@ export function ScreenGrid({
           <MiniTile
             key={device.id}
             testId={`mini-tile-${device.id}`}
+            deviceId={device.id}
             name={device.name}
-            frame={frames[device.id]}
             active={device.id === activeId}
             onActivate={() => setActive(device.id)}
             vertical={layout === 'side'}
@@ -223,8 +227,8 @@ export function ScreenGrid({
             key={device.id}
             deviceId={device.id}
             name={device.name}
+            kind={device.kind}
             resolution={device.resolution}
-            frame={frames[device.id]}
             link={links[device.id]}
             active={device.id === activeId}
             activeInGrid={connected.some((item) => item.id === activeId)}
@@ -251,8 +255,8 @@ export function ScreenGrid({
 function GridTile({
   deviceId,
   name,
+  kind,
   resolution,
-  frame,
   link,
   active,
   activeInGrid,
@@ -261,14 +265,16 @@ function GridTile({
 }: {
   deviceId: string;
   name: string;
+  kind: DeviceKind;
   resolution: readonly [number, number] | null;
-  frame: FrameState | undefined;
-  link: { channel: string; note: string } | undefined;
+  link: { channel: string; note: string; capturePaused?: boolean } | undefined;
   active: boolean;
   activeInGrid: boolean;
   onActivate: () => void;
   draft: RecordDraft | null;
 }): ReactNode {
+  const frame = useSessionStore((state) => state.frames[deviceId]);
+  const capturePaused = link?.capturePaused === true;
   const portalHostRef = useScreenPortalHostRef(deviceId);
   const roiPickActive = useNavigationStore((state) => state.roiPickActive);
   const commitRoi = useNavigationStore((state) => state.commitRoi);
@@ -320,12 +326,12 @@ function GridTile({
         data-screen-viewport
         data-screen-device={deviceId}
         tabIndex={0}
-        aria-label={`${name} 实时控制画面`}
+        aria-label={`${name} ${capturePaused ? '画面暂停' : '实时控制画面'}`}
         data-capture-keep
         {...handlers}
         className={cn(
           'relative flex min-h-0 w-full flex-1 touch-none items-center justify-center overflow-hidden outline-none focus-visible:-outline-offset-1 focus-visible:outline-1 focus-visible:outline-line',
-          screenCursorClass(recordMode, controlMode, roiPickActive),
+          capturePaused ? 'cursor-default' : screenCursorClass(recordMode, controlMode, roiPickActive),
         )}
       >
         {' '}
@@ -334,7 +340,7 @@ function GridTile({
             ref={imgRef}
             // 空串会给 React 告警（浏览器会把当前页面当成图片地址再拉一遍），传 undefined
             src={frame.imageUrl || undefined}
-            alt={`${name} 画面`}
+            alt={`${name} ${capturePaused ? '最后一帧' : '画面'}`}
             className="pointer-events-none absolute inset-0 h-full w-full object-contain"
             draggable={false}
             onError={() => {
@@ -342,12 +348,13 @@ function GridTile({
               void recoverImage(deviceId);
             }}
           />
-        ) : (
+        ) : !capturePaused && (
           <span className="flex flex-col items-center gap-1 text-badge text-faint">
             <span>{name} · 等待首帧…</span>
             <span>通道 {link ? link.channel : '-'} · 若一直如此看顶部红条</span>
           </span>
         )}
+        {capturePaused && <CapturePausedBadge />}
         <div
           ref={portalHostRef}
           data-screen-portal-host={deviceId}
@@ -355,7 +362,9 @@ function GridTile({
         />
         {active && <KeyboardJoystickOverlay box={imageBox} />}
         <CaptureRoiOverlay deviceId={deviceId} imageBox={imageBox} />
-        <DetectionOverlay detections={frame?.detections ?? []} imageBox={imageBox} />
+        {!capturePaused && <DetectionOverlay detections={frame?.detections ?? []} imageBox={imageBox} />}
+        <DryRunOverlay deviceId={deviceId} imageBox={imageBox} />
+        <AiScreenCursor deviceId={deviceId} imageBox={imageBox} />
         <OcrOverlay
           deviceId={deviceId}
           imageBox={imageBox}
@@ -375,16 +384,19 @@ function GridTile({
         {draft && !selection && <DraftForm deviceId={deviceId} anchor={selectionViewportRect(draft.rect)} />}
       </div>
 
-      <button
-        type="button"
+      <div
         data-testid={`grid-foot-${deviceId}`}
         onClick={onActivate}
-        className="flex h-5 shrink-0 items-center justify-between border-t border-line px-2 text-badge text-faint"
+        className="grid h-5 shrink-0 cursor-pointer grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center border-t border-line px-2 text-badge text-faint"
       >
         <span>{formatResolution(resolution)}</span>
+        {/* 每格自己的导航键：点本格下方的返回/桌面/最近任务只作用于这台设备 */}
+        <span className="flex items-center justify-center">
+          <DeviceControls variant="strip" deviceId={deviceId} deviceName={name} kind={kind} />
+        </span>
         {/* 帧号留着（排查"画面不动"要看它）；帧率只出现在底栏与单画面浮层两处 */}
-        <span>{frame ? `帧 #${frame.index}` : '无帧'}</span>
-      </button>
+        <span className="justify-self-end">{frame ? `帧 #${frame.index}` : '无帧'}</span>
+      </div>
     </div>
   );
 }
@@ -395,20 +407,21 @@ function GridTile({
  */
 function MiniTile({
   testId,
+  deviceId,
   name,
-  frame,
   active,
   onActivate,
   vertical,
 }: {
   testId: string;
+  deviceId: string;
   name: string;
-  frame?: FrameState;
   active: boolean;
   onActivate: () => void;
   /** 侧边布局：竖着排 */
   vertical: boolean;
 }): ReactNode {
+  const frame = useSessionStore((state) => state.frames[deviceId]);
   return (
     <button
       type="button"

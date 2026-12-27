@@ -6,7 +6,7 @@
  *
  * 顺带守住：iOS 那一行的分辨率要在（引擎 discover 阶段读 lockdown 的 iTunes 域）。
  */
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -85,8 +85,18 @@ describe('画面栏空态：已发现设备', () => {
     useDeviceStore.setState({ devices: [{ ...PHONE, status: 'connecting' }], activeId: '' });
     render(<ScreenPane />);
 
-    expect(screen.getByText('连接中…')).toBeInTheDocument();
-    expect(screen.getByText('连接中…').closest('button')).toBeDisabled();
+    // 面板头里的设备标签也会显示「连接中…」，这里只看画面空态列表里的那一行
+    const row = within(screen.getByTestId('recording-hud-host')).getByText('连接中…');
+    expect(row.closest('button')).toBeDisabled();
+  });
+
+  it('还没连设备：面板头不展示控制 / 映射 / OCR / 电源 / 更多这些设备工具，只留「画面」标题和添加设备', () => {
+    render(<ScreenPane />);
+    for (const name of ['控制', '映射', '映射设置', 'OCR', '更多画面工具', '电源', '控制方式']) {
+      expect(screen.queryByRole('button', { name })).toBeNull();
+    }
+    expect(screen.getByRole('button', { name: '添加设备' })).toBeInTheDocument();
+    expect(screen.getByText('画面')).toBeInTheDocument();
   });
 
   it('「连接设备」按钮仍然打开设备面板（搜索 / 分类 / 手输 URI）', async () => {

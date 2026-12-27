@@ -373,3 +373,24 @@ describe('模拟器式键位编辑器', () => {
     expect(useKeyboardMapStore.getState().center).toEqual({ x: 0.3, y: 0.6 });
   });
 });
+
+describe('PC 本机窗口不显示键盘映射遮罩', () => {
+  it('kind=windows：enabled=true 也不渲染摇杆 / 按键遮罩', () => {
+    useDeviceStore.setState({
+      activeId: 'win',
+      devices: [{ id: 'win', name: 'Code.exe', uri: 'Windows:///?hwnd=1', kind: 'windows', status: 'connected', resolution: [1920, 1032], fps: 30 }],
+    });
+    const { container } = render(<KeyboardJoystickOverlay box={box} />);
+    expect(container).toBeEmptyDOMElement();
+    expect(screen.queryByTestId('keyboard-joystick-overlay')).toBeNull();
+  });
+
+  it('kind=android：照常显示', () => {
+    useDeviceStore.setState({
+      activeId: 'phone',
+      devices: [{ id: 'phone', name: 'Phone', uri: 'Android:///?serial=1', kind: 'android', status: 'connected', resolution: [1080, 1920], fps: 30 }],
+    });
+    render(<KeyboardJoystickOverlay box={box} />);
+    expect(screen.getByTestId('keyboard-joystick-overlay')).toBeInTheDocument();
+  });
+});

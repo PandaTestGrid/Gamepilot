@@ -3,8 +3,8 @@
 - preview/start 带 annotationSnapshot 时只使用内存中的当前标注，不要求活动工作区/工作流；
   images 为 data URL 池，annotations 为 imageId/label/归一化 rect/width/height，来源固定「当前标注」。
   空或非法快照直接报错，绝不回退磁盘数据；不保存或修改用户工作流。
-- 不带快照时保持当前工作区标注扫描路径（`core/training_dataset.py` 体检/导出）；
-- 训练由 `core/training_jobs.py` 在后台子进程里跑（训练依赖在宿主 ultralytics venv /
+- 不带快照时保持当前工作区标注扫描路径（`core/training/training_dataset.py` 体检/导出）；
+- 训练由 `core/training/training_jobs.py` 在后台子进程里跑（训练依赖在宿主 ultralytics venv /
   训练版组件里，不在引擎 venv），本模块只做「根解析 + 参数校验 + 事件广播」：
   - `model.train.start` 立即返回 `{jobId, name}`，进度走 `model.train.progress` 通知；
   - `model.train.status` 查运行态；`model.train.cancel` 取消（terminate→kill）。

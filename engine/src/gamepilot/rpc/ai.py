@@ -7,17 +7,25 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import logging
 import threading
+import time
 import uuid
 from typing import TYPE_CHECKING, Any
 
-from ..core import ai_chat
+from ..core import ai_chat, ai_stt, local_stt
+from ..core.redact import redact_secrets
 from ..protocol import (
     METHOD_AI_CHAT,
     METHOD_AI_CHAT_CANCEL,
     METHOD_AI_MODELS,
+    METHOD_AI_STT,
+    METHOD_AI_STT_LOCAL_INSTALL,
+    METHOD_AI_STT_LOCAL_STATUS,
     NOTIFY_AI_CHAT,
+    NOTIFY_AI_STT_LOCAL_PROGRESS,
 )
 from .params import optional_str, require_str
 
@@ -30,6 +38,8 @@ logger = logging.getLogger("gamepilot.rpc.ai")
 __all__ = ["register"]
 
 JOBS = ai_chat.ChatJobs()
+LOCAL_INSTALL_LOCK = threading.Lock()
+LOCAL_INSTALLING: set[str] = set()
 
 
 def _messages(value: Any) -> list[dict[str, Any]]:
@@ -92,6 +102,7 @@ def register(server: RpcServer, manager: SessionManager) -> None:
         tools_raw = params.get("tools")
         tools = tools_raw if isinstance(tools_raw, list) else None
         tool_choice = params.get("toolChoice")
+        reasoning_effort = optional_str(params, "reasoningEffort")
         stop = JOBS.begin(request_id)
         logger.info("AI 会话开始: model=%s messages=%d tools=%d", model or "(默认)", len(messages), len(tools or []))
 
@@ -113,6 +124,7 @@ def register(server: RpcServer, manager: SessionManager) -> None:
                     max_tokens=int(max_tokens) if isinstance(max_tokens, int) else None,
                     tools=tools,
                     tool_choice=tool_choice,
+                    reasoning_effort=reasoning_effort,
                 )
                 emit(
                     {
@@ -140,3 +152,97 @@ def register(server: RpcServer, manager: SessionManager) -> None:
         JOBS.cancel(request_id)
         return {"cancelled": True}
 
+    @server.method(METHOD_AI_STT)
+    def _stt(params: dict[str, Any]) -> dict[str, Any]:
+        protocol = optional_str(params, "protocol") or "auto"
+        model = optional_str(params, "model") or ""
+        local_request = protocol == "local" or (
+            protocol in ("", "auto") and local_stt.is_local_model(model)
+        )
+        base_url = (
+            optional_str(params, "baseUrl") or ""
+            if local_request
+            else require_str(params, "baseUrl")
+        )
+        api_key = optional_str(params, "apiKey") or ""
+        language = optional_str(params, "language") or ""
+        encoded = require_str(params, "audioBase64")
+        try:
+            audio = base64.b64decode(encoded, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError("audioBase64 不是合法的 base64 音频") from exc
+        return ai_stt.transcribe(
+            base_url=base_url,
+            api_key=api_key,
+            model=model,
+            audio=audio,
+            protocol=protocol,
+            language=language,
+        )
+
+    @server.method(METHOD_AI_STT_LOCAL_STATUS)
+    def _local_status(params: dict[str, Any]) -> dict[str, Any]:
+        _ = params
+        return {
+            "models": local_stt.catalog(),
+            "runtimeAvailable": local_stt.runtime_available(),
+        }
+
+    @server.method(METHOD_AI_STT_LOCAL_INSTALL)
+    def _local_install(params: dict[str, Any]) -> dict[str, Any]:
+        spec = local_stt.model_spec(require_str(params, "spec"))
+        if local_stt.installed(spec):
+            return {"started": False, "installed": True}
+        with LOCAL_INSTALL_LOCK:
+            if spec in LOCAL_INSTALLING:
+                return {"started": False, "installing": True}
+            LOCAL_INSTALLING.add(spec)
+
+        def worker() -> None:
+            state = {"pct": -1, "at": 0.0}
+
+            def emit(state_name: str, progress: int, error: str | None = None) -> None:
+                payload: dict[str, Any] = {
+                    "spec": spec,
+                    "state": state_name,
+                    "progress": progress,
+                }
+                if error:
+                    payload["error"] = error
+                server.notify(NOTIFY_AI_STT_LOCAL_PROGRESS, payload)
+
+            def on_progress(value: float) -> None:
+                pct = max(0, min(100, int(value * 100)))
+                now = time.monotonic()
+                if pct == state["pct"]:
+                    return
+                if (
+                    pct < 100
+                    and state["pct"] >= 0
+                    and pct - state["pct"] < 2
+                    and now - state["at"] < 1.0
+                ):
+                    return
+                state["pct"] = pct
+                state["at"] = now
+                emit("downloading", pct)
+
+            emit("downloading", 0)
+            try:
+                local_stt.install(spec, on_progress)
+                emit("loading", 100)
+                local_stt.prepare(spec)
+                emit("ready", 100)
+            except Exception as exc:
+                logger.warning("本地语音模型下载失败: spec=%s error=%s", spec, exc)
+                emit(
+                    "error",
+                    max(0, int(state["pct"])),
+                    redact_secrets(str(exc)),
+                )
+            finally:
+                with LOCAL_INSTALL_LOCK:
+                    LOCAL_INSTALLING.discard(spec)
+
+        threading.Thread(target=worker, name=f"stt-install-{spec}", daemon=True).start()
+        return {"started": True}

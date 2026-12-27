@@ -13,6 +13,7 @@ import { useDeviceStore } from '@/stores/device.store';
 import { useEngineStore } from '@/stores/engine.store';
 import { PROTOCOL_VERSION } from '@/lib/rpc';
 import { useSessionStore } from '@/stores/session.store';
+import { useToastStore } from '@/stores/toast.store';
 
 const invoke = vi.fn((_cmd: string, _args?: Record<string, unknown>): Promise<unknown> =>
   Promise.resolve({}),
@@ -62,6 +63,7 @@ describe('引擎 store', () => {
       error: null,
     });
     useDeviceStore.setState({ devices: [], activeId: '', scanError: null });
+    useToastStore.setState({ toasts: [] });
   });
 
   it('自检发现引擎缺方法：状态照样 ready，但把"旧进程"标出来', async () => {
@@ -164,6 +166,71 @@ describe('引擎 store', () => {
     expect(state.info).toContain('引擎已退出');
     expect(state.info).toContain('exit status: 1');
     expect(state.info).toContain('重启引擎');
+    unlisten();
+  });
+
+  it('收到 safety.stop：列出被急停掉的任务并提示', async () => {
+    const unlisten = await useEngineStore.getState().init();
+
+    handlers[0]?.({
+      payload: {
+        method: 'safety.stop',
+        params: {
+          reason: 'esc2',
+          stopped: {
+            workflows: [{ deviceId: 'dev-1', root: '/p/自动化' }],
+            policy: [],
+            jev: [],
+            backgroundTasks: 2,
+            aiChats: 1,
+          },
+        },
+      },
+    });
+
+    expect(useToastStore.getState().toasts.at(-1)?.message).toBe(
+      '已急停：工作流 1 个、后台任务 2 个、AI 回复',
+    );
+    unlisten();
+  });
+
+  it('safety.stop 没有停掉任何任务时不弹提示', async () => {
+    const unlisten = await useEngineStore.getState().init();
+
+    handlers[0]?.({
+      payload: {
+        method: 'safety.stop',
+        params: {
+          reason: 'esc2',
+          stopped: { workflows: [], policy: [], jev: [], backgroundTasks: 0, aiChats: 0 },
+        },
+      },
+    });
+
+    expect(useToastStore.getState().toasts).toHaveLength(0);
+    unlisten();
+  });
+
+  it('收到 safety.interrupt：提示用户接管并列出暂停的任务', async () => {
+    const unlisten = await useEngineStore.getState().init();
+
+    handlers[0]?.({
+      payload: {
+        method: 'safety.interrupt',
+        params: {
+          reason: 'user',
+          stopped: {
+            workflows: [{ deviceId: 'dev-1', root: '/p/前台' }],
+            policy: [],
+            jev: [],
+            backgroundTasks: 0,
+            aiChats: 0,
+          },
+        },
+      },
+    });
+
+    expect(useToastStore.getState().toasts.at(-1)?.message).toBe('用户接管，已暂停：工作流 1 个');
     unlisten();
   });
 });

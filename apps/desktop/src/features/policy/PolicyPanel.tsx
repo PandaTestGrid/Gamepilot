@@ -33,6 +33,11 @@ import { useUiStore } from '@/stores/ui.store';
 function PolicyPanelBody({ embedded = false }: { embedded?: boolean }): ReactNode {
   const workflowRoot = useSessionStore((state) => state.currentWorkflow?.root ?? '');
   const editor = usePolicyEditor(workflowRoot);
+  useEffect(() => {
+    if (editor.workflowType && editor.workflowType !== 'policy') {
+      void useSessionStore.getState().refreshCurrentWorkflow();
+    }
+  }, [editor.workflowType]);
   const deviceId = useDeviceStore((state) => state.activeId);
   const recognizers = useGraphStore((state) => graphForDevice(state, deviceId ?? '')?.recognizers);
   const recognizerLabels = useMemo(() => (recognizers ?? []).map((item) => item.label), [recognizers]);

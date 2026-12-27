@@ -9,12 +9,18 @@ export function ScreenPaneFrame({
   viewportTools,
   primary,
   actions,
+  tabStrip,
+  titleExtra,
   hideTitle = false,
   children,
 }: {
   readonly viewportTools: boolean;
   readonly primary?: ReactNode;
   readonly actions: ReactNode;
+  /** 标题行上面的独立标签条（「画面」标题和设备标签都在这排；标题行只留功能按钮）。 */
+  readonly tabStrip?: ReactNode;
+  /** 标题旁的入口（没有已连接设备时的「添加设备」），跟着面板头一起进 Dock 标签头。 */
+  readonly titleExtra?: ReactNode;
   /** 窄面板给工具让位：标题不是必须的，少几十像素就不会把 ⋮ 挤到第二行 */
   readonly hideTitle?: boolean;
   readonly children: ReactNode;
@@ -24,7 +30,7 @@ export function ScreenPaneFrame({
       {children}
     </section>
   ) : (
-    <PanelShell title={hideTitle ? null : '画面'} actions={<ScreenHeaderActions primary={primary}>{actions}</ScreenHeaderActions>}>
+    <PanelShell title={hideTitle || tabStrip ? null : '画面'} tabStrip={tabStrip} titleExtra={titleExtra} actions={<ScreenHeaderActions primary={primary}>{actions}</ScreenHeaderActions>}>
       {children}
     </PanelShell>
   );

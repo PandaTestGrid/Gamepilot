@@ -54,6 +54,8 @@ export interface PolicyEditor {
   readonly statusById: PolicyStatusMap;
   readonly loadState: PolicyLoadState;
   readonly error: string | null;
+  /** 当前工作流类型（引擎返回；旧引擎为空串） */
+  readonly workflowType: string;
   /** 还有没落盘的改动（界面不再显示"未保存"，运行前会 flush） */
   readonly dirty: boolean;
   /** 编辑器内剪贴板（复制的子树快照） */
@@ -110,6 +112,7 @@ export function usePolicyEditor(workflowRoot = ''): PolicyEditor {
   /** 已完成加载的工作流目录：loadState 由它派生，切目录的当帧就失效（旧改动/旧回包不能写进新目录） */
   const [loadedRoot, setLoadedRoot] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [workflowType, setWorkflowType] = useState('');
   const loadState: PolicyLoadState = loadedRoot === workflowRoot ? 'ready' : 'loading';
   const [clipboard, setClipboard] = useState<PolicyNode | null>(null);
   const [collapsedState, setCollapsedState] = useState<ReadonlySet<string>>(() =>
@@ -141,6 +144,7 @@ export function usePolicyEditor(workflowRoot = ''): PolicyEditor {
 
   /** 当前 workflowRoot（保存回包据此判断是否已经切走） */
   const workflowRootRef = useRef(workflowRoot);
+  const workflowTypeRef = useRef('');
   useEffect(() => {
     workflowRootRef.current = workflowRoot;
   }, [workflowRoot]);
@@ -163,10 +167,17 @@ export function usePolicyEditor(workflowRoot = ''): PolicyEditor {
     const targetRoot = workflowRoot;
     const target = docRef.current;
     const targetSignature = signatureOf(target);
+    const targetType = workflowTypeRef.current;
+    if (targetType && targetType !== 'policy') {
+      return Promise.resolve(true);
+    }
     if (targetSignature === savedSignature.current) {
       return Promise.resolve(true);
     }
     const run = chain.current.then(async () => {
+      if (targetType && targetType !== 'policy') {
+        return true;
+      }
       if (targetSignature === savedSignature.current) {
         return true;
       }
@@ -220,11 +231,15 @@ export function usePolicyEditor(workflowRoot = ''): PolicyEditor {
 
   useEffect(() => {
     let cancelled = false;
+    workflowTypeRef.current = '';
     policyGet(workflowRoot)
       .then((result) => {
         if (cancelled || workflowRootRef.current !== workflowRoot) {
           return;
         }
+        const loadedType = typeof result.workflowType === 'string' ? result.workflowType : '';
+        workflowTypeRef.current = loadedType;
+        setWorkflowType(loadedType);
         const parsed = parsePolicyDoc(result.policy);
         // 空策略也先摆好入口（Root → 空选择器），用户直接从顶层选择器往下挂节点
         const baseDoc: PolicyDoc = parsed
@@ -543,6 +558,7 @@ export function usePolicyEditor(workflowRoot = ''): PolicyEditor {
     statusById,
     loadState,
     error,
+    workflowType,
     dirty,
     clipboard,
     collapsedIds,

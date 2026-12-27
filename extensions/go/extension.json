@@ -1,0 +1,43 @@
+{
+  "manifestVersion": 2,
+  "apiVersion": 1,
+  "id": "go",
+  "name": "围棋辅助",
+  "version": "2.0.0",
+  "publisher": "GamePilot",
+  "description": "围棋辅助",
+  "engines": {
+    "gamepilot": ">=0.2.0"
+  },
+  "platforms": [
+    "windows-x64"
+  ],
+  "runtime": {
+    "type": "python",
+    "entry": "backend.py"
+  },
+  "contributes": {
+    "views": [
+      {
+        "id": "main",
+        "title": "围棋",
+        "kind": "web",
+        "entry": "ui/index.html"
+      }
+    ]
+  },
+  "checksums": {
+    "analysis.cfg": "fdeecb8ed14042eea1d9ce800916b4eb49357e5c5fcaf3d2ba7e9c67236304db",
+    "backend.py": "a7056a2c3dab87f9337d539410cc5cf4114d9f552672fda3304b1465f65a3d9b",
+    "build_component.py": "2813849dbc548cbdd30b302af995543cb5a1ce1f2603207454aab9065806fa6e",
+    "build_extension.py": "12945696dffd76fca5c95ad1e8f3864622130442178af110b02e0067ba920e62",
+    "component.zip": "649882b54dc856dcc2f14697214630f5aa0c28d0044158dd4a0bcbcc837e477b",
+    "go_katago/__init__.py": "89a8b221487186e20d9717b7092a994f77dea1f9e228ace82d2ec90b2e80e814",
+    "go_katago/analysis.py": "dfeddedf61a64a9edbb7802ae56f6a2cb8e61deec5f168fe0bb2836bd5301c98",
+    "go_katago/board.py": "840b36148ec64ff0bdc190d805dd17360a2374a04b43f161912c54b21228bb84",
+    "go_katago/runtime.py": "40f89208edebc50c3adc5a3ffec8d0ccde0a31ab44a2bbb9524b65d4530dc810",
+    "README.md": "92cec5e891f8cbc1387503a8284396349e968b0f49d62406cde2fd0a8df7d161",
+    "ui/index.html": "2a10e168441364ca5fa469d7868f149d4f4cc6214e5b04e799cf91caf875b382",
+    "worker.py": "9737938404f0419c31bacfb9528169686b2c836fe4d4553fde4b0d6030fb18bb"
+  }
+}

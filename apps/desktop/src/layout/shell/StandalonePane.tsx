@@ -8,6 +8,7 @@ import { SegmentationPane } from '@/layout/target-follow/segmentation/Segmentati
 import { ScreenPane } from '@/features/device/screen/ScreenPane';
 import { EventFeed } from '@/features/events/EventFeed';
 import { GraphPane } from '@/layout/graph-pane/GraphPane';
+import { WorkflowWindowPane } from '@/layout/graph-pane/WorkflowWindowPane';
 import { AiStandalonePane } from '@/layout/ai/AiStandalonePane';
 import { ToastHost } from '@/layout/shell/ToastHost';
 import { useDeviceStore } from '@/stores/device.store';
@@ -17,11 +18,14 @@ export function StandalonePane({
   pane,
   deviceId,
   recLabel,
+  workflowRoot,
 }: {
   pane: PaneKind;
   deviceId: string | null;
   /** `pane=ai` 时打开哪个识别器（null = 新建） */
   recLabel?: string | null;
+  /** `pane=workflow` 时要打开的工作流目录 */
+  workflowRoot?: string | null;
 }): ReactNode {
   const devices = useDeviceStore((state) => state.devices);
   const setActive = useDeviceStore((state) => state.setActive);
@@ -52,6 +56,9 @@ export function StandalonePane({
         ) : null}
         {pane === 'screen' && <ScreenPane />}
         {pane === 'graph' && <GraphPane />}
+        {pane === 'workflow' && workflowRoot ? (
+          <WorkflowWindowPane workflowRoot={workflowRoot} deviceId={deviceId} />
+        ) : null}
         {pane === 'events' && <EventFeed />}
         {pane === 'ai' && deviceId ? <AiStandalonePane deviceId={deviceId} label={recLabel ?? null} /> : null}
       </div>

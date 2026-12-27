@@ -14,8 +14,10 @@ import { AndroidLaunchMenu } from './AndroidLaunchMenu';
  * 不要再为放不下的按钮另造一个溢出菜单（用户反馈会出现两条菜单栏）。
  * Keep mounted for native APK drops.
  */
-export function AndroidMoreMenu({ deviceId, deviceName, kind, extra }: {
+export function AndroidMoreMenu({ deviceId, deviceName, kind, extra, addDisplay }: {
   deviceId?: string; deviceName?: string; kind?: DeviceKind; extra?: ReactNode;
+  /** 额外菜单项（如 Android 的「添加屏幕」）；参数 close 用于点开后收起本菜单、把位置让给子弹层 */
+  addDisplay?: (close: () => void) => ReactNode;
 }): ReactNode {
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState({ top: 0, left: 0 });
@@ -31,7 +33,7 @@ export function AndroidMoreMenu({ deviceId, deviceName, kind, extra }: {
   const androidDevice = (kind === 'android' || kind === 'emulator') && deviceId
     ? { id: deviceId, name: deviceName ?? '', kind }
     : null;
-  if (!androidDevice && !extra) return null;
+  if (!androidDevice && !extra && !addDisplay) return null;
   const toggle = (): void => {
     const rect = trigger.current?.getBoundingClientRect();
     if (!open && rect) {
@@ -64,6 +66,7 @@ export function AndroidMoreMenu({ deviceId, deviceName, kind, extra }: {
         <div role="separator" className="my-1 border-t border-line" />
         <AndroidVolume key={`volume-${androidDevice.id}`} deviceId={androidDevice.id} />
         <AndroidShowTouches key={`touches-${androidDevice.id}`} deviceId={androidDevice.id} open={open} />
+        {addDisplay ? addDisplay(() => setOpen(false)) : null}
         <AndroidScreenPower key={androidDevice.id} deviceId={androidDevice.id} kind={androidDevice.kind} menu />
       </>)}
     </div>, document.body)}

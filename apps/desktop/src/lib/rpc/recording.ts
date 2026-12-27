@@ -173,3 +173,42 @@ export function recordingDropFrames(
 ): Promise<RecordingDropFramesPayload> {
   return rpc<RecordingDropFramesPayload>('recording.dropFrames', { deviceId, recordingId, indices });
 }
+
+/* ---------------------- 画面栏截图与 MP4 录制 ---------------------- */
+
+export interface ScreenshotSavePayload {
+  readonly path: string;
+  readonly width: number;
+  readonly height: number;
+  readonly bytes: number;
+}
+
+export interface ScreenVideoStatusPayload {
+  readonly active: boolean;
+  readonly path: string | null;
+  readonly fps: number;
+  readonly frames: number;
+  readonly elapsedMs: number;
+  readonly error: string | null;
+}
+
+export interface ScreenVideoStopPayload extends ScreenVideoStatusPayload {
+  readonly active: false;
+  readonly durationMs: number;
+}
+
+export function recordingScreenshot(deviceId: string, path: string): Promise<ScreenshotSavePayload> {
+  return rpc<ScreenshotSavePayload>('recording.screenshot', { deviceId, path });
+}
+
+export function screenRecordStart(deviceId: string, path: string, fps = 15): Promise<ScreenVideoStatusPayload> {
+  return rpc<ScreenVideoStatusPayload>('recording.video.start', { deviceId, path, fps });
+}
+
+export function screenRecordStop(deviceId: string): Promise<ScreenVideoStopPayload> {
+  return rpc<ScreenVideoStopPayload>('recording.video.stop', { deviceId });
+}
+
+export function screenRecordStatus(deviceId: string): Promise<ScreenVideoStatusPayload> {
+  return rpc<ScreenVideoStatusPayload>('recording.video.status', { deviceId });
+}

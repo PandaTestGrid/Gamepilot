@@ -7,6 +7,8 @@
  */
 import { create } from 'zustand';
 
+import { normalizeReasoningEffort, type ReasoningEffort } from '@/lib/ai/reasoning';
+
 export interface AiModelConfig {
   readonly id: string;
   /** 显示名（例如 "DeepSeek V3"） */
@@ -16,6 +18,8 @@ export interface AiModelConfig {
   readonly apiKey: string;
   /** 模型 ID；留空 = 用服务端默认模型 */
   readonly model: string;
+  /** 推理等级；缺省 = 跟随服务端 */
+  readonly reasoningEffort?: ReasoningEffort;
 }
 
 interface AiModelsState {
@@ -25,6 +29,7 @@ interface AiModelsState {
   readonly update: (id: string, patch: Partial<Omit<AiModelConfig, 'id'>>) => void;
   readonly remove: (id: string) => void;
   readonly setActive: (id: string) => void;
+  readonly setReasoningEffort: (id: string, effort: ReasoningEffort) => void;
   readonly active: () => AiModelConfig | null;
 }
 
@@ -43,14 +48,19 @@ function load(): StoredState {
     }
     const parsed = JSON.parse(raw) as Partial<StoredState>;
     const models = Array.isArray(parsed.models)
-      ? parsed.models.filter(
-          (item): item is AiModelConfig =>
-            Boolean(item) &&
-            typeof item.id === 'string' &&
-            typeof item.label === 'string' &&
-            typeof item.baseUrl === 'string' &&
-            typeof item.model === 'string',
-        )
+      ? parsed.models
+          .filter(
+            (item): item is AiModelConfig =>
+              Boolean(item) &&
+              typeof item.id === 'string' &&
+              typeof item.label === 'string' &&
+              typeof item.baseUrl === 'string' &&
+              typeof item.model === 'string',
+          )
+          .map((item) => ({
+            ...item,
+            reasoningEffort: normalizeReasoningEffort(item.reasoningEffort),
+          }))
       : [];
     const activeId =
       parsed.activeId && models.some((item) => item.id === parsed.activeId)
@@ -83,7 +93,10 @@ export const useAiModelsStore = create<AiModelsState>()((set, get) => {
     activeId: initial.activeId,
     add: (model) => {
       const id = `ai_${Date.now()}_${nextId++}`;
-      const next = [...get().models, { ...model, id }];
+      const next = [
+        ...get().models,
+        { ...model, id, reasoningEffort: normalizeReasoningEffort(model.reasoningEffort) },
+      ];
       persist(next, get().activeId ?? id);
       return id;
     },
@@ -99,6 +112,16 @@ export const useAiModelsStore = create<AiModelsState>()((set, get) => {
     setActive: (id) => {
       if (get().models.some((item) => item.id === id)) {
         persist(get().models, id);
+      }
+    },
+    setReasoningEffort: (id, effort) => {
+      if (get().models.some((item) => item.id === id)) {
+        persist(
+          get().models.map((item) =>
+            item.id === id ? { ...item, reasoningEffort: normalizeReasoningEffort(effort) } : item,
+          ),
+          get().activeId,
+        );
       }
     },
     active: () => {

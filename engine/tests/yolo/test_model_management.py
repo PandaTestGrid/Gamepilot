@@ -103,6 +103,18 @@ def test_model_details_use_registration_only(models_dir: Path) -> None:
     assert details["custom.pt"] == {"name": "custom.pt", "registered": False, "sizeMb": 2.0}
 
 
+def test_remove_model_deletes_weights_and_metadata(models_dir: Path) -> None:
+    remaining = yolo_component.remove_model("trained-1.pt")
+    assert "trained-1.pt" not in remaining
+    assert not (models_dir / "trained-1.pt").exists()
+    assert not (models_dir / "trained-1.json").exists()
+
+    with pytest.raises(RuntimeError, match="模型不存在"):
+        yolo_component.remove_model("trained-1.pt")
+    with pytest.raises(ValueError, match="不合法"):
+        yolo_component.remove_model("..\\evil.pt")
+
+
 def test_invalid_registration_is_unregistered(models_dir: Path) -> None:
     _write_pt(models_dir, "bad.pt")
     _write_meta(models_dir, "bad.pt", {"modelType": "unknown"})

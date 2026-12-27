@@ -21,6 +21,7 @@ import { WORKFLOW_SCOPE, useGraphStore } from '@/stores/graph.store';
 import { useOcrStore } from '@/stores/ocr.store';
 import { useKeyboardMapStore } from '@/stores/keyboardMap.store';
 import { useNavigationStore } from '@/stores/navigation.store';
+import { useRemoteCaptureStore } from '@/lib/window/capture-bridge';
 import { useSessionStore, type FrameState } from '@/stores/session.store';
 import { useUiStore } from '@/stores/ui.store';
 import type { NormRect } from '@/types';
@@ -108,6 +109,7 @@ function renderScreen(
   useSessionStore.setState({
     ready: { [DEVICE]: options.ready ?? true },
     frames: { [DEVICE]: frameAt(1) },
+    links: {},
     touch,
     recordStep,
     renameRecognizer: rename,
@@ -179,6 +181,25 @@ function renderScreen(
 
   return { viewport, touch, recordStep, rename };
 }
+
+it('保留最小化前的最后一帧，明确暂停且不对旧画面发送新操作', () => {
+  const { viewport, touch } = renderScreen();
+  act(() => {
+    useSessionStore.setState({ links: { [DEVICE]: { channel: 'win32', note: '', capturePaused: true } } });
+  });
+
+  expect(screen.getByText('窗口已最小化 · 画面暂停')).toBeInTheDocument();
+  expect(screen.getByAltText(`${DEVICE_NAME} 最后一帧`)).toHaveAttribute('src', frameAt(2).imageUrl);
+  expect(screen.queryByTestId('frame-overlay')).not.toBeInTheDocument();
+  fireEvent.pointerDown(viewport, { clientX: 180, clientY: 300, pointerId: 1, button: 0 });
+  expect(touch).not.toHaveBeenCalled();
+
+  act(() => {
+    useSessionStore.setState({ links: { [DEVICE]: { channel: 'win32', note: '' } }, frames: { [DEVICE]: frameAt(3) } });
+  });
+  expect(screen.queryByText('窗口已最小化 · 画面暂停')).not.toBeInTheDocument();
+  expect(screen.getByAltText(`${DEVICE_NAME} 实时画面`)).toBeInTheDocument();
+});
 
 /** 一次滑动：按下 → 拖两步（隔开 20ms 绕开 16ms 限频）→ 抬手。 */
 async function swipe(viewport: HTMLElement, from: Point, to: Point): Promise<void> {
@@ -577,8 +598,8 @@ describe('画面栏面板头的控制与电源开关', () => {
   });
 });
 
-describe('画面左下角浮层：帧信息 + 运行态合成一条（曾经两块叠在一起）', () => {
-  it('只渲染一条浮层，两边信息都在', () => {
+describe('画面下方帧信息条：像多开瓦片脚栏一样贴在画面下面（不再压在投屏画面上）', () => {
+  it('只渲染一条信息条，两边信息都在，且在画面容器之外', () => {
     renderScreen();
     // renderScreen 会写自己的帧，所以这里在它之后再放"带 node/tick"的那一帧
     act(() => {
@@ -591,7 +612,12 @@ describe('画面左下角浮层：帧信息 + 运行态合成一条（曾经两�
     const overlays = screen.getAllByTestId('frame-overlay');
     expect(overlays).toHaveLength(1);
     const overlay = overlays[0] as HTMLElement;
-    // 用户要求：帧号常驻没意义，浮层改显示 fps；帧号/capture 退到 title 里备查
+    expect(screen.getByTestId('screen-viewport')).not.toContainElement(overlay);
+    const footer = screen.getByTestId('screen-footer');
+    expect(footer).toContainElement(overlay);
+    expect(footer).toHaveClass('h-5', 'text-badge', 'text-faint', 'bg-[#0b0d12]');
+    expect(footer).toContainElement(screen.getByTestId('device-controls'));
+    // 用户要求：帧号常驻没意义，信息条改显示 fps；帧号/capture 退到 title 里备查
     expect(overlay).toHaveTextContent('fps 7.7');
     expect(overlay).not.toHaveTextContent('帧 #');
     expect(overlay).toHaveAttribute('title', expect.stringContaining('帧 #9'));
@@ -983,5 +1009,87 @@ describe('小地图框选（地图采集）', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     await expect(picked).resolves.toBeNull();
     expect(viewport).toBeVisible();
+  });
+});
+
+describe('跨窗口录制：画面窗口只负责采集并回传', () => {
+  it('远程框选不写本地草稿，广播归一化结果', () => {
+    class FakeChannel {
+      static posted: unknown[] = [];
+      constructor(readonly name: string) {}
+      postMessage(data: unknown): void {
+        FakeChannel.posted.push(data);
+      }
+      close(): void {}
+    }
+    vi.stubGlobal('BroadcastChannel', FakeChannel);
+    FakeChannel.posted = [];
+    try {
+      const { viewport } = renderScreen();
+      act(() => {
+        useRemoteCaptureStore.setState({
+          request: {
+            requestId: 'r1',
+            requester: 'workflow-window',
+            workflowRoot: '/wf-a',
+            deviceId: DEVICE,
+            mode: 'marquee',
+          },
+        });
+      });
+      const from = pixel(0.25, 0.25);
+      const to = pixel(0.75, 0.75);
+      fireEvent.mouseDown(viewport, { clientX: from.x, clientY: from.y });
+      fireEvent.mouseMove(viewport, { clientX: to.x, clientY: to.y, buttons: 1 });
+      fireEvent.mouseUp(viewport, { clientX: to.x, clientY: to.y });
+      expect(useUiStore.getState().draft).toBeNull();
+      const result = FakeChannel.posted.find(
+        (message) => (message as { kind?: string }).kind === 'result',
+      ) as { payload?: { kind?: string; rect?: number[] } } | undefined;
+      expect(result?.payload?.kind).toBe('marquee');
+      expect(result?.payload?.rect?.[0]).toBeCloseTo(0.25, 3);
+      expect(result?.payload?.rect?.[2]).toBeCloseTo(0.5, 3);
+      expect(useRemoteCaptureStore.getState().request).toBeNull();
+    } finally {
+      useRemoteCaptureStore.setState({ request: null });
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('按设备类型展示头部工具：移动端有键位映射，PC 本机窗口改为控制方式', () => {
+  it('Android：有映射、控制是普通开关；切到 PC 窗口：映射隐藏，控制变成带「控制方式」菜单的连体按钮', () => {
+    renderScreen();
+    expect(screen.getByRole('button', { name: '映射' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '映射设置' })).toBeInTheDocument();
+    expect(screen.queryByTestId('pc-control-split-button')).toBeNull();
+    // 手机上开着映射编辑：切到 PC 时自动收掉编辑态（PC 不参与映射）
+    act(() => useKeyboardMapStore.setState({ enabled: true, editing: true }));
+    expect(useKeyboardMapStore.getState().editing).toBe(true);
+
+    act(() => {
+      useDeviceStore.setState({
+        activeId: 'windows:1',
+        gridView: false,
+        devices: [
+          {
+            id: 'windows:1',
+            name: 'Code.exe — test',
+            uri: 'Windows:///?hwnd=1&post=sync',
+            kind: 'windows',
+            status: 'connected',
+            resolution: [1920, 1032],
+            fps: 20,
+          },
+        ],
+      });
+    });
+
+    expect(screen.queryByRole('button', { name: '映射' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '映射设置' })).toBeNull();
+    expect(screen.getByTestId('pc-control-split-button')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '控制' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: '控制方式' })).toBeInTheDocument();
+    expect(useKeyboardMapStore.getState().editing).toBe(false);
   });
 });

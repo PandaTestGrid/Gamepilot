@@ -489,3 +489,57 @@ describe('策略节点内录制识别器', () => {
     expect(useUiStore.getState().pendingFlowRecStepId).toBe('step_1');
   });
 });
+
+describe('录制入口互斥', () => {
+  beforeEach(() => {
+    useSessionStore.setState({
+      frames: {},
+      running: {},
+      ready: { [DEVICE]: true },
+      connectingPhase: {},
+      error: null,
+      currentWorkflow: PROJECT,
+    });
+    useDeviceStore.setState({ devices: [], activeId: DEVICE, gridView: false });
+    useEventStore.setState({ events: {}, filter: 'all', seq: 0 });
+    useUiStore.setState({
+      recordMode: 'off',
+      recordKind: 'template',
+      draft: null,
+      pendingPolicyRec: null,
+      pendingFlowRecStepId: null,
+      pendingFlowRecSlot: null,
+      pendingFlowClickRegionStepId: null,
+      pendingFlowClickCoordStepId: null,
+      pendingFlowSwipeStepId: null,
+    });
+  });
+
+  it('从点击范围/坐标录制切到节点录制时，旧待录目标必须清掉', () => {
+    useUiStore.setState({
+      pendingFlowClickRegionStepId: 'step_region',
+      pendingFlowClickCoordStepId: 'step_coord',
+    });
+
+    useUiStore.getState().beginRecordRecognizerForFlowStep('step_recognizer');
+
+    const state = useUiStore.getState();
+    expect(state.pendingFlowRecStepId).toBe('step_recognizer');
+    expect(state.pendingFlowClickRegionStepId).toBeNull();
+    expect(state.pendingFlowClickCoordStepId).toBeNull();
+  });
+
+  it('策略录制入口同样清掉残留的点击范围/坐标目标', () => {
+    useUiStore.setState({
+      pendingFlowClickRegionStepId: 'step_region',
+      pendingFlowClickCoordStepId: 'step_coord',
+    });
+
+    useUiStore.getState().beginRecordRecognizerForPolicy('policy_click', 1);
+
+    const state = useUiStore.getState();
+    expect(state.pendingPolicyRec).toEqual({ nodeId: 'policy_click', slot: 1 });
+    expect(state.pendingFlowClickRegionStepId).toBeNull();
+    expect(state.pendingFlowClickCoordStepId).toBeNull();
+  });
+});

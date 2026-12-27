@@ -10,6 +10,8 @@ export type { DotTone };
 /** 面板壳：28px 面板头 + 内容区。扁平化——1px 描边分层，不用卡片、不用阴影。 */
 export function PanelShell({
   title,
+  titleExtra,
+  tabStrip,
   tabs,
   actions,
   children,
@@ -17,6 +19,13 @@ export function PanelShell({
   className,
 }: {
   title: ReactNode;
+  /** 紧跟标题之后的轻量入口（例如画面面板头的「添加设备」）。 */
+  titleExtra?: ReactNode;
+  /**
+   * 标题行上面独立的一行标签条（画面面板头：编辑器标签那样的两排布局，
+   * 上排是「画面」标题 + 设备标签，下排只留功能按钮）。为空时不占高度。
+   */
+  tabStrip?: ReactNode;
   /**
    * 有标签条时**占掉标题的位置**（IDE 编辑器那样：一栏里开着好几份东西，
    * 标题让位给"现在开的是哪一份"）。标签多了横向滚，不换行、不压缩。
@@ -27,6 +36,31 @@ export function PanelShell({
   footer?: ReactNode;
   className?: string;
 }): ReactNode {
+  const titleRow = (
+    <div
+      className={cn(
+        'flex min-h-7 shrink-0 border-b border-line',
+        // 有独立标签条时，下方功能行用更深的 canvas，标签条本身用 panel（见 ScreenPane 的 tabStrip）
+        tabStrip && 'bg-canvas',
+        tabs ? 'items-stretch' : 'flex-wrap items-center gap-x-1 gap-y-0.5 px-2 py-0.5',
+      )}
+    >
+      {tabs ? (
+        <>
+          {tabs}
+          {actions ? (
+            <div className="flex shrink-0 items-center gap-0.5 self-center px-2 py-0.5">{actions}</div>
+          ) : null}
+        </>
+      ) : (
+        <>
+          {title !== null ? <span className="shrink-0 px-2 text-panelhead font-medium">{title}</span> : null}
+          {titleExtra ? <div className="min-w-0 flex-1">{titleExtra}</div> : <div className="min-w-2 flex-1" />}
+          {actions}
+        </>
+      )}
+    </div>
+  );
   return (
     // h-full 是关键：没有确定高度时，flex-1 的内容区在自动高度容器里会塌成 0
     // （内容区全是绝对定位元素，撑不起高度）——画面栏"只剩一条边框线"就是这么来的
@@ -35,29 +69,17 @@ export function PanelShell({
         头部必须能换行：面板拖窄时按钮不换行就会被挤成一列竖排文字
         （截图里「框选/点选/多开」被压成"框 选"两行就是这个原因）。
         min-h-7 保证窄的时候长高，宽的时候还是 28px。
+        tabStrip 存在时上面多一行独立标签条（标题 + 设备标签），下面这行只留功能按钮。
       */}
       <DockPanelHeader>
-        <div
-          className={cn(
-            'flex min-h-7 shrink-0 border-b border-line',
-            tabs ? 'items-stretch' : 'flex-wrap items-center gap-x-1 gap-y-0.5 px-2 py-0.5',
-          )}
-        >
-          {tabs ? (
-            <>
-              {tabs}
-              {actions ? (
-                <div className="flex shrink-0 items-center gap-0.5 self-center px-2 py-0.5">{actions}</div>
-              ) : null}
-            </>
-          ) : (
-            <>
-              {title !== null ? <span className="shrink-0 px-2 text-panelhead font-medium">{title}</span> : null}
-              <div className="min-w-2 flex-1" />
-              {actions}
-            </>
-          )}
-        </div>
+        {tabStrip ? (
+          <div className="flex flex-col">
+            {tabStrip}
+            {titleRow}
+          </div>
+        ) : (
+          titleRow
+        )}
       </DockPanelHeader>
       {/*
         内容区必须同时有 flex-1 + min-h-0：画面栏里全是绝对定位元素（img absolute inset-0），

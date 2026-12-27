@@ -18,6 +18,51 @@ import type { PaneKind } from '@/lib/window/windows';
  */
 export const PREVIEW_FPS = 30;
 
+/** 预览帧编码参数：0 表示不覆盖，沿用引擎的默认全量编码。 */
+export interface StreamPreview {
+  readonly maxWidth: number;
+  readonly quality: number;
+}
+
+/** 单画面/独立窗口：全分辨率高质量预览，保证点选与识别细节。 */
+export const FULL_PREVIEW: StreamPreview = { maxWidth: 0, quality: 0 };
+
+/** 多开网格瓦片只占很小一块：降分辨率与质量，省下编码、IPC 和浏览器解码。 */
+export type GridPreviewPreset = 'smooth' | 'standard' | 'sharp' | 'original';
+
+export const GRID_PREVIEW_CHOICES: readonly GridPreviewPreset[] = [
+  'smooth',
+  'standard',
+  'sharp',
+  'original',
+];
+
+export const GRID_PREVIEW_LABELS: Readonly<Record<GridPreviewPreset, string>> = {
+  smooth: '流畅',
+  standard: '标准',
+  sharp: '清晰',
+  original: '原画',
+};
+
+export const GRID_PREVIEW_PRESETS: Readonly<Record<GridPreviewPreset, StreamPreview>> = {
+  smooth: { maxWidth: 480, quality: 60 },
+  standard: { maxWidth: 640, quality: 70 },
+  sharp: { maxWidth: 960, quality: 80 },
+  original: FULL_PREVIEW,
+};
+
+export const DEFAULT_GRID_PREVIEW: GridPreviewPreset = 'standard';
+
+/** 多开所有设备每秒帧数总预算：设备越多，每台分到的帧率越低。 */
+export const GRID_FRAME_BUDGET = 120;
+export const GRID_MIN_FPS = 6;
+export const GRID_MAX_FPS = 10;
+
+export function gridFpsFor(count: number): number {
+  if (count <= 0) return GRID_MAX_FPS;
+  return Math.min(GRID_MAX_FPS, Math.max(GRID_MIN_FPS, Math.floor(GRID_FRAME_BUDGET / count)));
+}
+
 export function streamFpsForDevice(input: {
   readonly deviceId: string;
   readonly activeId: string;

@@ -24,7 +24,7 @@ export function PaneToggles(): ReactNode {
       <button
         type="button"
         onClick={toggleLeftPane}
-        title={leftPaneOpen ? '收起左侧栏（画面 + 内容浏览器）' : '展开左侧栏（画面 + 内容浏览器）'}
+        title={leftPaneOpen ? '收起左侧栏（画面）' : '展开左侧栏（画面）'}
         aria-label={leftPaneOpen ? '收起左侧栏' : '展开左侧栏'}
         className={cn(
           'flex size-6 items-center justify-center rounded-sm transition-colors',

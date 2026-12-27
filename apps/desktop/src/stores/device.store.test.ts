@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { toRuntimeDevice, useDeviceStore } from '@/stores/device.store';
+import { mergeScan, toRuntimeDevice, useDeviceStore } from '@/stores/device.store';
 import type { DeviceRuntime } from '@/types';
 
 /**
@@ -81,6 +81,17 @@ describe('多设备 store', () => {
     expect(device?.status).toBe('connected');
     expect(device?.uri).toBe('Android:///?serial=999');
     expect(useDeviceStore.getState().activeId).toBe('android:999');
+  });
+
+  it('窗口重连更新输入模式，枚举结果缺少模式时保留连接 URI', () => {
+    const id = 'windows:10';
+    const base = 'Windows:///?hwnd=10';
+    const store = useDeviceStore.getState();
+    store.markConnectedWith(id, [800, 600], base + '&post=sync', 'Game', 'windows');
+    store.markConnectedWith(id, [800, 600], base + '&post=global', 'Game', 'windows');
+    const active = useDeviceStore.getState().devices.find((item) => item.id === id)!;
+    expect(active.uri).toBe(base + '&post=global');
+    expect(mergeScan([active], [{ ...active, uri: base }], id).devices[0]?.uri).toBe(active.uri);
   });
 
   it('切换活动设备只改 activeId，不影响其他设备', () => {

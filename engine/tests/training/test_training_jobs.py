@@ -230,6 +230,15 @@ def _start_job(
     return jobs, started
 
 
+def _assert_job_directory_cleaned(jobs: training_jobs.TrainingJobs, job_dir: Path) -> None:
+    # The terminal status can be read before the worker's finally block completes.
+    thread = jobs._thread
+    assert thread is not None
+    thread.join(timeout=10)
+    assert not thread.is_alive(), "训练线程未退出"
+    assert not job_dir.exists(), "临时目录必须清理"
+
+
 def test_training_job_happy_path_and_model_registration(
     job_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -313,7 +322,7 @@ def test_training_job_happy_path_and_model_registration(
     assert metadata["schemaVersion"] == 2, "登记结构版本"
     assert isinstance(metadata["createdAt"], str) and metadata["createdAt"]
 
-    assert not job_env["job_dir"].exists(), "临时目录必须清理"
+    _assert_job_directory_cleaned(jobs, job_env["job_dir"])
 
 
 def test_training_job_empty_metrics_does_not_break_history(
@@ -345,7 +354,7 @@ def test_training_job_failure_cleans_temp(job_env: dict[str, Any], monkeypatch: 
     snapshot = jobs.wait(started["jobId"], timeout=10)
     assert snapshot["state"] == "failed"
     assert "torch 很生气" in str(snapshot["error"])
-    assert not job_env["job_dir"].exists()
+    _assert_job_directory_cleaned(jobs, job_env["job_dir"])
     assert list(job_env["models_dir"].glob("*.pt")) == []
     failed = [event for event in events if event["state"] == "failed"]
     assert failed and failed[-1].get("error")
@@ -379,7 +388,7 @@ def test_training_job_cancel(job_env: dict[str, Any], monkeypatch: pytest.Monkey
     assert snapshot["state"] == "cancelled"
     assert snapshot.get("error") is None
     assert process.terminated or process.killed
-    assert not job_env["job_dir"].exists()
+    _assert_job_directory_cleaned(jobs, job_env["job_dir"])
     assert list(job_env["models_dir"].glob("*.pt")) == []
     assert jobs.cancel(started["jobId"]) == {"cancelled": False}
 

@@ -59,6 +59,7 @@ from . import (
     graph,
     inference,
     jev,
+    live_video,
     model_components,
     nav,
     policy,
@@ -307,11 +308,19 @@ class SessionManager:
         """树变了以后重新选当前工作流：当前工作区里第一个，一个都没有就清空。"""
         self.switch_workspace(self.workspaces.active)
 
-    def template_image(self, label: str, *, grayscale: bool = False) -> dict[str, Any]:
+    def template_image(
+        self,
+        label: str,
+        *,
+        grayscale: bool = False,
+        workflow_root: str | None = None,
+    ) -> dict[str, Any]:
         """取模板截图（PNG，base64）。黑白模式返回灰度图，方便界面直接看匹配用的样子。"""
-        if not self.project.root:
+        root = os.path.abspath(os.path.expanduser(workflow_root)) if workflow_root else self.project.root
+        if not root:
             raise ValueError("还没有选择工作流")
-        graph = load_session_graph(self.project) if workflow_files.has_workflow(self.project.root) else None
+        project = self.project if os.path.abspath(self.project.root or "") == root else Project(root=root)
+        graph = load_session_graph(project) if workflow_files.has_workflow(root) else None
         spec = graph.specs.get(label) if graph is not None else None
         if spec is None:
             raise ValueError(f"没有这个识别器: {label}")
@@ -319,7 +328,7 @@ class SessionManager:
         if not isinstance(template, str):
             # 颜色识别器没有模板图，返回它的目标色
             return {"label": label, "mode": str(spec.get("mode", spec.get("type", "color"))), "png": "", "colors": spec}
-        path = template if os.path.isabs(template) else os.path.join(self.project.root, template)
+        path = template if os.path.isabs(template) else os.path.join(root, template)
         image = read_image_file(path, cv2.IMREAD_GRAYSCALE if grayscale else cv2.IMREAD_COLOR)
         if image is None:
             raise FileNotFoundError(f"模板文件不存在: {path}")
@@ -387,12 +396,16 @@ class SessionManager:
         )
         try:
             session.start()
-            # 仅有视频头不代表有画面。等到真的抓到一帧才向前端报 connected；
-            # ADB 回退可能耗时数秒，不能在它仍在截图时先报失败或假成功。
+            # 等真实首帧；已绑定但最小化的窗口允许以「画面暂停」连上。
             deadline = time.monotonic() + 20.0
-            while session.last_frame is None and session.capture_error is None and time.monotonic() < deadline:
+            while (
+                session.last_frame is None
+                and not session.capture_paused
+                and session.capture_error is None
+                and time.monotonic() < deadline
+            ):
                 time.sleep(0.05)
-            if session.last_frame is None:
+            if session.last_frame is None and not session.capture_paused:
                 raise RuntimeError(
                     session.capture_error or "该窗口暂时没有画面；请确认 MuMu 标签页仍在，然后刷新后重试"
                 )
@@ -413,6 +426,7 @@ class SessionManager:
                     "maxTouchPoints": getattr(controller, "max_touch_points", 0),
                 },
                 "linkNote": getattr(controller, "link_note", ""),
+                **({"capturePaused": True} if session.capture_paused else {}),
                 "kind": getattr(controller, "kind", None),
                 # 人类可读的名字（iOS 的"wisdom (iOS 26.6.2)"、macOS 的窗口标题），
                 # 界面用它显示设备条目，而不是显示 ios:00008120-…
@@ -512,6 +526,7 @@ def register(server: RpcServer) -> SessionManager:
     annotation_projects.register(server, manager)
     run.register(server, manager)
     ai.register(server, manager)
+    live_video.register(server, manager)
     action_model.register(server, manager)
     agent.register(server, manager)
     inference.register(server, manager)
@@ -519,7 +534,7 @@ def register(server: RpcServer) -> SessionManager:
     from ..core.extensions.deviceinput import DeviceInputService
     from ..core.extensions.newvision import VisionService
 
-    extensions.register(server, VisionService(manager), DeviceInputService(manager))
+    extensions.register(server, manager, VisionService(manager), DeviceInputService(manager))
     assist.register(server, manager)
     depth.register(server, manager)
     from . import nav_route_preview, segmentation

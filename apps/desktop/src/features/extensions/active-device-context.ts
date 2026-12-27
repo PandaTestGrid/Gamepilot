@@ -2,7 +2,12 @@ import { readPaneQuery } from '@/lib/window/windows';
 import { useDeviceStore } from '@/stores/device.store';
 
 export interface ExtensionDeviceContext {
-  readonly device: { readonly id: string; readonly name: string } | null;
+  readonly device: {
+    readonly id: string;
+    readonly name: string;
+    readonly kind?: string;
+    readonly status?: string;
+  } | null;
 }
 
 const KEY = 'gamepilot.extension-active-device.v1';
@@ -17,7 +22,10 @@ function validDevice(value: unknown): ExtensionDeviceContext['device'] {
   const device = value as Record<string, unknown>;
   if (typeof device.id !== 'string' || !device.id.trim() || device.id.length > 256 ||
       typeof device.name !== 'string' || device.name.length > 512) return null;
-  return { id: device.id, name: device.name };
+  const result: { id: string; name: string; kind?: string; status?: string } = { id: device.id, name: device.name };
+  if (typeof device.kind === 'string' && device.kind.length <= 32) result.kind = device.kind;
+  if (typeof device.status === 'string' && device.status.length <= 32) result.status = device.status;
+  return result;
 }
 
 /** Readers never publish their local store: separate webviews may have empty stores. */

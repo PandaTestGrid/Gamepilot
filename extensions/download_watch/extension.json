@@ -1,0 +1,37 @@
+{
+  "manifestVersion": 2,
+  "apiVersion": 1,
+  "id": "personal.download_watch",
+  "name": "下载进度监视",
+  "version": "1.0.4",
+  "publisher": "GamePilot Personal",
+  "description": "监视当前安卓画面的下载或解压进度",
+  "engines": {
+    "gamepilot": ">=0.2.0"
+  },
+  "platforms": [
+    "windows-x64",
+    "macos-arm64",
+    "macos-x64",
+    "linux-x64"
+  ],
+  "runtime": {
+    "type": "python",
+    "entry": "backend.py"
+  },
+  "contributes": {
+    "views": [
+      {
+        "id": "main",
+        "title": "下载进度监视",
+        "kind": "web",
+        "entry": "ui/index.html"
+      }
+    ]
+  },
+  "checksums": {
+    "backend.py": "a4d56d60e558eb27b2b3107f99e7492fe4c47da47b386b2bc8dbae59929793f2",
+    "detection.py": "7b22c8c2d52576a1bc818b6db318a907e40bd64468a9dd51ff865cadce494c05",
+    "ui/index.html": "b8b3fdd82e20ea2c8628e3baff51d3015837fcc916151292c890c0ebd3802278"
+  }
+}

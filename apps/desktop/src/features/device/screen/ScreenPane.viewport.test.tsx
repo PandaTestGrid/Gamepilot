@@ -21,12 +21,15 @@ vi.mock('./single-screen', () => ({
 }));
 vi.mock('./screen-grid', () => ({ ScreenGrid: () => <div data-testid="screen-grid" /> }));
 vi.mock('@/features/device/controls/EmulatorDisplayTabs', () => ({
-  EmulatorDisplayTabs: () => (
-    <div data-testid="emulator-display-tabs">
-      <span>屏幕</span>
-      <button>主屏</button>
-    </div>
-  ),
+  EmulatorDisplayTabs: ({ addOnly }: { addOnly?: boolean }) =>
+    addOnly ? (
+      <button type="button">添加屏幕</button>
+    ) : (
+      <div data-testid="emulator-display-tabs">
+        <span>屏幕</span>
+        <button>主屏</button>
+      </div>
+    ),
 }));
 
 const DEVICE = 'android:viewport';
@@ -69,7 +72,9 @@ describe('ScreenPane viewport tools', () => {
     expect(screen.getByText('画面')).toBeInTheDocument();
     expect(screen.queryByTestId('screen-viewport-tools')).not.toBeInTheDocument();
     expect(host).not.toContainElement(screen.getByRole('button', { name: '控制' }));
-    expect(host).not.toContainElement(screen.getByTestId('emulator-display-tabs'));
+    // 独立的「屏幕」标签行已去掉；「添加屏幕」收进右侧 ⋮ 菜单（默认收起）
+    expect(screen.queryByTestId('emulator-display-tabs')).toBeNull();
+    expect(screen.queryByRole('button', { name: '添加屏幕' })).toBeNull();
     expect(host.parentElement).toHaveClass('p-2', 'gap-1');
     expect(screen.getAllByTestId('screen-viewport')).toHaveLength(1);
   });

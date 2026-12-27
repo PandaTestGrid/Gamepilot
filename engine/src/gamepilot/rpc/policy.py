@@ -60,10 +60,15 @@ def register(server: RpcServer, manager: SessionManager) -> None:
         root = _root(params)
         if not root:
             return {"exists": False, "path": "", "policy": None}
+        try:
+            workflow_type = workflow_files.read_type(root)
+        except (OSError, ValueError):
+            workflow_type = ""
         return {
             "exists": policy_store.has_policy(root),
             "path": policy_store.policy_path(root),
             "policy": policy_store.load_policy(root),
+            "workflowType": workflow_type,
         }
 
     @server.method(METHOD_POLICY_SAVE)

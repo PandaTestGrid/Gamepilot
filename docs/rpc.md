@@ -7,14 +7,19 @@
 
 ## 工具扩展
 
-- `extension.list` `{}` → `{extensions:[{id,name,version,enabled,installed,permissions,panels,commands,modelComponent?,path}],root}`。
+- 扩展是独立进程（Python/可执行文件），通过 NDJSON JSON-RPC 与宿主通信；清单/运行时/UI 契约见 [plugin-system.md](./plugin-system.md)。
+- `extension.list` `{}` → `{extensions:[{id,name,version,enabled,installed,path,commands,views,runtime:{type,status,error?}}],root}`。
 - `extension.install` `{source:本地ZIP}` → `{accepted:true}`，通过 `extension.progress` 通知安装阶段；state 为 installing/ready/error，progress 为0–100。
-- `extension.remove` `{id}` → `{removed:true}`；不自动卸载可能共享的模型运行组件。
-- `extension.enable` `{id,enabled:boolean}` → `{enabled}`；禁用立即拒绝新的面板、存储和推理请求并取消在途推理。
-- `extension.panel` `{id,panel}` → `{html,panel,extension:{id,name,version},permissions}`；自包含HTML由宿主在sandbox iframe中加载，不作为主应用代码执行。
-- `extension.call` `{id,method,params}`：仅允许 `model.infer`、`storage.get`、`storage.set`。后端独立校验扩展启用状态、声明权限和模型绑定。
-- `model.infer` 参数 `{input:object,timeout_ms?:100..60000}` → 原模型响应；`storage.get` `{}` → `{value:object}`；`storage.set` `{value:object}` → `{saved:true}`。
-- 扩展HTML只能通过注入的 `window.gamepilot.invoke` 使用这些方法，不能获得原始引擎RPC、文件系统、设备控制或Tauri对象。UI无同源权限，网络由CSP禁止。组件含本地可执行代码，安装只接受用户明确确认的可信包；checksums不是发布者签名。
+- `extension.create` `{id,name,description?,version?,commands?:[{id,title,code}],view?:{title,render,action?}}` → `{id,name,version,installed,enabled,commands,views}`：安装并启用 Python SDK 扩展；至少提供命令或视图。面板声明为 `main`，从「扩展 → 已安装」打开。各代码字段为 Python 函数体：命令接收 `ctx,args`，渲染接收 `ctx,state` 并返回 `{ui,state?}`，动作接收 `ctx,action,values,state` 并返回新状态；面板可用 `run_command(ctx, id, args)` 复用命令。
+- `extension.remove` `{id}` → `{removed:true}`；同时停止扩展进程并删除安装目录。
+- `extension.rollback` `{id}` → `{id,version,previousVersion,installed,enabled}`；回滚到上一版本并停止旧进程。
+- `extension.enable` `{id,enabled:boolean}` → `{enabled}`；禁用会停止扩展进程并拒绝后续命令/视图调用。
+- `extension.command` `{id,command,args?}` → `{result}`；执行清单声明的命令，惰性启动扩展进程。
+- `extension.view` `{id,view,state?}` → `{extension,view,ui,state}`；返回宿主渲染的声明式 JSON UI 树。
+- `extension.action` `{id,view,action,values?,state?}` → `{extension,view,ui,state}`；把视图动作交给扩展处理后重新渲染视图。
+- `extension.invoke` `{id,method,params?}` → `{result}`；调用扩展 SDK 注册的自定义 RPC。
+- `extension.registry` / `extension.registry.install`：读取官方仓库并按平台下载安装。
+- 扩展进程拥有当前用户权限，可自由访问文件/进程/网络/设备；安装前必须明确确认可信来源。宿主 API（`engine.call`、`vision.capture`、`devices.list`、`storage.*`、`events.*`）定义见 plugin-system.md。
 
 ## 本地模型组件
 
@@ -257,16 +262,46 @@ RPC 立即读取各来源的当前快照；分辨率、多屏 `dumpsys`、模拟
 | `device.connected` | ✅ | **拿到首帧后**连接成功：`deviceId, uri, resolution, graph`，可带 `channel, linkNote, name, kind` |
 | `device.disconnected` | ✅ | 主动断开：`deviceId` |
 | `device.failed` | ✅ | 连接失败 / 连续三次截图失败：`deviceId, error`；截图失败可带 `channel, linkNote`，同一原因只通知一次 |
+| `device.capture.paused` | ✅ | Windows 目标最小化且没有可采集画面：`deviceId`，保留连接。初次绑定此状态时，连接响应与 `device.connected` 可带 `capturePaused: true` |
 | `device.recovered` | ✅ | 截图恢复或视频转 ADB 截图后出帧：`deviceId`，可带 `channel, linkNote` |
 | `engine.frame` | ✅ | 每帧画面：`deviceId, index, ts, resolution, node, pending, tick, fps, captureMs, detections[], jpeg(base64)`。fps 是实际交付节奏；scrcpy 静止画面会复用上一帧与上次的 JPEG 编码。`detections[]` 每项：`label, rect[4], score, source, state, ambiguous, candidates?, class?, candidateClasses?, candidateScores?`（`label` 是识别器名/决策键；`ambiguous=true` = 有多个同分候选；`candidates` = 同一识别器的全部不同命中，只有一个命中时不出现；`class` / `candidateClasses` = AI 识别命中的模型类别名，后者与 `candidates` 对齐，模板/颜色/OCR 没有） |
 | `engine.event` | ✅ | 状态机事件：`deviceId, seq, ts, type, node, edge, message`；旧客户端单事件模式 |
 | `engine.events` | ✅ | 显式协商后的批量事件：`{ events: [engine.event 的完整 payload, …] }`；保持设备/工作流字段及顺序，每批最多 64 条，普通事件最多等待约 25ms；断点、错误、结束及生命周期通知唤醒发布器。 |
 | `run.started` / `run.stopped` | ✅ | 运行控制：`deviceId` |
 | `run.resumed` | ✅ | 断点暂停后继续 / 单步（`run.resume` / `run.step` 之后发）：`deviceId` |
+| `ai.chat.event` | ✅ | AI 会话流式事件：`requestId, kind(delta/done/error), content, reasoning, finishReason, usage, toolCalls?, cancelled?` |
+| `ai.stt.local.progress` | ✅ | 本地语音模型下载进度：`spec, state(downloading/ready/error), progress, error?` |
+| `safety.stop` | ✅ | Esc×2 全局急停：`reason, stopped{workflows, policy, jev, backgroundTasks, aiChats}` |
+| `safety.interrupt` | ✅ | 用户接管时中断 PC 前台自动化：`reason, stopped{workflows, policy, jev, backgroundTasks, aiChats}` |
+| `voice.ptt` | ✅ | 全局按住说话快捷键（默认 Ctrl+Alt+Space）：`state: "down" | "up"` |
 | `engine.log` | ✅ | 引擎侧结构化日志：`level`（DEBUG/INFO/WARNING/ERROR）、`logger`、`message`、`ts`。日志仍然照旧进 stderr；这条通知是给界面的「日志」抽屉用的（**限频**：同一条消息 200ms 内只发一次） |
 
 > 帧推送限频；adb PNG 通道约 ~550ms/帧（~1.8fps）。
 > UI 不要假设固定帧率。真实时投屏要等 scrcpy 通道（H.264，目标 30~60ms）。
+
+### 双工任务与输入所有权
+
+- `live.video.start` / `live.video.push` / `live.video.interrupt` / `live.video.stop`：启动、推送音画、打断语音、结束会话；`live.video.start` 可选 `deviceKind` 让默认提示按当前平台说明直连工具。事件走 `live.video.event`；`tool_error` 仅提示无效调用，不触发设备操作。
+- 双工常规设备操作直连执行，不委派 Agent：`android_key`（back/home/recents/menu/volume_up/volume_down/volume_mute/power）、`android_launch_app`（按应用名或包名启动已安装 Android 应用）、`ios_key`（home/lock/volume_up/volume_down/mute/siri）、`swipe_direction`（up/down/left/right）、`windows_shortcut`（显示桌面/任务视图/切换或关闭窗口/资源管理器/运行/设置/锁屏/搜索/任务管理器/截图/复制粘贴等）、`macos_shortcut`（聚焦搜索/切换应用/关闭退出/复制粘贴/锁屏/截图/调度中心等）、`mouse_scroll`（Windows/macOS 窗口滚轮，direction 为 up/down）。直连只用于用户完整目标本身就是一个动作；需要进入应用/系统继续操作（例如换壁纸、改亮度、连 Wi-Fi）时，第一步就由 `delegate_task` 交给 Agent，不先自行打开应用。
+- `device.scroll` `{deviceId, x, y, deltaX?, deltaY, owner?}`：在归一化窗口坐标处滚动鼠标滚轮，`deltaY` 为正向上滚；Windows 使用窗口消息或 SendInput，macOS 使用 CGEvent 滚动事件。右键点击复用 `device.tap` 的 `button: "right"`（Windows/macOS 均支持）。
+- `delegate_task` 的 `mode` 为 `queue`（空闲启动、忙时排队）、`steer`（引导当前任务）、`replace`（取消并等待旧任务收尾后执行）。引导或替换运行中的 Agent 任务须传当前任务的 `task_id`。旧调用缺少 `mode` 时按 `queue` 处理。在 Agent 运行期间，设备直控不能隐式抢占它。
+- `live.video.tool_result` 每次工具调用只回填一次：委派返回 `taskId` 和 `running` / `queued` / `steering` / `replacing`。进度及队列状态通过 `task_control(status)` 查；其余操作是 `pause` / `resume` / `stop`。插话不停止后台 Agent，明确停止或挂断则阻止该通话的后续任务自动启动。
+- `live.video.task_outcome` `{sessionId, taskId, status: completed|failed, result}`：后台执行收尾后向当前通话发送独立通知，传最终答复而不重发工具回执。MiniCPM-o FC v5 用 `input.standalone_event`，Gemini Live 用 `realtimeInput.text`。双工模型转述实际结果及待确认的问题，不继续操作；取消或挂断后不发送，回传失败时在当前通话字幕保留结果。
+- `device.keyboard.hold` `{deviceId, owner, op, keys}` → `{heldKeys}`。Windows 双工控制使用已获取的 AI 租约。down 追加，up 部分释放，set 替换整组（空数组全部释放），heartbeat 携带空数组只续租。每秒续租；超过 5 秒未续租、失去前台焦点、接管或结束时释放按键。
+- `device.control.acquire` `{deviceId, owner, pointerSession?}` → `{ok:true}`。工具输入所有者和跨工具鼠标会话分别使用独立的 `agent:<UUID>`。Windows 前台模式在首次移动时保存系统指针，桌面应用仍优先 UIA。
+- `device.control.cancel` `{deviceId, owner}` → `{ok:true}`。只唤醒对应所有者的可取消等待；`device.control.release` 同参，负责收尾和释放，之后才允许新任务操作。
+- `device.control.pointer.end` `{deviceId, owner: pointerSession}` → `{ok:true}`。仅匹配当前控制会话才归位，用户接管后不归位。手动接管通知为 `safety.interrupt`，含 `reason: manual_input`、`deviceId`、`takenOver`。
+- `agent.run` 可选 `owner` 只能指向当前有效的 AI 输入租约。双工委派的动作批次复用该租约和取消信号，按 `agent.tasks` 中的任务编号等待退出；`agent.cancel` 只取消指定 `taskId`。不传 owner 的独立后台任务仍按原有方式运行。进度通知为 `agent.event`。
+- `device.point` `{deviceId, x, y}` → 桌面物理像素坐标 `{x,y}`，不注入输入。
+
+### `ai.chat` / `ai.chat.cancel` / `ai.models` / `ai.stt`
+
+- `ai.chat` `{requestId, baseUrl, apiKey, model, messages, tools?, toolChoice?, reasoningEffort?, temperature?, maxTokens?}` → `{requestId}`；流式回复走 `ai.chat.event`。`reasoningEffort=off` 关闭思考（DeepSeek 官方端点发 `thinking.type=disabled`，其他兼容网关发 `reasoning_effort=none`）。
+- `ai.chat.cancel` `{requestId}` → `{cancelled}`。
+- `ai.models` `{baseUrl, apiKey}` → `{models}`。
+- `ai.stt` `{baseUrl, apiKey, model, protocol?, language?, audioBase64}` → `{text, protocol, model, ms}`；音频不落盘，`protocol` 支持 `auto / openai / deepseek / chat`（`chat` 把 WAV 作为 `input_audio` 交给多模态对话模型听写）。
+- `ai.stt.local.status` `{}` → `{models:[{spec, installed, sizeBytes, downloadedBytes}], runtimeAvailable}`：SenseVoiceSmall INT8 和 Silero VAD 的本地安装与校验状态。
+- `ai.stt.local.install` `{spec}` → `{started, installed?, installing?}`：后台下载并校验 `sensevoice:int8`（SenseVoiceSmall INT8、词表、Silero VAD），进度走 `ai.stt.local.progress`（downloading → loading → ready / error）；`ai.stt` 的 `protocol=local` 不要求 Base URL / API Key。旧 `whisper:small` 和 `whisper:turbo` 本地标识映射到新模型。
 
 高频通知的约定（CONVENTIONS §11.4）：必须限频或聚合，禁止把每一帧原样推给 UI。
 
@@ -849,6 +884,13 @@ Jev 运行时**属于设备**（`deviceId` 必填），与 `policy.run.*`、`run
 - `recording.delete` `{ deviceId, recordingId }` → `{ ok: true }`：删除录制及临时磁盘数据。录制帧持续写入临时 SQLite 文件，没有帧数上限；会话断开时也会清理临时录制。
 - `recording.dropFrames` `{ deviceId, recordingId, indices }` → `{ recordingId, removed, count, firstIndex, lastIndex, indices }`：删除选中的一段帧（未知帧号忽略、幂等），返回删除后按升序剩余的全部帧号；正在录制的那一段拒绝删除。删除后执行一次 `VACUUM` 回收空闲页（例如 159MB 的录制删帧后可回到 15MB 量级）；`VACUUM` 失败只记日志，不影响删除结果。
 
+### 画面栏截图与 MP4 录制
+
+- `recording.screenshot` `{ deviceId, path }` → `{ path, width, height, bytes }`：把当前最新画面写成 PNG 到 `path`（父目录不存在时创建，临时文件 + 原子替换）。没有最新帧时报「当前没有可保存的画面」。
+- `recording.video.start` `{ deviceId, path, fps? }` → `{ active, path, fps, frames, elapsedMs, error }`：开始把设备画面编码为 H.264 MP4（`fps` 默认 15，允许 5..30）；每台设备同一时刻只允许一段。输出按真实时间补齐/跳帧，会话断开时自动收尾。
+- `recording.video.stop` `{ deviceId }` → 同上并带 `durationMs`：停止当前录屏并刷出尾帧；不足一帧会删除临时文件并返回 `error`。
+- `recording.video.status` `{ deviceId }` → `{ active, path, fps, frames, elapsedMs, error }`：只读查询当前录屏状态，供重挂画面栏后恢复录制按钮。
+
 ### `recording.thumbAt`（时间轴缩略图）
 
 `{ deviceId, recordingId, index, edge? }` → `{ requestedIndex, index, jpeg(base64), width, height }`
@@ -1091,20 +1133,21 @@ type AnnotationProjectOpenResult = {
   也支持 `?pid=<pid>` / `?title=<标题包含>` / `?exe=<进程名>` 作为兜底定位
 - 另外支持 `?class=<窗口类名>`（例如 `UnityWndClass`、`UnrealWindow`）
 - 抓图（URI 参数 `capture=`）：
-  - `capture=auto`（默认）：装了可选依赖 `windows-capture` 就用 **WGC（Windows Graphics Capture，
-    微软官方 API，Win10 1903+）**，否则/失败时回退下一条离线链路
+  - `capture=auto`（默认）：优先用 Windows 默认依赖 `windows-capture` 的 **WGC（Windows Graphics Capture，
+    微软官方 API，Win10 1903+）**，通道不可用时回退下一条离线链路
   - WGC 通道：按窗口抓、支持 D3D/GPU 渲染、被其它窗口遮挡也能拿到内容；实测同一款 UE 窗口
     ~50fps、单帧拷贝 <5ms（对比 `PrintWindow` 23ms/帧）。帧是整窗 BGRA，引擎按客户区偏移裁成 BGR
   - 回退链路：`PrintWindow(PW_RENDERFULLCONTENT | PW_CLIENTONLY)` → 整窗裁剪 → `BitBlt` 屏幕 DC
     （**要求窗口可见、未被遮挡**）→ 窗口 DC；全黑帧自动跳过，全失败报错并给排查建议
-  - `capture=wgc|printwindow|screen` 可强制指定；WGC 需要 `uv sync --extra wgc`（MIT，Windows-only）
-- 输入通道（URI 参数 `post=`；**界面只暴露 global/sync 两档**，其余为高级档）：
-  - `post=global`（**引擎默认 / 界面「前台」**）：`SendInput` 系统级输入，最可靠，会激活目标窗口并移动鼠标
+  - `capture=wgc|printwindow|screen` 可强制指定。最小化不主动关闭 WGC；没有实际新帧时才暂停画面。
+- 输入通道由每个窗口连接决定，手动和 AI 共用。AI 的 `agent:<UUID>` 标识控制权，不覆盖通道。
+  - `post=global`（**界面「前台」**）：`SendInput` 系统级输入，会激活目标窗口并移动鼠标
     （默认 `activate=true`、`restore_cursor=true` 尽力把指针放回原处）
-  - `post=sync`（**界面「后台」**）：`SendMessageTimeoutW` 把鼠标/键盘消息**直接送进窗口过程**（不经过消息队列），
+  - `post=sync`（**界面默认「后台」**）：`SendMessageTimeoutW` 把鼠标/键盘消息**直接送进窗口过程**（不经过消息队列），
     **不抢鼠标、不抢焦点**。实测 UE/Unity 这类"只处理送进来的消息"的游戏，后台点击/按键走这条通；
     目标 200ms 不响应会报错（防止把引擎拖死）
-  - `post=message`：`PostMessage` 排队投递，不阻塞；部分游戏/引擎会忽略（实测同一款 UE 游戏
+  - `post=sync&strategy=uia`（**界面「桌面应用」**）：点击和文字优先走 UI Automation，未命中回退同步消息；安全字段拒绝不回退。
+  - `post=message`（URI 未指定通道时的默认值）：`PostMessage` 排队投递，不阻塞；部分游戏/引擎会忽略（实测同一款 UE 游戏
     后台收不到 WM_MOUSEMOVE/点击），作高级兼容档保留
   - `post=hybrid`：兼容档——动作前临时把目标窗口切前台、用真实 `SendInput`，
     动作后把焦点还原给原来的窗口（会闪一下）。游戏只认真实输入时的最后手段
@@ -1397,11 +1440,12 @@ URI 里用 `udid`（`pymobiledevice3 usbmux list` 的 `Identifier`）。
 
 ### `device.stream`
 
-`{ deviceId, fps }` → `{ ok, streamFps }`。界面告诉引擎"这台设备我只看 N fps"（**0 = 先别推帧**）。
+`{ deviceId, fps, maxWidth?, quality? }` → `{ ok, streamFps }`。界面告诉引擎"这台设备我只看 N fps"（**0 = 先别推帧**）。
 
 - 引擎的截图、识别、状态机**照常跑**，只是不再编码 JPEG 推给界面
 - 多设备同时投屏时这是最大的一笔开销：每帧 60~143KB，14fps 就是每台 1~2MB/s
-- 界面的策略：单画面看的那台 10fps；多开每台 4~6fps；窗口不可见 0fps
+- `maxWidth` / `quality` 可选，只覆盖推给界面的预览 JPEG（帧历史尺寸随实际编码结果）；0 = 不覆盖
+- 界面的策略：单画面看的那台 30fps 全分辨率；多开每台 6~10fps，按设备总数分配总帧预算，预览最多 640 宽 / 质量 70；窗口不可见 0fps
 
 #### 采集与执行调度
 
@@ -1631,7 +1675,7 @@ load/save 成功后引擎会回收本数据集中既不被当前 manifest、也�
      入口脚本用 `GAMEPILOT_YOLO_TRAINER_ENGINE_SRC`（缺省按脚本位置推 `engine/src`）注入 `sys.path`；
      **打包版（Tauri sidecar）没有 `engine/src`**：`packaging/yolo_train_entry.py` 与
      `trainer-src/gamepilot`（`core` 源码）随 sidecar 一起打包，运行时从 `sys._MEIPASS` 解析
-     （见 `core/training_jobs.py` 的 `frozen_bundle_dir` / `trainer_entry_path` / `trainer_engine_src`），
+     （见 `core/training/training_jobs.py` 的 `frozen_bundle_dir` / `trainer_entry_path` / `trainer_engine_src`），
      所以安装版同样能走 trainer venv fallback；
   3. 都没有 → 报「需要可训练环境：设置 GAMEPILOT_YOLO_TRAINER_PYTHON 指向已安装 ultralytics 的 Python，
      或安装支持训练的 AI 组件」；
@@ -1859,4 +1903,3 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"engine.ping","params":{}}' | uv
 期望输出两行：先 `engine.ready` 通知，再 `id=1` 的响应。
 
 Rust 桥的往返也有测试守着：`cd apps/desktop/src-tauri && cargo test`。
-

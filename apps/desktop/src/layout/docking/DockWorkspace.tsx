@@ -1,13 +1,15 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { DockviewReact, type DockviewApi, type IDockviewPanelHeaderProps, type IDockviewHeaderActionsProps } from 'dockview-react';
+import { DockExpandContext, type DockExpandValue } from './dock-expand-context';
 import { addWorkspacePanel, defaultWorkspaceLayout, readWorkspaceLayout, sanitizeWorkspaceLayout } from './workspace-layout';
 import { WorkspacePanelHosts, WorkspaceHostsContext } from './workspace-panel-hosts';
 import { WorkspacePanelSlot, StableWorkspacePanel } from './panel-hosts';
 import 'dockview-react/dist/styles/dockview.css';
 import './workspace-dock.css';
 import { DockPanelCollapseButton } from './DockPanelCollapseButton';
+import { clampPinnedWidth, clearPinnedWidth, isSashAdjacentToGroup, PINNED_MAX_WIDTH, PINNED_MIN_WIDTH, readPinnedWidth, writePinnedWidth } from './pinned-panel-width';
 
-export interface DockWorkspacePanel { id: string; title: string; content: ReactNode; headerActions?: ReactNode; closable?: boolean; collapsible?: boolean; initialWidth?: number; minWidth?: number; location?: 'left' | 'right' | 'center' | 'bottom' }
+export interface DockWorkspacePanel { id: string; title: string; content: ReactNode; headerActions?: ReactNode; closable?: boolean; collapsible?: boolean; initialWidth?: number; minWidth?: number; location?: 'left' | 'right' | 'center' | 'bottom'; /** 新显示时挂到该面板右侧并占有初始宽度。 */ attachTo?: string; /** 其他面板显隐时保持当前宽度，不参与均分。 */ preserveWidth?: boolean; /** 受保护宽度（px）：只有拖动它自己的分隔条才改变；窗口缩放、其他面板显隐、其他分隔条拖动都不影响。 */ pinnedWidth?: number }
 export interface DockWorkspaceProps {
   panels: readonly DockWorkspacePanel[];
   visibleIds: readonly string[];
@@ -15,6 +17,8 @@ export interface DockWorkspaceProps {
   defaultLayout?: (api: DockviewApi, panels: readonly DockWorkspacePanel[]) => void;
   onPanelClose?: (id: string) => void;
   onReady?: (api: DockviewApi) => void;
+  /** Called after the layout has been restored/built and panels exist. */
+  onLayoutApplied?: (api: DockviewApi) => void;
   resetKey?: string | number;
   className?: string;
 }
@@ -58,8 +62,13 @@ export function DockWorkspace(props: DockWorkspaceProps): ReactNode {
   useLayoutEffect(() => { latest.current = props; });
   const [hosts] = useState(() => new WorkspacePanelHosts());
   const [api, setApi] = useState<DockviewApi | null>(null);
+  /** 被「展开」占满停靠区的面板 id（Dockview 的 maximized group） */
+  const [expandedPanelId, setExpandedPanelId] = useState<string | null>(null);
   const state = useRef<{ key: string; resetKey?: string | number; changing: boolean } | null>(null);
   const locations = useRef(new Map<string, DockWorkspacePanel['location']>());
+  const pinnedWidths = useRef(new Map<string, number>());
+  const sashDrag = useRef<string | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
   const syncLocations = (): void => {
     if (!api) return;
     const current = latest.current;
@@ -79,8 +88,40 @@ export function DockWorkspace(props: DockWorkspaceProps): ReactNode {
   const applyConstraints = (): void => {
     if (!api) return;
     for (const panel of latest.current.panels) {
-      if (!panel.minWidth || !latest.current.visibleIds.includes(panel.id)) continue;
-      api.getPanel(panel.id)?.group.api.setConstraints({ minimumWidth: panel.minWidth });
+      if (!latest.current.visibleIds.includes(panel.id)) continue;
+      const target = api.getPanel(panel.id);
+      if (!target) continue;
+      if (panel.pinnedWidth) {
+        if (sashDrag.current === panel.id) continue;
+        let width = pinnedWidths.current.get(panel.id);
+        if (width === undefined) {
+          width = readPinnedWidth(window.localStorage, latest.current.storageKey, panel.id, panel.pinnedWidth);
+          pinnedWidths.current.set(panel.id, width);
+        }
+        target.group.api.setConstraints({ minimumWidth: width, maximumWidth: width });
+        if (Math.abs(target.api.width - width) > 0.5) target.api.setSize({ width });
+      } else if (panel.minWidth) {
+        target.group.api.setConstraints({ minimumWidth: panel.minWidth });
+      }
+    }
+  };
+  const snapshotPinnedWidths = (): Array<{ id: string; width: number }> => {
+    if (!api) return [];
+    const current = latest.current;
+    const snapshot: Array<{ id: string; width: number }> = [];
+    for (const panel of current.panels) {
+      if (!panel.preserveWidth || !current.visibleIds.includes(panel.id)) continue;
+      const width = api.getPanel(panel.id)?.api.width;
+      if (width) snapshot.push({ id: panel.id, width });
+    }
+    return snapshot;
+  };
+  const restorePinnedWidths = (snapshot: ReadonlyArray<{ id: string; width: number }>): void => {
+    if (!api) return;
+    for (const { id, width } of snapshot) {
+      if (!latest.current.visibleIds.includes(id)) continue;
+      const panel = api.getPanel(id);
+      if (panel && Math.abs(panel.api.width - width) > 0.5) panel.api.setSize({ width });
     }
   };
   const persist = (): void => {
@@ -92,6 +133,8 @@ export function DockWorkspace(props: DockWorkspaceProps): ReactNode {
     if (!api) return;
     const current = latest.current;
     const visible = current.panels.filter(panel => current.visibleIds.includes(panel.id));
+    pinnedWidths.current.clear();
+    if (!restore) for (const panel of current.panels) if (panel.pinnedWidth) clearPinnedWidth(window.localStorage, current.storageKey, panel.id);
     state.current = { key: current.storageKey, resetKey: current.resetKey, changing: true };
     hosts.parkAll();
     const saved = restore ? readWorkspaceLayout(current.storageKey, visible) : null;
@@ -104,11 +147,13 @@ export function DockWorkspace(props: DockWorkspaceProps): ReactNode {
     applyConstraints();
     state.current.changing = false;
     hosts.hosts.forEach((_, id) => hosts.place(id)); persist();
+    latest.current.onLayoutApplied?.(api);
   };
   useLayoutEffect(() => {
     if (!api) return;
     if (!state.current || state.current.key !== storageKey || state.current.resetKey !== resetKey) rebuild(!state.current || state.current.key !== storageKey);
     else {
+      const pinned = snapshotPinnedWidths();
       state.current.changing = true;
       for (const panel of [...api.panels]) if (!visibleIds.includes(panel.id) || !panels.some(item => item.id === panel.id)) { locations.current.delete(panel.id); api.removePanel(panel); }
       for (const panel of panels.filter(item => visibleIds.includes(item.id))) {
@@ -118,6 +163,7 @@ export function DockWorkspace(props: DockWorkspaceProps): ReactNode {
       }
       syncLocations();
       applyConstraints();
+      restorePinnedWidths(pinned);
       state.current.changing = false;
       hosts.hosts.forEach((_, id) => hosts.place(id)); persist();
     }
@@ -131,6 +177,7 @@ export function DockWorkspace(props: DockWorkspaceProps): ReactNode {
       const visible = current.panels.filter(panel => current.visibleIds.includes(panel.id));
       const saved = sanitizeWorkspaceLayout((event as CustomEvent<unknown>).detail, visible);
       if (!saved) return;
+      pinnedWidths.current.clear();
       state.current = { key: current.storageKey, resetKey: current.resetKey, changing: true };
       hosts.parkAll();
       try { api.fromJSON(saved); for (const panel of visible) addWorkspacePanel(api, panel); }
@@ -138,19 +185,75 @@ export function DockWorkspace(props: DockWorkspaceProps): ReactNode {
       syncLocations();
       applyConstraints();
       state.current.changing = false;
+      setExpandedPanelId(null);
       hosts.hosts.forEach((_, id) => hosts.place(id)); persist();
     };
     window.addEventListener('gamepilot:reset-home-layout', reset);
     window.addEventListener('gamepilot:restore-home-layout', restore);
     return () => { changed.dispose(); window.removeEventListener('gamepilot:reset-home-layout', reset); window.removeEventListener('gamepilot:restore-home-layout', restore); };
   });
-  return <WorkspaceHostsContext.Provider value={hosts}><HeaderContext.Provider value={{ panels, close: props.onPanelClose }}>
-    <div className={`workspace-dock-layout ${className}`}>
+  useEffect(() => {
+    if (!api) return;
+    const sub = api.onDidMaximizedGroupChange((event) => {
+      setExpandedPanelId(event.isMaximized ? (event.group.panels[0]?.id ?? null) : null);
+    });
+    return () => sub.dispose();
+  }, [api]);
+  const toggleExpand = useCallback((panelId: string): void => {
+    if (!api) return;
+    const panel = api.getPanel(panelId);
+    if (!panel) return;
+    if (panel.api.isMaximized()) panel.api.exitMaximized();
+    else panel.api.maximize();
+  }, [api]);
+  const expandValue = useMemo<DockExpandValue>(
+    () => ({ canExpand: true, expandedPanelId, toggleExpand }),
+    [expandedPanelId, toggleExpand],
+  );
+  const handlePointerDownCapture = (event: ReactPointerEvent<HTMLDivElement>): void => {    const currentApi = api;
+    const root = rootRef.current;
+    if (!currentApi || !root || event.button !== 0) return;
+    const target = event.target instanceof Element ? event.target : null;
+    const sash = target?.closest('.dv-sash');
+    if (!sash) return;
+    const sashRect = sash.getBoundingClientRect();
+    const current = latest.current;
+    for (const panel of current.panels) {
+      if (!panel.pinnedWidth || !current.visibleIds.includes(panel.id) || sashDrag.current === panel.id) continue;
+      const group = root.querySelector(`[data-workspace-dock-panel="${panel.id}"]`)?.closest('.dv-groupview');
+      const targetPanel = currentApi.getPanel(panel.id);
+      if (!group || !targetPanel || !isSashAdjacentToGroup(sashRect, group.getBoundingClientRect())) continue;
+      sashDrag.current = panel.id;
+      // 拖动该面板自己的分隔条时临时放开宽度；松手后记住新宽度并重新锁住。
+      targetPanel.group.api.setConstraints({ minimumWidth: PINNED_MIN_WIDTH, maximumWidth: Math.max(PINNED_MAX_WIDTH, currentApi.width) });
+      const finish = (): void => {
+        window.removeEventListener('pointerup', finish, true);
+        window.removeEventListener('pointercancel', finish, true);
+        window.removeEventListener('blur', finish);
+        if (sashDrag.current !== panel.id) return;
+        sashDrag.current = null;
+        const live = currentApi.getPanel(panel.id);
+        if (!live) return;
+        const width = clampPinnedWidth(live.api.width);
+        pinnedWidths.current.set(panel.id, width);
+        writePinnedWidth(window.localStorage, latest.current.storageKey, panel.id, width);
+        live.group.api.setConstraints({ minimumWidth: width, maximumWidth: width });
+        if (Math.abs(live.api.width - width) > 0.5) live.api.setSize({ width });
+        persist();
+      };
+      window.addEventListener('pointerup', finish, true);
+      window.addEventListener('pointercancel', finish, true);
+      window.addEventListener('blur', finish);
+      break;
+    }
+  };
+  return <WorkspaceHostsContext.Provider value={hosts}><DockExpandContext.Provider value={expandValue}><HeaderContext.Provider value={{ panels, close: props.onPanelClose }}>
+    <div ref={rootRef} onPointerDownCapture={handlePointerDownCapture} className={`workspace-dock-layout ${className}`}>
       <DockviewReact className="workspace-dock-view" components={components} onReady={({ api }) => { setApi(api); latest.current.onReady?.(api); }}
         defaultRenderer="onlyWhenVisible" defaultTabComponent={WorkspaceTab} rightHeaderActionsComponent={WorkspaceHeaderActions}
         dndStrategy="pointer" getTabContextMenuItems={noContextMenu} getTabGroupChipContextMenuItems={noContextMenu} disableFloatingGroups />
       <div hidden ref={element => hosts.setParking(element)} />
       {panels.map(panel => <StableWorkspacePanel key={panel.id} id={panel.id} content={panel.content} hosts={hosts} />)}
     </div>
-  </HeaderContext.Provider></WorkspaceHostsContext.Provider>;
+  </HeaderContext.Provider></DockExpandContext.Provider></WorkspaceHostsContext.Provider>;
 }

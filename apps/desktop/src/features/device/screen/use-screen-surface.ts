@@ -18,6 +18,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { type Box, canvasRectToPixels, containBox, pointToCanvas, screenImageSize } from '@/lib/flow/canvas';
+import type { RemoteCaptureRuntime } from '@/lib/window/capture-bridge';
 import { commitClickCoordPick } from '@/lib/flow/flow-click-coord-pick';
 import { commitClickRegionPick } from '@/lib/flow/flow-click-region-pick';
 import { commitSwipePick } from '@/lib/flow/flow-swipe-pick';
@@ -88,6 +89,8 @@ export interface ScreenSurfaceOptions {
    * 不建录制草稿、不发控制；由导航模块决定拿这个 ROI 做什么。
    */
   readonly onRegionPick?: (rect: readonly [number, number, number, number]) => void;
+  /** 其它窗口发起的远程录制：只回传归一化结果，不动本窗口的工作流/草稿 */
+  readonly remoteCapture?: RemoteCaptureRuntime | null;
 }
 
 export interface ScreenSurface {
@@ -127,6 +130,7 @@ export function useScreenSurface({
   onGesture,
   onHover,
   onRegionPick,
+  remoteCapture,
 }: ScreenSurfaceOptions): ScreenSurface {
   const regionPickActive = onRegionPick !== undefined;
   const targetEditing = useTargetScreenEditStore((state) => state.deviceId === deviceId);
@@ -137,6 +141,18 @@ export function useScreenSurface({
   const pickSize = useUiStore((state) => state.pickSize);
   const beginDraft = useUiStore((state) => state.beginDraft);
   const touchDevice = useSessionStore((state) => state.touch);
+  const capturePaused = useSessionStore((state) => Boolean(state.links[deviceId]?.capturePaused));
+  const remoteActive = remoteCapture !== null && remoteCapture !== undefined;
+  const remoteMode = remoteCapture?.request.mode ?? null;
+  const effectiveRecordMode =
+    remoteActive
+      ? remoteMode === 'pick' || remoteMode === 'click-coord'
+        ? 'pick'
+        : remoteMode === 'swipe'
+          ? 'off'
+          : 'marquee'
+      : recordMode;
+  const effectiveControlMode = !capturePaused && (remoteActive ? remoteMode === 'swipe' : controlMode);
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
@@ -212,19 +228,30 @@ export function useScreenSurface({
     enabled:
       androidDevice &&
       active &&
-      controlMode &&
-      recordMode === 'off' &&
+      effectiveControlMode &&
+      effectiveRecordMode === 'off' &&
       !recordActionMode &&
       !mappingEditing &&
       !targetEditing &&
-      !regionPickActive,
+      !regionPickActive &&
+      !remoteActive,
     toCanvas,
     wheelRef: viewportRef,
   });
 
   const mouseInput = useRef<RealtimeInput | null>(null);
   useEffect(() => {
-    if (!androidDevice || !controlMode || recordMode !== 'off' || mappingEditing || targetEditing || regionPickActive) return;
+    if (
+      !androidDevice ||
+      !effectiveControlMode ||
+      effectiveRecordMode !== 'off' ||
+      mappingEditing ||
+      targetEditing ||
+      regionPickActive ||
+      remoteActive
+    ) {
+      return;
+    }
     const input = createRealtimeInput(deviceId);
     mouseInput.current = input;
     const release = (): void => {
@@ -241,7 +268,18 @@ export function useScreenSurface({
       if (mouseInput.current === input) mouseInput.current = null;
       void input.dispose();
     };
-  }, [androidDevice, controlMode, deviceId, recordMode, mappingEditing, regionPickActive, targetEditing]);
+  }, [
+    androidDevice,
+    controlMode,
+    deviceId,
+    recordMode,
+    mappingEditing,
+    regionPickActive,
+    targetEditing,
+    effectiveControlMode,
+    effectiveRecordMode,
+    remoteActive,
+  ]);
   const touchSurface = (phase: 'down' | 'move' | 'up', x: number, y: number): Promise<unknown> => {
     if (androidDevice)
       return mouseInput.current?.send({ type: 'touch', phase, pointerId: 0, x, y }) ?? Promise.resolve(false);
@@ -273,11 +311,12 @@ export function useScreenSurface({
     if (targetEditing) return;
     if (mappingEditing) return;
     if (regionPickActive) return; // 框选小地图只走 mouse 那一套，不发控制
+    if (remoteActive && remoteMode !== 'swipe') return; // 远程框选/点选走 mouse 那一套
     if (androidInput.onPointerDown(event)) {
       event.currentTarget.focus({ preventScroll: true });
       return;
     }
-    if (recordMode !== 'off') {
+    if (effectiveRecordMode !== 'off') {
       return; // 录制模式走 mouse 那一套（框选/点选）
     }
     if (event.button !== 0) {
@@ -287,11 +326,11 @@ export function useScreenSurface({
       // 多开里点别人的格子：先切过去。切完这一下就结束 —— "先切再操作"，
       // 控制关了也一样（那就是纯粹的"只切设备"）。
       onActivate();
-      if (activeInGrid || !controlMode) {
+    if (activeInGrid || !effectiveControlMode) {
         return;
       }
     }
-    if (!controlMode) {
+    if (!effectiveControlMode) {
       return; // 控制关了：画面只用来切设备，不发触控
     }
     const point = toCanvas(event.clientX, event.clientY, false);
@@ -323,7 +362,7 @@ export function useScreenSurface({
     }
     // 录制模式绝不往下发控制：否则上一笔残留的"正在拖"会在框选时继续把 move 发到设备，
     // 兼容/光标跟随模式会把系统鼠标吸到游戏窗口上（录制直接没法用）。
-    if (recordMode !== 'off') {
+    if (effectiveRecordMode !== 'off') {
       controlStart.current = null;
       controlTrack.current = [];
       return;
@@ -356,10 +395,14 @@ export function useScreenSurface({
     swipeShiftHeld.current = swipeShiftHeld.current || event.shiftKey;
     // 点对点录制只写起止点；连续录制按住 Shift 时也只画起止直线 ——
     // 屏幕上那条线就是松手后会写进步骤的线。
-    const straight =
-      ui.pendingFlowSwipeMode === 'track' ? swipeShiftHeld.current : ui.pendingFlowSwipeMode === 'single';
+    const swipeMode = remoteActive
+      ? (remoteCapture?.request.swipeMode ?? 'track')
+      : ui.pendingFlowSwipeMode;
+    const straight = swipeMode === 'track' ? swipeShiftHeld.current : swipeMode === 'single';
+    const recordingSwipe =
+      (remoteActive && remoteMode === 'swipe') || Boolean(ui.pendingFlowSwipeStepId);
     const points: GesturePoint[] =
-      ui.pendingFlowSwipeStepId && straight
+      recordingSwipe && straight
         ? [
             [start.x, start.y],
             [point[0], point[1]],
@@ -385,7 +428,7 @@ export function useScreenSurface({
     if (androidInput.onPointerUp(event)) return;
     const start = controlStart.current;
     controlStart.current = null;
-    if (!start || !controlMode || recordMode !== 'off') {
+    if (!start || !effectiveControlMode || effectiveRecordMode !== 'off') {
       controlTrack.current = [];
       return;
     }
@@ -397,6 +440,10 @@ export function useScreenSurface({
     const completed = touchSurface('up', point[0], point[1]);
     const pendingSwipeStep = useUiStore.getState().pendingFlowSwipeStepId;
     const pendingSwipeMode = useUiStore.getState().pendingFlowSwipeMode;
+    const effectiveSwipeMode =
+      remoteActive && remoteMode === 'swipe'
+        ? (remoteCapture?.request.swipeMode ?? 'track')
+        : pendingSwipeMode;
     const duration = Math.round(releasedAt - start.at);
     const pathPoints = samples.map((sample) => sample.point);
     swipeShiftHeld.current = swipeShiftHeld.current || event.shiftKey;
@@ -404,7 +451,10 @@ export function useScreenSurface({
     swipeShiftHeld.current = false;
     // 连续录制按住 Shift：把这一笔锁成起止直线（屏幕上画的和写进步骤的都是直线）；
     // 只对待录的滑动步骤生效，别影响全局「录操作」的手势判定
-    const straight = Boolean(pendingSwipeStep) && pendingSwipeMode === 'track' && shiftHeld;
+    const straight =
+      (Boolean(pendingSwipeStep) || (remoteActive && remoteMode === 'swipe')) &&
+      effectiveSwipeMode === 'track' &&
+      shiftHeld;
     // 带上真实走过的点：画圈时起止点几乎重合，只看合位移会把它判成轻点（录不进去）；
     // Shift 直线只看起止距离，画圈但首尾很近的就不算滑动
     const swipe = isSwipeGesture(
@@ -415,7 +465,8 @@ export function useScreenSurface({
     );
     // 屏幕轨迹：点对点 / 连续+Shift 只画起止直线
     const feedbackPoints: GesturePoint[] =
-      pendingSwipeStep && (pendingSwipeMode === 'single' || straight)
+      (pendingSwipeStep || (remoteActive && remoteMode === 'swipe')) &&
+      (effectiveSwipeMode === 'single' || straight)
         ? [
             [start.x, start.y],
             [point[0], point[1]],
@@ -431,6 +482,31 @@ export function useScreenSurface({
     });
     // 按下→松手之间真正在移动的时长（按住不动的那段算 hold_ms，不算滑动时长）
     const moveMs = Math.max(0, duration - track.holdMs);
+    if (remoteActive && remoteMode === 'swipe' && remoteCapture) {
+      if (swipe) {
+        const straightPath: GesturePoint[] = [
+          [start.x, start.y],
+          [(start.x + point[0]) / 2, (start.y + point[1]) / 2],
+          [point[0], point[1]],
+        ];
+        const recorded: SwipeTrack | undefined =
+          remoteCapture.request.swipeMode === 'track'
+            ? straight
+              ? { path: straightPath, holdMs: track.holdMs }
+              : track
+            : undefined;
+        remoteCapture.onCapture({
+          kind: 'swipe',
+          x: start.x,
+          y: start.y,
+          toX: point[0],
+          toY: point[1],
+          durationMs: moveMs,
+          track: recorded,
+        });
+      }
+      return;
+    }
     if (pendingSwipeStep) {
       if (swipe) {
         // 单次录制：只留起止点（传 undefined 会顺手清掉旧的轨迹/按住）。
@@ -534,7 +610,7 @@ export function useScreenSurface({
     toCanvas(clientX, clientY, true);
 
   const onMouseDown = (event: React.MouseEvent<HTMLDivElement>): void => {
-    if (targetEditing) return;
+    if (targetEditing || capturePaused) return;
     if (regionPickActive) {
       const start = toCanvas(event.clientX, event.clientY, false);
       if (!start) return; // 黑边/留白不算画面
@@ -543,7 +619,7 @@ export function useScreenSurface({
       setSelection(null);
       return;
     }
-    if (recordMode === 'off') {
+    if (effectiveRecordMode === 'off') {
       return;
     }
     // 黑边/留白不算画面：从那里按下不能起选区（点选会贴边生成蓝框）
@@ -575,11 +651,11 @@ export function useScreenSurface({
       return;
     }
     const start = dragStart.current;
-    if (!start || recordMode !== 'marquee') {
+    if (!start || effectiveRecordMode !== 'marquee') {
       return;
     }
     const current = toNormalized(event.clientX, event.clientY);
-    onHover?.(recordMode === 'marquee' ? current : null);
+    onHover?.(effectiveRecordMode === 'marquee' ? current : null);
     if (!current) {
       return;
     }
@@ -602,7 +678,17 @@ export function useScreenSurface({
       onHover?.(null);
       return;
     }
-    if (recordMode === 'pick' && dragStart.current) {
+    if (effectiveRecordMode === 'pick' && dragStart.current) {
+      const remote = remoteCapture;
+      if (remote?.request.mode === 'click-coord') {
+        const [x, y] = dragStart.current;
+        const [screenW, screenH] = frame?.resolution ?? [1280, 720];
+        remote.onCapture({ kind: 'point', x, y, resolution: [screenW, screenH] });
+        dragStart.current = null;
+        setSelection(null);
+        onHover?.(null);
+        return;
+      }
       const [x, y] = dragStart.current;
       const pendingCoord = useUiStore.getState().pendingFlowClickCoordStepId;
       if (pendingCoord) {
@@ -610,13 +696,27 @@ export function useScreenSurface({
         dragStart.current = null;
         return;
       }
-      const size = pickSize || 120;
+      const size =
+        remote?.request.mode === 'pick' ? (remote.request.pickSize ?? pickSize) || 120 : pickSize || 120;
       const [screenW, screenH] = frame?.resolution ?? [1280, 720];
       // 像素正方形：宽高都取 size 像素，再各自归一化（竖屏不会变成细长条）
       const pickW = screenW > 0 ? size / screenW : 0.1;
       const pickH = screenH > 0 ? size / screenH : 0.1;
       const rx = Math.min(Math.max(0, x - pickW / 2), Math.max(0, 1 - pickW));
       const ry = Math.min(Math.max(0, y - pickH / 2), Math.max(0, 1 - pickH));
+      if (remote?.request.mode === 'pick') {
+        remote.onCapture({
+          kind: 'pick',
+          rect: [rx, ry, pickW, pickH],
+          resolution: [screenW, screenH],
+          score: liveScore(frame),
+          pickCenter: [x, y],
+        });
+        dragStart.current = null;
+        setSelection(null);
+        onHover?.(null);
+        return;
+      }
       beginDraft({
         rect: [rx, ry, pickW, pickH],
         resolution: [screenW, screenH],
@@ -625,6 +725,31 @@ export function useScreenSurface({
         pickCenter: [x, y],
       });
       dragStart.current = null;
+      return;
+    }
+    if (remoteCapture?.request.mode === 'click-region') {
+      if (selection && selection[2] > 0.01 && selection[3] > 0.01) {
+        const [screenW, screenH] = frame?.resolution ?? [1280, 720];
+        remoteCapture.onCapture({ kind: 'region', rect: selection, resolution: [screenW, screenH] });
+      }
+      dragStart.current = null;
+      setSelection(null);
+      onHover?.(null);
+      return;
+    }
+    if (remoteCapture?.request.mode === 'marquee') {
+      if (selection && selection[2] > 0.01 && selection[3] > 0.01) {
+        const [screenW, screenH] = frame?.resolution ?? [1280, 720];
+        remoteCapture.onCapture({
+          kind: 'marquee',
+          rect: selection,
+          resolution: [screenW, screenH],
+          score: liveScore(frame),
+        });
+      }
+      dragStart.current = null;
+      setSelection(null);
+      onHover?.(null);
       return;
     }
     const pendingRegion = useUiStore.getState().pendingFlowClickRegionStepId;

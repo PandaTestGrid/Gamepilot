@@ -14,10 +14,11 @@ export async function commitClickRegionPick(
   deviceId: string,
   stepId: string,
   rawRect: readonly [number, number, number, number],
+  resolution?: readonly [number, number] | null,
 ): Promise<void> {
   const rect: NormRect = normalizeClickRegionRect(rawRect);
   const frame = useSessionStore.getState().frames[deviceId];
-  const screenAspect = screenAspectFromResolution(frame?.resolution);
+  const screenAspect = screenAspectFromResolution(frame?.resolution ?? resolution);
   const steps = useGraphStore.getState().graphs[WORKFLOW_SCOPE]?.flow?.steps ?? [];
   const targetStep = steps.find((step) => step.id === stepId);
   if (!targetStep) {

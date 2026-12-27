@@ -1,28 +1,54 @@
-"""Bounded, hash-verified extension archive and manifest validation."""
+"""Bounded, hash-verified extension package and manifest v2 validation.
+
+扩展是可信的本地程序包：manifest 只描述身份、兼容性、入口和贡献点，
+不再声明宿主 API 权限（运行时进程拥有完整 OS 权限，见 docs/plugin-system.md）。
+"""
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import platform
 import re
 import stat
 import zipfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
-from ..model_components.archive import component_id, relative_path, token
-from .views import HOST_PANEL_VIEWS
+from .compat import parse_version, validate_requirement
+from .signature import verify_signature
 
 MAX_ZIP_BYTES = 128 * 1024**2
 MAX_TOTAL_BYTES = 512 * 1024**2
 MAX_FILES = 4096
 MAX_MANIFEST_BYTES = 1024 * 1024
-MAX_PANEL_HTML_BYTES = 4 * 1024**2
-_REQUIRED = {"schemaVersion", "id", "name", "version", "permissions", "panels", "commands", "checksums"}
-_V1_FIELDS = _REQUIRED | {"component", "modelComponent"}
-_V2_OPTIONAL = {"apiVersion", "engines", "platforms", "publisher", "description", "homepage", "signature", "activationEvents"}
-_SUPPORTED_PLATFORMS = {"macos-arm64", "macos-x64", "windows-arm64", "windows-x64", "linux-x64"}
+
+_REQUIRED = {
+    "manifestVersion",
+    "apiVersion",
+    "id",
+    "name",
+    "version",
+    "engines",
+    "platforms",
+    "runtime",
+    "checksums",
+}
+_OPTIONAL = {
+    "publisher",
+    "description",
+    "homepage",
+    "contributes",
+    "activationEvents",
+    "signature",
+}
+_SUPPORTED_PLATFORMS = {"macos-arm64", "macos-x64", "windows-x64", "linux-x64"}
+_RUNTIME_TYPES = {"python", "executable"}
+_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+_CHECKSUM = re.compile(r"[0-9a-f]{64}")
 
 
 def current_platform() -> str:
@@ -46,109 +72,104 @@ def _pairs(pairs):
     return result
 
 
-def _title(value):
-    if not isinstance(value, str) or not value.strip() or len(value) > 256:
+def _title(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value) > 128:
         raise ValueError("Invalid title/name")
+    return value
 
 
-def _parse_panels(panels: Any, schema: int) -> set[str]:
-    if not isinstance(panels, list) or not panels or len(panels) > 32:
-        raise ValueError("Invalid extension panels")
-    panel_ids = set()
-    for panel in panels:
-        if not isinstance(panel, dict):
-            raise ValueError("Invalid panel descriptor")
-        if schema == 1:
-            if "entry" in panel or panel.get("renderer") == "webview":
-                raise ValueError("Invalid panel descriptor: Legacy webview panels are unsupported")
-            if set(panel) != {"id", "title", "view", "location"}:
-                raise ValueError("Invalid panel descriptor")
-            if panel["view"] not in HOST_PANEL_VIEWS:
-                raise ValueError("Unknown host panel view")
-            ident = component_id(panel["id"])
-        else:
-            renderer = panel.get("renderer")
-            if renderer == "host":
-                if set(panel) != {"id", "title", "renderer", "view", "location"}:
-                    raise ValueError("Invalid panel descriptor")
-                if panel["view"] not in HOST_PANEL_VIEWS:
-                    raise ValueError("Unknown host panel view")
-                ident = component_id(panel["id"])
-            elif renderer == "web":
-                if set(panel) != {"id", "title", "renderer", "entry", "location"}:
-                    raise ValueError("Invalid panel descriptor")
-                entry = relative_path(panel["entry"])
-                if not entry.lower().endswith(".html"):
-                    raise ValueError("Web panel entry must be HTML")
-                ident = component_id(panel["id"])
-            else:
-                raise ValueError("Invalid panel renderer")
-        if ident in panel_ids:
-            raise ValueError("Duplicate panel id")
-        panel_ids.add(ident)
-        _title(panel["title"])
-        if not isinstance(panel["location"], str) or panel["location"] not in {
-            "left",
-            "right",
-            "center",
-            "bottom",
-            "window",
-        }:
-            raise ValueError("Invalid panel entry/location")
-    return panel_ids
+def _identifier(value: Any) -> str:
+    if not isinstance(value, str) or not _ID.fullmatch(value):
+        raise ValueError("Invalid extension id")
+    return value
 
 
-def _parse_commands(commands: Any, panel_ids: set[str]) -> None:
-    if not isinstance(commands, list) or len(commands) > 128:
+def _path(value: Any) -> str:
+    if not isinstance(value, str) or not value or len(value) > 512:
+        raise ValueError("Invalid extension path")
+    if value.startswith("/") or "\\" in value or "\x00" in value or ":" in value:
+        raise ValueError("Invalid extension path")
+    parts = value.split("/")
+    if any(part in {"", ".", ".."} for part in parts):
+        raise ValueError("Invalid extension path")
+    return value
+
+
+def _parse_runtime(runtime: Any) -> str:
+    if not isinstance(runtime, dict):
+        raise ValueError("Invalid extension runtime")
+    if set(runtime) - {"type", "entry", "args"} or not {"type", "entry"} <= set(runtime):
+        raise ValueError("Invalid extension runtime")
+    kind = runtime["type"]
+    if kind not in _RUNTIME_TYPES:
+        raise ValueError("Unsupported extension runtime")
+    entry = _path(runtime["entry"])
+    if kind == "python" and not entry.lower().endswith(".py"):
+        raise ValueError("Python runtime entry must be a .py file")
+    args = runtime.get("args", [])
+    if (
+        not isinstance(args, list)
+        or len(args) > 64
+        or any(not isinstance(item, str) or len(item) > 1024 for item in args)
+    ):
+        raise ValueError("Invalid extension runtime args")
+    return entry
+
+
+def _parse_commands(commands: Any) -> None:
+    if not isinstance(commands, list) or not commands or len(commands) > 128:
         raise ValueError("Invalid extension commands")
-    command_ids = set()
+    ids = set()
     for command in commands:
-        if not isinstance(command, dict) or set(command) != {"id", "title", "panel"}:
+        if not isinstance(command, dict) or set(command) != {"id", "title"}:
             raise ValueError("Invalid command descriptor")
-        ident = component_id(command["id"])
-        if ident in command_ids or not isinstance(command["panel"], str) or command["panel"] not in panel_ids:
-            raise ValueError("Duplicate command or unknown panel")
-        command_ids.add(ident)
+        ident = _identifier(command["id"])
+        if ident in ids:
+            raise ValueError("Duplicate command id")
+        ids.add(ident)
         _title(command["title"])
 
 
-def _parse_v2_metadata(manifest: dict[str, Any]) -> None:
-    api_version = manifest["apiVersion"]
-    if type(api_version) is not int or api_version != 1:
-        raise ValueError("Unsupported extension API version")
-    if "publisher" in manifest:
-        _title(manifest["publisher"])
-    for key in ("description", "homepage"):
-        if key in manifest and (
-            not isinstance(manifest[key], str) or not manifest[key].strip() or len(manifest[key]) > 2048
-        ):
-            raise ValueError("Invalid extension metadata")
-    if "signature" in manifest and (
-        not isinstance(manifest["signature"], str)
-        or not manifest["signature"].strip()
-        or len(manifest["signature"]) > 4096
-    ):
-        raise ValueError("Invalid extension signature")
-    engines = manifest.get("engines")
-    if engines is not None:
-        if not isinstance(engines, dict) or set(engines) != {"gamepilot"}:
-            raise ValueError("Invalid extension engines")
-        if not isinstance(engines["gamepilot"], str) or not engines["gamepilot"].strip():
-            raise ValueError("Invalid extension engines")
-    platforms = manifest.get("platforms")
-    if platforms is not None and (
-        not isinstance(platforms, list)
-        or not platforms
-        or any(not isinstance(item, str) or item not in _SUPPORTED_PLATFORMS for item in platforms)
-        or len(set(platforms)) != len(platforms)
-    ):
-        raise ValueError("Invalid extension platforms")
-    events = manifest.get("activationEvents")
-    if events is not None and (
-        not isinstance(events, list)
-        or len(events) > 32
-        or any(not isinstance(item, str) or not item.strip() or len(item) > 128 for item in events)
-    ):
+def _parse_views(views: Any) -> set[str]:
+    if not isinstance(views, list) or not views or len(views) > 64:
+        raise ValueError("Invalid extension views")
+    ids = set()
+    entries = set()
+    for view in views:
+        if not isinstance(view, dict) or not {"id", "title"} <= set(view) or set(view) - {"id", "title", "kind", "entry"}:
+            raise ValueError("Invalid view descriptor")
+        ident = _identifier(view["id"])
+        if ident in ids:
+            raise ValueError("Duplicate view id")
+        ids.add(ident)
+        _title(view["title"])
+        kind = view.get("kind", "declarative")
+        if kind not in {"declarative", "web"}:
+            raise ValueError("Invalid view kind")
+        if kind == "web":
+            entry = _path(view.get("entry"))
+            if not entry.lower().endswith(".html") or entry in entries:
+                raise ValueError("Invalid web view entry")
+            entries.add(entry)
+        elif "entry" in view:
+            raise ValueError("Declarative view cannot declare an entry")
+    return entries
+
+
+def _parse_contributes(contributes: Any) -> set[str]:
+    if not isinstance(contributes, dict) or not contributes:
+        raise ValueError("Invalid extension contributes")
+    if contributes.keys() - {"commands", "views"}:
+        raise ValueError("Invalid extension contributes")
+    if "commands" in contributes:
+        _parse_commands(contributes["commands"])
+    return _parse_views(contributes["views"]) if "views" in contributes else set()
+
+
+def _parse_activation_events(events: Any) -> None:
+    if not isinstance(events, list) or len(events) > 32:
+        raise ValueError("Invalid activation events")
+    if any(not isinstance(event, str) or event != "onStartup" for event in events):
         raise ValueError("Invalid activation events")
 
 
@@ -158,53 +179,71 @@ def parse_manifest(data: bytes) -> dict[str, Any]:
     manifest = json.loads(data.decode("utf-8"), object_pairs_hook=_pairs)
     if not isinstance(manifest, dict):
         raise ValueError("Invalid extension manifest fields")
-    schema = manifest.get("schemaVersion")
-    if type(schema) is not int or schema not in {1, 2}:
-        raise ValueError("Unsupported extension schema")
-    allowed = _V1_FIELDS if schema == 1 else _V1_FIELDS | _V2_OPTIONAL
-    if not manifest.keys() >= _REQUIRED or manifest.keys() - allowed:
+    if set(manifest) - _OPTIONAL - _REQUIRED or not manifest.keys() >= _REQUIRED:
         raise ValueError("Invalid extension manifest fields")
-    if schema == 2 and "apiVersion" not in manifest:
-        raise ValueError("Invalid extension manifest fields")
-    component_id(manifest["id"])
-    token(manifest["version"])
-    if manifest["version"].casefold() in {"current.json", "config.json"}:
-        raise ValueError("Reserved extension version")
+    if type(manifest["manifestVersion"]) is not int or manifest["manifestVersion"] != 2:
+        raise ValueError("Unsupported extension manifest version")
+    if type(manifest["apiVersion"]) is not int or manifest["apiVersion"] != 1:
+        raise ValueError("Unsupported extension API version")
+    _identifier(manifest["id"])
     _title(manifest["name"])
-    permissions = manifest["permissions"]
+    version = manifest["version"]
+    if not isinstance(version, str) or not _VERSION.fullmatch(version):
+        raise ValueError("Invalid extension version")
+    parse_version(version)
+
+    engines = manifest["engines"]
+    if not isinstance(engines, dict) or set(engines) != {"gamepilot"}:
+        raise ValueError("Invalid extension engines")
+    requirement = engines["gamepilot"]
+    if not isinstance(requirement, str) or not requirement.strip():
+        raise ValueError("Invalid extension engines")
+    try:
+        validate_requirement(requirement)
+    except ValueError as exc:
+        raise ValueError("Invalid extension engines") from exc
+
+    platforms = manifest["platforms"]
     if (
-        not isinstance(permissions, list)
-        or any(
-            not isinstance(p, str)
-            or p not in {"model.infer", "storage", "vision.read", "device.input", "perf.read", "perf.control"}
-            for p in permissions
-        )
-        or len(set(permissions)) != len(permissions)
+        not isinstance(platforms, list)
+        or not platforms
+        or any(not isinstance(item, str) or item not in _SUPPORTED_PLATFORMS for item in platforms)
+        or len(set(platforms)) != len(platforms)
     ):
-        raise ValueError("Invalid extension permissions")
-    panel_ids = _parse_panels(manifest["panels"], schema)
-    _parse_commands(manifest["commands"], panel_ids)
-    if "modelComponent" in manifest:
-        component_id(manifest["modelComponent"])
-        # 组件不等于模型：性能采集组件用 perf.control 绑定，模型推理仍要 model.infer。
-        if not ({"model.infer", "perf.control"} & set(permissions)):
-            raise ValueError("Nested component requires model.infer or perf.control permission")
-    if "component" in manifest:
-        relative_path(manifest["component"])
-        if "modelComponent" not in manifest or not manifest["component"].lower().endswith(".zip"):
-            raise ValueError("Nested component requires modelComponent and ZIP path")
-    if schema == 2:
-        _parse_v2_metadata(manifest)
+        raise ValueError("Invalid extension platforms")
+
+    entry = _parse_runtime(manifest["runtime"])
+    view_entries = _parse_contributes(manifest["contributes"]) if "contributes" in manifest else set()
+    if "activationEvents" in manifest:
+        _parse_activation_events(manifest["activationEvents"])
+
+    for key, limit in (("publisher", 128), ("description", 500)):
+        if key in manifest:
+            value = manifest[key]
+            if not isinstance(value, str) or len(value) > limit:
+                raise ValueError(f"Invalid extension {key}")
+    if "homepage" in manifest:
+        homepage = manifest["homepage"]
+        if not isinstance(homepage, str) or not homepage or len(homepage) > 2048:
+            raise ValueError("Invalid extension homepage")
+        parsed = urlparse(homepage)
+        if parsed.scheme != "https" or not parsed.netloc:
+            raise ValueError("Invalid extension homepage")
+    if "signature" in manifest and (
+        not isinstance(manifest["signature"], str)
+        or not manifest["signature"].strip()
+        or len(manifest["signature"]) > 4096
+    ):
+        raise ValueError("Invalid extension signature")
+
     checksums = manifest["checksums"]
-    if not isinstance(checksums, dict) or not checksums:
+    if not isinstance(checksums, dict):
         raise ValueError("Missing extension checksums")
     for path, digest in checksums.items():
-        relative_path(path)
-        if path == "extension.json" or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        _path(path)
+        if path == "extension.json" or not isinstance(digest, str) or not _CHECKSUM.fullmatch(digest):
             raise ValueError("Invalid extension checksum")
-    if any(panel["entry"] not in checksums for panel in manifest["panels"] if "entry" in panel) or (
-        "component" in manifest and manifest["component"] not in checksums
-    ):
+    if not {entry} | view_entries <= set(checksums):
         raise ValueError("Unhashed extension entry")
     return manifest
 
@@ -220,7 +259,7 @@ def extract(source: Path, staging: Path) -> dict[str, Any]:
         seen = set()
         total = 0
         for entry in entries:
-            name = relative_path(entry.filename.rstrip("/") if entry.is_dir() else entry.filename)
+            name = _path(entry.filename.rstrip("/") if entry.is_dir() else entry.filename)
             folded = name.casefold()
             if folded in seen:
                 raise ValueError("Duplicate extension path")
@@ -238,6 +277,7 @@ def extract(source: Path, staging: Path) -> dict[str, Any]:
         if "extension.json" not in files or files["extension.json"].file_size > MAX_MANIFEST_BYTES:
             raise ValueError("Missing/oversized extension manifest")
         manifest = parse_manifest(archive.read(files["extension.json"]))
+        verify_signature(manifest)
         if set(files) - {"extension.json"} != set(manifest["checksums"]):
             raise ValueError("Checksums must cover all extension files")
         folded_files = {name.casefold() for name in files}
@@ -261,4 +301,7 @@ def extract(source: Path, staging: Path) -> dict[str, Any]:
                 name != "extension.json" and digest.hexdigest() != manifest["checksums"][name]
             ):
                 raise ValueError("Extension checksum/size mismatch")
+    if manifest["runtime"]["type"] == "executable" and os.name != "nt":
+        entry_path = staging / manifest["runtime"]["entry"]
+        entry_path.chmod(entry_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return manifest

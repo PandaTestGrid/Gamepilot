@@ -99,6 +99,18 @@ describe('设备控制条（设备按键）', () => {
     expect(screen.queryByText('电源')).toBeNull();
   });
 
+  it('strip：纯图标小号按钮，不带独立边框/网格/文字（提示交给脚栏右侧）', () => {
+    useSessionStore.setState({ ready: { [DEVICE]: true } });
+    render(<DeviceControls deviceId={DEVICE} deviceName="Mock 合成设备" kind="android" variant="strip" />);
+    const bar = screen.getByTestId('device-controls');
+    expect(bar.className).not.toContain('grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]');
+    expect(bar.className).not.toContain('border');
+    const back = screen.getByRole('button', { name: '返回' });
+    expect(back).toHaveClass('size-4');
+    expect(screen.queryByText('返回')).toBeNull();
+    expect(bar).not.toHaveTextContent('点画面=轻触');
+  });
+
   it('按键是**居中**的：三栏网格（两侧等宽留白），提示不参与居中', () => {
     useSessionStore.setState({ ready: { [DEVICE]: true } });
     renderBar();

@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { PREVIEW_FPS, streamFpsForDevice } from '@/lib/device/stream-policy';
+import {
+  GRID_PREVIEW_PRESETS,
+  PREVIEW_FPS,
+  gridFpsFor,
+  streamFpsForDevice,
+} from '@/lib/device/stream-policy';
 
 const BASE = {
   deviceId: 'android:abc',
@@ -14,6 +19,20 @@ const BASE = {
 };
 
 describe('独立窗口推流策略', () => {
+  it('多开帧率按设备总数分预算，设备越多每台越低', () => {
+    expect(gridFpsFor(0)).toBe(10);
+    expect(gridFpsFor(2)).toBe(10);
+    expect(gridFpsFor(8)).toBe(10);
+    expect(gridFpsFor(13)).toBe(9);
+    expect(gridFpsFor(30)).toBe(6);
+  });
+
+  it('多开预览清晰度按档位放大分辨率，原画不覆盖编码参数', () => {
+    expect(GRID_PREVIEW_PRESETS.smooth.maxWidth).toBeLessThan(GRID_PREVIEW_PRESETS.standard.maxWidth);
+    expect(GRID_PREVIEW_PRESETS.standard.maxWidth).toBeLessThan(GRID_PREVIEW_PRESETS.sharp.maxWidth);
+    expect(GRID_PREVIEW_PRESETS.original).toEqual({ maxWidth: 0, quality: 0 });
+  });
+
   it('主窗口：当前设备按 PREVIEW_FPS 推，其他 0；隐藏主窗口则全停', () => {
     expect(PREVIEW_FPS).toBeGreaterThanOrEqual(24);
     expect(streamFpsForDevice(BASE)).toBe(PREVIEW_FPS);
@@ -55,4 +74,5 @@ describe('独立窗口推流策略', () => {
       }),
     ).toBeNull();
   });
+
 });

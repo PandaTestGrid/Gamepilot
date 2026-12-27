@@ -1,0 +1,42 @@
+{
+  "manifestVersion": 2,
+  "apiVersion": 1,
+  "id": "gamepilot.hello",
+  "name": "Hello",
+  "version": "1.0.0",
+  "publisher": "GamePilot",
+  "description": "Minimal extension: list connected devices and render a view.",
+  "engines": {
+    "gamepilot": ">=0.2.0"
+  },
+  "platforms": [
+    "windows-x64",
+    "macos-arm64",
+    "macos-x64",
+    "linux-x64"
+  ],
+  "runtime": {
+    "type": "python",
+    "entry": "backend.py"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "id": "devices",
+        "title": "列出已连接设备"
+      }
+    ],
+    "views": [
+      {
+        "id": "main",
+        "title": "Hello"
+      }
+    ]
+  },
+  "activationEvents": [
+    "onStartup"
+  ],
+  "checksums": {
+    "backend.py": "12b4b532e885adf29013d17eaba76972a8eab1e6b234bf0d8190592aba2963e1"
+  }
+}

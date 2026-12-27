@@ -76,6 +76,8 @@ class AgentTaskQueue:
         interval_ms: int = 0,
         max_duration_ms: int = MAX_DURATION_MS,
         name: str = "",
+        owner: str | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         device_id = (device_id or "").strip()
         if not device_id:
@@ -105,13 +107,13 @@ class AgentTaskQueue:
             "createdAt": time.time(),
             "error": None,
         }
-        event = threading.Event()
+        event = cancel_event if cancel_event is not None else threading.Event()
         with self._lock:
             self._tasks[task_id] = task
             self._events[task_id] = event
         thread = threading.Thread(
             target=self._run,
-            args=(task, session, device_lock, event),
+            args=(task, session, device_lock, event, owner),
             name=f"agent-{task_id}",
             daemon=True,
         )
@@ -124,6 +126,27 @@ class AgentTaskQueue:
             return False
         event.set()
         return True
+
+    def cancel_all_active(self) -> int:
+        """取消所有排队/运行中的任务，返回取消（发信号）的任务数。"""
+        with self._lock:
+            ids = [
+                task_id
+                for task_id, task in self._tasks.items()
+                if task.get("status") in ("queued", "running")
+            ]
+        return sum(1 for task_id in ids if self.cancel(task_id))
+
+    def cancel_for_device(self, device_id: str) -> int:
+        """取消某台设备上排队/运行中的后台任务，返回取消（发信号）的任务数。"""
+        target = (device_id or "").strip()
+        with self._lock:
+            ids = [
+                task_id
+                for task_id, task in self._tasks.items()
+                if task.get("deviceId") == target and task.get("status") in ("queued", "running")
+            ]
+        return sum(1 for task_id in ids if self.cancel(task_id))
 
     def list_tasks(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -158,6 +181,7 @@ class AgentTaskQueue:
         session: Any,
         device_lock: threading.Lock,
         event: threading.Event,
+        owner: str | None,
     ) -> None:
         deadline = time.monotonic() + task["maxDurationMs"] / 1000
         task["status"] = "running"
@@ -171,7 +195,11 @@ class AgentTaskQueue:
                         return
                     if time.monotonic() > deadline:
                         raise RuntimeError("后台任务超过时长预算")
-                    self._execute(session, action)
+                    self._execute(session, action, event, owner)
+                    if event.is_set():
+                        task["status"] = "cancelled"
+                        self._notify_task(task, "cancelled")
+                        return
                     task["step"] += 1
                     self._notify_task(task, "step", action=action.get("type") or "?")
                     is_last = cycle == task["repeat"] - 1 and index == len(task["actions"]) - 1
@@ -182,6 +210,10 @@ class AgentTaskQueue:
             task["status"] = "done"
             self._notify_task(task, "done")
         except Exception as exc:
+            if event.is_set():
+                task["status"] = "cancelled"
+                self._notify_task(task, "cancelled")
+                return
             task["status"] = "failed"
             task["error"] = str(exc)
             logger.warning("后台任务失败 %s: %s", task["id"], exc)
@@ -196,12 +228,15 @@ class AgentTaskQueue:
             return not event.is_set()
         return not event.wait(seconds)
 
-    def _execute(self, session: Any, action: dict[str, Any]) -> None:
+    def _execute(
+        self, session: Any, action: dict[str, Any], event: threading.Event, owner: str | None
+    ) -> None:
+        scope = {"owner": owner} if owner else {}
         if not isinstance(action, dict):
             raise ValueError("action 必须是对象")
         kind = str(action.get("type") or "").strip()
         if kind == "tap":
-            session.tap(_number(action.get("x"), "x"), _number(action.get("y"), "y"))
+            session.tap(_number(action.get("x"), "x"), _number(action.get("y"), "y"), **scope)
         elif kind == "swipe":
             session.swipe(
                 _number(action.get("x"), "x"),
@@ -209,14 +244,16 @@ class AgentTaskQueue:
                 _number(action.get("toX", action.get("to_x")), "toX"),
                 _number(action.get("toY", action.get("to_y")), "toY"),
                 _number(action.get("durationMs", action.get("duration_ms")), "durationMs", 300) / 1000,
+                **scope,
             )
         elif kind == "key":
-            session.press(str(action.get("key") or action.get("value") or ""))
+            session.press(str(action.get("key") or action.get("value") or ""), **scope)
         elif kind == "touch":
             session.touch(
                 str(action.get("phase") or "down"),
                 _number(action.get("x"), "x"),
                 _number(action.get("y"), "y"),
+                **scope,
             )
         elif kind == "joystick":
             dx, dy = _direction(action.get("direction"))
@@ -227,12 +264,13 @@ class AgentTaskQueue:
             radius = _number(action.get("radius"), "radius", 0.1)
             x = min(1.0, max(0.0, center_x + dx * radius * strength))
             y = min(1.0, max(0.0, center_y + dy * radius * strength))
-            session.touch("down", center_x, center_y)
-            session.touch("move", x, y)
-            time.sleep(duration)
-            session.touch("up", x, y)
+            session.touch("down", center_x, center_y, **scope)
+            try:
+                session.touch("move", x, y, **scope)
+                event.wait(duration)
+            finally:
+                session.touch("up", x, y, **scope)
         elif kind == "wait":
-            time.sleep(max(0.0, min(30.0, _number(action.get("ms"), "ms", 500) / 1000)))
+            event.wait(max(0.0, min(30.0, _number(action.get("ms"), "ms", 500) / 1000)))
         else:
             raise ValueError(f"不支持的 action 类型: {kind}")
-

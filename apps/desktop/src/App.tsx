@@ -9,22 +9,33 @@ import { publishExtensionDeviceContext } from '@/features/extensions/active-devi
 import { DevicePopover } from '@/features/device/controls/DevicePopover';
 import { UpdateBanner } from '@/features/updater/UpdateBanner';
 import { DemoReviewDialog } from '@/layout/dialogs/DemoReviewDialog';
-import { MainToolbar } from '@/layout/shell/MainToolbar';
 import { MenuBar } from '@/layout/shell/MenuBar';
 import { StandalonePane } from '@/layout/shell/StandalonePane';
 import { SettingsDialog } from '@/layout/dialogs/SettingsDialog';
+import { ConfirmHost } from '@/layout/shell/ConfirmHost';
 import { ToastHost } from '@/layout/shell/ToastHost';
 import { WorkspaceLayout } from '@/layout/shell/WorkspaceLayout';
-import { devLog } from '@/lib/rpc';
-import { streamFpsForDevice } from '@/lib/device/stream-policy';
+import { devLog, projectGet, projectSet } from '@/lib/rpc';
+import {
+  FULL_PREVIEW,
+  GRID_PREVIEW_PRESETS,
+  gridFpsFor,
+  streamFpsForDevice,
+} from '@/lib/device/stream-policy';
 import { useDismissCaptureOnBlur } from '@/lib/hooks/use-dismiss-capture';
 import { readPaneQuery } from '@/lib/window/windows';
+import { startUiInteractionSync } from '@/lib/window/ui-interaction-sync';
+import { startAiCursorSync } from '@/lib/window/ai-cursor-sync';
+import { flushWorkflowSaves } from '@/lib/workflow/workflow-save-flush';
+import { workflowRootKey } from '@/lib/workflow/workflow-root';
 import { connectedDevices, useDeviceStore } from '@/stores/device.store';
 import { useEngineStore } from '@/stores/engine.store';
 import { useEventStore } from '@/stores/event.store';
 import { useGraphStore } from '@/stores/graph.store';
 import { useLogStore } from '@/stores/log.store';
 import { useSessionStore } from '@/stores/session.store';
+import { useUiStore } from '@/stores/ui.store';
+import { useVoiceStore } from '@/stores/voice.store';
 
 /**
  * 主壳。
@@ -34,14 +45,27 @@ import { useSessionStore } from '@/stores/session.store';
  *   - 独立窗口：`?pane=screen&device=dev-a` 只渲染那一栏（DESIGN.md §4.6）
  */
 export function App(): ReactNode {
-  const { pane, deviceId, recLabel, launch, extensionId, panelId } = readPaneQuery();
+  const { pane, deviceId, recLabel, launch, extensionId, panelId, workflowRoot } = readPaneQuery();
   const needsLaunchHandoff = launch === 'main' && !pane;
   // 只有测试环境可在不启动真实引擎时直接进入主壳；生产构建里 Vite 会把它折叠为 false。
   useDismissCaptureOnBlur();
   const init = useEngineStore((state) => state.init);
   const selfCheck = useEngineStore((state) => state.selfCheck);
   const initSession = useSessionStore((state) => state.init);
+  const initVoice = useVoiceStore((state) => state.init);
   const activeId = useDeviceStore((state) => state.activeId);
+  const workflowFocusLock = useRef(false);
+  useEffect(() => {
+    if (pane !== null && pane !== 'screen') {
+      return undefined;
+    }
+    const stopInteraction = startUiInteractionSync();
+    const stopCursor = startAiCursorSync(pane === 'screen');
+    return () => {
+      stopCursor();
+      stopInteraction();
+    };
+  }, [pane]);
   useEffect(() => { if (!pane) return publishExtensionDeviceContext(); }, [pane]);
 
   // 三条订阅：引擎通知（engine.ready/...）、运行时消息（engine.frame / engine.event / device.*）、
@@ -70,6 +94,30 @@ export function App(): ReactNode {
       }
     };
   }, [init, initSession]);
+
+  // 主窗口才订阅全局按住说话：多个窗口同时收 voice.ptt 会开出多个麦克风。
+  useEffect(() => {
+    if (pane !== null || launch === 'splash') {
+      return undefined;
+    }
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void initVoice()
+      .then((off) => {
+        if (disposed) {
+          off();
+        } else {
+          unlisten = off;
+        }
+      })
+      .catch((error: unknown) => {
+        devLog(`语音订阅失败: ${error instanceof Error ? error.message : String(error)}`);
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [initVoice, launch, pane]);
 
   // 正常启动由独立 Splash 窗口拉起引擎并完成握手。
   //
@@ -113,7 +161,9 @@ export function App(): ReactNode {
       // 独立窗口**也要**当前工作流：框选/点选/录操作/文字识别都要先有工作流才能落盘
       // （`setRecordMode` 没工作流就只弹一句提示，按钮看起来"点了没反应"）。
       // `project.get` / `graph.get` 都是只读的，多开一个窗口读一次不会互相顶掉。
-      await refreshCurrentWorkflow();
+      if (pane !== 'workflow') {
+        await refreshCurrentWorkflow();
+      }
     })();
   }, [pane, deviceId, engineStatus, scanDevices, adoptLiveDevices, refreshCurrentWorkflow]);
 
@@ -172,6 +222,7 @@ export function App(): ReactNode {
   // 推流策略：只给"看得见的画面"推帧，并按同时显示的数量分配帧率。
   // 不做这件事的话，每台设备都会以 14fps 推 60~143KB 的 JPEG（两台就 ~4MB/s），界面必然卡。
   const gridView = useDeviceStore((state) => state.gridView);
+  const gridPreview = useUiStore((state) => state.gridPreview);
   const ready = useSessionStore((state) => state.ready);
   const setStreamPolicy = useSessionStore((state) => state.setStreamPolicy);
   const [windowHidden, setWindowHidden] = useState(false);
@@ -184,7 +235,7 @@ export function App(): ReactNode {
   useEffect(() => {
     const connected = connectedDevices(devices);
     const grid = gridView && connected.length >= 2;
-    const gridFps = connected.length >= 4 ? 4 : 6;
+    const gridFps = gridFpsFor(connected.length);
     for (const device of connected) {
       const fps = streamFpsForDevice({
         deviceId: device.id,
@@ -201,10 +252,13 @@ export function App(): ReactNode {
         // 但**本窗口**不必再拉字节解码 —— 否则同一路投屏被两个 WebView 各解一遍，
         // 主窗口那块区域还留着旧画面，看起来像"独立窗口没生效"。
         const pollFps = pane === null && device.windowed ? 0 : fps;
-        setStreamPolicy(device.id, fps, pollFps);
+        // 独立窗口和单画面要全分辨率；只有主窗口里真正画成网格瓦片的设备才降采样。
+        const preview =
+          grid && pane === null && !device.windowed ? GRID_PREVIEW_PRESETS[gridPreview] : FULL_PREVIEW;
+        setStreamPolicy(device.id, fps, pollFps, preview);
       }
     }
-  }, [devices, activeId, gridView, windowHidden, ready, setStreamPolicy, pane, deviceId]);
+  }, [devices, activeId, gridView, gridPreview, windowHidden, ready, setStreamPolicy, pane, deviceId]);
 
   useEffect(() => {
     if (pane) {
@@ -234,6 +288,91 @@ export function App(): ReactNode {
     };
   }, [pane]);
 
+  // 主窗口重新获得焦点时，把引擎的「当前工作流」认领回本窗口正在看的目录：
+  // 另一扇拆出去的工作流窗口可能刚把引擎切到了它自己的目录。没有打开的文档（开始页）时不认领，
+  // 让独立窗口继续拥有引擎当前目录。
+  useEffect(() => {
+    if (pane || engineStatus !== 'ready') {
+      return;
+    }
+    const onFocus = (): void => {
+      if (workflowFocusLock.current) {
+        return;
+      }
+      const session = useSessionStore.getState();
+      const root = session.currentWorkflow?.root ?? '';
+      const ui = useUiStore.getState();
+      if (!root || ui.startPageOpen) {
+        return;
+      }
+      if (!ui.openWorkflowTabs.some((item) => workflowRootKey(item) === workflowRootKey(root))) {
+        return;
+      }
+      void (async () => {
+        workflowFocusLock.current = true;
+        try {
+          const current = await projectGet();
+          if (workflowRootKey(current.root) === workflowRootKey(root)) {
+            return;
+          }
+          await flushWorkflowSaves();
+          await projectSet(root, false);
+          await useGraphStore.getState().refresh();
+        } catch (error) {
+          devLog(`主窗口恢复工作流失败: ${error instanceof Error ? error.message : String(error)}`);
+        } finally {
+          workflowFocusLock.current = false;
+        }
+      })();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [pane, engineStatus]);
+
+  // 独立工作流窗口的「收回主窗口」：重新打开标签并切到这份工作流。
+  useEffect(() => {
+    if (pane) {
+      return;
+    }
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listen<string>('workflow-window-redock', (event) => {
+      const root = event.payload;
+      if (!root) {
+        return;
+      }
+      workflowFocusLock.current = true;
+      void (async () => {
+        try {
+          const ui = useUiStore.getState();
+          ui.hideStartPage();
+          ui.openWorkflowTab(root);
+          await useSessionStore.getState().switchWorkflow(root);
+          await invoke('close_workflow_window', { workflowRoot: root }).catch(() => undefined);
+          await invoke('focus_main_window').catch(() => undefined);
+        } catch (error) {
+          devLog(`收回工作流窗口失败: ${error instanceof Error ? error.message : String(error)}`);
+        } finally {
+          workflowFocusLock.current = false;
+        }
+      })();
+    })
+      .then((stop) => {
+        if (disposed) {
+          stop();
+        } else {
+          unlisten = stop;
+        }
+      })
+      .catch((error: unknown) => {
+        devLog(`订阅工作流窗口收回失败: ${error instanceof Error ? error.message : String(error)}`);
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [pane]);
+
   // 主窗口已经完成这次 React 提交，此时才销毁启动窗口；Splash 多留一帧，
   // 用来覆盖主 WebView 的首屏绘制，切换过程不会露出空白背景。
   useEffect(() => {
@@ -252,15 +391,22 @@ export function App(): ReactNode {
     return extensionId && panelId ? <ExtensionPanelHost extensionId={extensionId} panelId={panelId} /> : <div role="alert">扩展面板无效</div>;
   }
   if (pane) {
-    return <StandalonePane pane={pane} deviceId={deviceId} recLabel={recLabel} />;
+    return (
+      <StandalonePane
+        pane={pane}
+        deviceId={deviceId}
+        recLabel={recLabel}
+        workflowRoot={workflowRoot}
+      />
+    );
   }
 
   return (
     <div className="relative flex h-full flex-col overflow-hidden">
-      {/* UE 式两行头部：菜单栏 + 主工具栏（设备 / 文档标签 / 文档动作 / 面板开关都收在第二行） */}
+      {/* 头部只留菜单栏；设备标签并进「画面」面板头，不再单独占一行 */}
       <MenuBar />
-      <MainToolbar />
       <ToastHost />
+      <ConfirmHost />
       <SettingsDialog />
 
       {/* 主区（三栏，可左右拖） + 底部调试抽屉（可上下拖），见 layout/WorkspaceLayout.tsx */}

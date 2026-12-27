@@ -21,13 +21,16 @@ import ctypes
 import logging
 import time
 
+from ..core.user_input import INPUT_EVENT_TAG
 from .win32_api import (
     _INPUT,
     _KEYBDINPUT,
     _MOUSEINPUT,
+    _POINT,
     INPUT_KEYBOARD,
     INPUT_MOUSE,
     KEYEVENTF_KEYUP,
+    KEYEVENTF_UNICODE,
     MOUSEEVENTF_ABSOLUTE,
     MOUSEEVENTF_VIRTUALDESK,
     SEND_MESSAGE_TIMEOUT_MS,
@@ -44,6 +47,7 @@ from .win32_api import (
     VK_MENU,
     WM_KEYDOWN,
     WM_KEYUP,
+    WM_MOUSEWHEEL,
     WinWindow,
     _Api,
     _deepest_child,
@@ -64,11 +68,11 @@ def ensure_foreground(api: _Api, window: WinWindow, *, activate: bool) -> None:
     模拟一次 Alt 键（把自己的输入算成"用户最近输入"，解锁前台切换）→
     SetWindowPos 置顶。全失败才报错，错误里给出可执行的替代方案。
     """
-    if not activate:
-        return
     hwnd = window.hwnd
     if is_foreground(api, hwnd):
         return
+    if not activate:
+        raise RuntimeError("目标不在前台且已禁用激活，已停止系统输入")
     if api.user32.IsIconic(hwnd):
         api.user32.ShowWindow(hwnd, SW_RESTORE)
     title = window.title or window.process
@@ -135,16 +139,22 @@ def screen_abs(api: _Api, screen_x: int, screen_y: int) -> tuple[int, int]:
     return max(0, min(65535, nx)), max(0, min(65535, ny))
 
 
-def send_global(api: _Api, flags: int, screen: tuple[int, int] | None = None) -> None:
+def send_global(
+    api: _Api,
+    flags: int,
+    screen: tuple[int, int] | None = None,
+    *,
+    mouse_data: int = 0,
+) -> None:
     entry = _INPUT()
     entry.type = INPUT_MOUSE
     entry.union.mi = _MOUSEINPUT(
         dx=0,
         dy=0,
-        mouseData=0,
+        mouseData=mouse_data,
         dwFlags=flags,
         time=0,
-        dwExtraInfo=0,
+        dwExtraInfo=INPUT_EVENT_TAG,
     )
     if screen is not None:
         abs_x, abs_y = screen_abs(api, screen[0], screen[1])
@@ -156,6 +166,18 @@ def send_global(api: _Api, flags: int, screen: tuple[int, int] | None = None) ->
         raise RuntimeError(f"SendInput 失败（错误码 {ctypes.get_last_error()}）")
 
 
+def confirm_mouse_landing(api: _Api, hwnd: int, screen: tuple[int, int]) -> None:
+    """SendInput 只确认入队；在按下前排除焦点丢失和游戏锁定鼠标。"""
+    point = _POINT()
+    if not api.user32.GetCursorPos(ctypes.byref(point)):
+        raise RuntimeError("无法读取系统鼠标位置，未发送点击")
+    if not is_foreground(api, hwnd):
+        raise RuntimeError("目标不在前台，未发送点击")
+    # 虚拟桌面绝对坐标换算允许少量像素舍入误差。
+    if max(abs(point.x - screen[0]), abs(point.y - screen[1])) > 2:
+        raise RuntimeError("鼠标未到达目标，未发送点击（可能被游戏锁定或被移动）")
+
+
 def send_key_global(api: _Api, vk: int, up: bool) -> None:
     entry = _INPUT()
     entry.type = INPUT_KEYBOARD
@@ -164,11 +186,22 @@ def send_key_global(api: _Api, vk: int, up: bool) -> None:
         wScan=int(api.user32.MapVirtualKeyW(vk, 0)),
         dwFlags=KEYEVENTF_KEYUP if up else 0,
         time=0,
-        dwExtraInfo=0,
+        dwExtraInfo=INPUT_EVENT_TAG,
     )
     sent = int(api.user32.SendInput(1, ctypes.byref(entry), ctypes.sizeof(_INPUT)))
     if sent != 1:
         raise RuntimeError(f"SendInput 键盘事件失败（错误码 {ctypes.get_last_error()}）")
+
+
+def send_unicode_global(api: _Api, unit: int) -> None:
+    """一个 UTF-16 码元配对发送；不得把系统拒绝输入当作成功。"""
+    entry = _INPUT()
+    entry.type = INPUT_KEYBOARD
+    entry.union.ki = _KEYBDINPUT(wVk=0, wScan=unit, time=0, dwExtraInfo=INPUT_EVENT_TAG)
+    for flags in (KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP):
+        entry.union.ki.dwFlags = flags
+        if api.user32.SendInput(1, ctypes.byref(entry), ctypes.sizeof(_INPUT)) != 1:
+            raise RuntimeError(f"SendInput 文字事件失败（错误码 {ctypes.get_last_error()}）")
 
 
 def deliver_message(api: _Api, hwnd: int, message: int, wparam: int, lparam: int, *, post: str) -> None:
@@ -212,6 +245,22 @@ def send_mouse_message(
     hwnd, x, y = _deepest_child(api, target_hwnd, screen_x, screen_y)
     lparam = ((y & 0xFFFF) << 16) | (x & 0xFFFF)
     deliver_message(api, hwnd, message, wparam, lparam, post=post)
+
+
+def send_wheel_message(
+    api: _Api,
+    target_hwnd: int,
+    screen_x: int,
+    screen_y: int,
+    wheel_delta: int,
+    *,
+    post: str,
+) -> None:
+    """WM_MOUSEWHEEL 的 lParam 是屏幕坐标（不像按键消息是客户区坐标）。"""
+    hwnd, _, _ = _deepest_child(api, target_hwnd, screen_x, screen_y)
+    lparam = ((screen_y & 0xFFFF) << 16) | (screen_x & 0xFFFF)
+    wparam = (wheel_delta & 0xFFFF) << 16
+    deliver_message(api, hwnd, WM_MOUSEWHEEL, wparam, lparam, post=post)
 
 
 def post_key_message(api: _Api, target_hwnd: int, vk: int, up: bool, *, post: str) -> None:

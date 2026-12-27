@@ -10,14 +10,13 @@ GamePilot 的引擎进程：负责**感知 + 决策 + 执行 + 事件**，不含
 
 ```bash
 cd engine
-uv sync --extra ocr --extra wgc   # OCR + Windows Graphics Capture 抓图通道
-uv sync --extra ocr               # 只要 OCR
-uv sync                           # 都不要时（窗口设备自动回退 PrintWindow/BitBlt）
+uv sync --extra ocr  # 加装 OCR；Windows 自动安装 windows-capture
+uv sync --extra ocr --extra local-stt  # 同时启用本地 SenseVoiceSmall INT8 + Silero VAD
+uv sync              # 不加装 OCR
 ```
 
-`wgc` extra 是 **Windows Graphics Capture**（微软官方抓图 API，MIT 包 `windows-capture`）：
-装了它，Windows 窗口设备的 `capture=auto` 会优先按窗口抓图（D3D/GPU/被遮挡窗口都行，
-实测 UE 窗口 ~50fps）；没装或失败时无缝回退 `PrintWindow`/`BitBlt`。
+Windows 默认安装 `windows-capture`，`capture=auto` 优先通过 **Windows Graphics Capture**
+按窗口抓图；通道不可用时回退 `PrintWindow`/`BitBlt`。旧的 `--extra wgc` 命令仍兼容。
 
 离线 OCR 的 PP-OCRv4 ONNX 已内置在 `src/gamepilot/assets/ppocr_v4/`（约 16MB，随包分发、无需联网下载）。
 若该目录缺失，安装 `uv sync --extra ocr` 后引擎会回退使用 `rapidocr-onnxruntime` wheel 内的同名模型。

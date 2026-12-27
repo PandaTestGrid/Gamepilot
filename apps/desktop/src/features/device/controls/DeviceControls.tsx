@@ -14,6 +14,11 @@ const ICONS: Record<NavKeyId, ReactNode> = {
   home: <House className="size-3" />,
   recents: <Layers className="size-3" />,
 };
+const COMPACT_ICONS: Record<NavKeyId, ReactNode> = {
+  back: <Undo2 className="size-2.5" />,
+  home: <House className="size-2.5" />,
+  recents: <Layers className="size-2.5" />,
+};
 
 export function DeviceControls({
   deviceId,
@@ -25,8 +30,8 @@ export function DeviceControls({
   deviceName: string;
   /** 哪台设备：实体键随平台不同（iOS 只有主页，macOS 窗口一个都没有） */
   kind: DeviceKind;
-  /** inline：放在画面栏面板头（不额外占一行）；bar：贴在投屏下面 */
-  variant?: 'bar' | 'inline';
+  /** inline：画面栏面板头 / 浮动工具（纯图标）；bar：独立控制条；strip：并入画面下方帧信息栏的小号控件 */
+  variant?: 'bar' | 'inline' | 'strip';
 }): ReactNode {
   const ready = useSessionStore((state) => Boolean(state.ready[deviceId]));
   const pressKey = useSessionStore((state) => state.pressKey);
@@ -41,6 +46,35 @@ export function DeviceControls({
 
   // 状态行里的一句话要短（长了会把控制条挤成两排），完整原因在按钮的 title 里
   const blocked = ready ? null : `${deviceName} 未连接 · 先连设备`;
+
+  if (variant === 'strip') {
+    // 画面脚栏里的小号控件：纯图标（不占文字宽度），提示语放在脚栏右侧。
+    return (
+      <div
+        data-testid="device-controls"
+        data-capture-keep
+        role="group"
+        aria-label="设备导航键"
+        className="flex shrink-0 items-center"
+      >
+        {keys.map((item, index) => (
+          <span key={item.id} className="flex items-center">
+            {index > 0 && <span className="mx-0.5 h-2.5 w-px bg-line" />}
+            <button
+              type="button"
+              aria-label={item.label}
+              disabled={Boolean(blocked)}
+              onClick={() => void pressKey(deviceId, item.id)}
+              title={blocked ?? item.hint}
+              className="flex size-4 items-center justify-center rounded-sm text-dim hover:bg-raised hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-dim"
+            >
+              {COMPACT_ICONS[item.id]}
+            </button>
+          </span>
+        ))}
+      </div>
+    );
+  }
 
   if (variant === 'inline') {
     return (
@@ -70,6 +104,8 @@ export function DeviceControls({
     <div
       data-testid="device-controls"
       data-capture-keep
+      role="group"
+      aria-label="设备导航键"
       // 三栏网格：左 1fr · 中间按键 · 右 1fr 放提示 —— 两侧等宽，所以按键是**真居中**
       // （flex + justify-center 会被右边那句提示顶偏）。minmax(0,1fr) 让提示在窄面板里截断，
       // 而不是把按键挤出去；@container 控制提示什么时候让位。

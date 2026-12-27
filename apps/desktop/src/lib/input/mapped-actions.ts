@@ -1,11 +1,16 @@
 import { rpc } from '@/lib/rpc/transport';
 import type { GameProfile } from '@/stores/gameProfile.store';
+import { createInputOwner } from './input-owner';
 
 export interface MappingBlocked { readonly accepted: false; readonly reason: 'camera_busy'; readonly message: string }
 
 /** Ordered owner-scoped mapping actions shared by manual and automatic controls. */
-export function createMappedActions(deviceId: string, profile: GameProfile) {
-  let owner = `manual:${crypto.randomUUID()}`;
+export function createMappedActions(
+  deviceId: string,
+  profile: GameProfile,
+  initialOwner = createInputOwner(),
+) {
+  let owner = initialOwner;
   let generation = 0;
   let disposed = false;
   let queue: Promise<unknown> = Promise.resolve();
@@ -46,7 +51,7 @@ export function createMappedActions(deviceId: string, profile: GameProfile) {
     async heartbeat() { if (held.size && !disposed) await enqueue('mapping.heartbeat', {}); },
     async release() {
       generation++; held.clear();
-      const old = owner; owner = `manual:${crypto.randomUUID()}`;
+      const old = owner; owner = createInputOwner(owner.startsWith('agent:') ? 'agent' : 'manual');
       const release = queue.then(() => rpc('mapping.release', { deviceId, owner: old }));
       queue = release.catch(() => undefined);
       try { await release; } catch (error) { disposed = true; throw error; }

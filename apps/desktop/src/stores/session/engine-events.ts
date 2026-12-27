@@ -20,6 +20,7 @@ import {
 import { setPositionScope } from '@/lib/flow/node-positions';
 import { workflowRootKey, withWorkflowRoot } from '@/lib/workflow/workflow-root';
 import { setActiveWorkflowRoot } from '@/lib/workflow/workflow-active-root';
+import { readPaneQuery } from '@/lib/window/windows';
 import { connectedDevices, useDeviceStore } from '@/stores/device.store';
 import { useEventStore } from '@/stores/event.store';
 import { toGraphData } from '@/lib/flow/graph-adapter';
@@ -311,6 +312,13 @@ export function createSessionInit(set: SessionSet, get: SessionGet): () => Promi
 
       if (method === 'project.changed') {
         const info = params as unknown as ProjectInfo;
+        // 主窗口 / 独立工作流窗口各自拥有一份文档；其它窗口切工作流时
+        // 引擎广播的 project.changed 不能把本窗口的画布顶掉。
+        const pane = readPaneQuery().pane;
+        if (pane === null || pane === 'workflow') {
+          devLog(`忽略其它窗口的工作流切换: ${info.root}`);
+          return;
+        }
         setPositionScope(info.root);
         setActiveWorkflowRoot(info.root);
         clearTemplateCache();
@@ -333,7 +341,11 @@ export function createSessionInit(set: SessionSet, get: SessionGet): () => Promi
           links: payload.channel
             ? {
                 ...current.links,
-                [payload.deviceId]: { channel: payload.channel, note: payload.linkNote ?? '' },
+                [payload.deviceId]: {
+                  channel: payload.channel,
+                  note: payload.linkNote ?? '',
+                  ...(payload.capturePaused ? { capturePaused: true } : {}),
+                },
               }
             : current.links,
         }));
@@ -369,6 +381,18 @@ export function createSessionInit(set: SessionSet, get: SessionGet): () => Promi
         useDeviceStore.getState().disconnect(payload.deviceId);
         set((current) => ({ ready: { ...current.ready, [payload.deviceId]: false } }));
         useEventStore.getState().append(payload.deviceId, 'device_lost', { message: '已断开' });
+        return;
+      }
+
+      if (method === 'device.capture.paused') {
+        const id = String(params.deviceId);
+        if (!get().ready[id]) return; // 初次绑定的暂停状态随 device.connected / connect 响应送到。
+        set((current) => ({
+          links: {
+            ...current.links,
+            [id]: { ...(current.links[id] ?? { channel: 'win32', note: '' }), capturePaused: true },
+          },
+        }));
         return;
       }
 

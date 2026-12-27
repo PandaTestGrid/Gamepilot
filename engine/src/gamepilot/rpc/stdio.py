@@ -85,6 +85,8 @@ class RpcServer:
         self._write_lock = threading.Lock()  # 截图线程也会推通知，必须串行写
         self._handlers: dict[str, Handler] = {}
         self._stopping = False
+        self._notify_listeners: list[Callable[[str, dict[str, Any]], None]] = []
+        self._notify_listeners_lock = threading.Lock()
         self._frame_notifications: FrameNotifications | None = None
         self._event_notifications: EventNotifications | None = None
         self._run_commands_lock = threading.Lock()
@@ -113,6 +115,24 @@ class RpcServer:
             return func
 
         return wrapper
+
+    def add_notify_listener(self, listener: Callable[[str, dict[str, Any]], None]) -> None:
+        with self._notify_listeners_lock:
+            if listener not in self._notify_listeners:
+                self._notify_listeners.append(listener)
+
+    def remove_notify_listener(self, listener: Callable[[str, dict[str, Any]], None]) -> None:
+        with self._notify_listeners_lock, contextlib.suppress(ValueError):
+            self._notify_listeners.remove(listener)
+
+    def dispatch_internal(self, method: str, params: dict[str, Any]) -> Any:
+        """Internal dispatch for trusted extension runtimes (no stdio write)."""
+        handler = self._handlers.get(method)
+        if handler is None:
+            raise LookupError(f"未知方法: {method}")
+        if not isinstance(params, dict):
+            raise ValueError("params 必须是对象")
+        return handler(params)
 
     def _register_builtin(self) -> None:
         @self.method(METHOD_EVENTS_SUBSCRIBE)
@@ -204,24 +224,33 @@ class RpcServer:
 
     def notify(self, method: str, params: dict[str, Any] | None = None) -> None:
         """主动推送通知（无 id）；运行时帧元数据只保留每设备最新一份。"""
+        payload = params or {}
+        with self._notify_listeners_lock:
+            listeners = tuple(self._notify_listeners)
+        for listener in listeners:
+            try:
+                listener(method, payload)
+            except Exception:
+                logger.exception("通知监听器失败: %s", method)
         if self._frame_notifications is not None:
             if method == "engine.frame":
-                self._frame_notifications.submit(params or {})
+                self._frame_notifications.submit(payload)
                 return
-            if method in ("device.disconnected", "device.connected", "device.failed"):
-                self._frame_notifications.invalidate(str((params or {}).get("deviceId") or ""))
+            if method in ("device.disconnected", "device.connected", "device.failed", "device.capture.paused"):
+                self._frame_notifications.invalidate(str(payload.get("deviceId") or ""))
         if (
             self._event_notifications is not None
             and not self._event_notifications.batched
             and method == "engine.event"
             and str((params or {}).get("type", "")) in ("manual_input", "action_manual", "node_auto_created")
         ):
-            self._write({"jsonrpc": "2.0", "method": method, "params": params or {}})
+            self._write({"jsonrpc": "2.0", "method": method, "params": payload})
             return
         if self._event_notifications is not None and method in (
             "engine.event",
             "device.connecting",
             "device.connected",
+            "device.capture.paused",
             "device.recovered",
             "run.started",
             "run.stopped",
@@ -229,9 +258,9 @@ class RpcServer:
             "device.disconnected",
             "device.failed",
         ):
-            self._event_notifications.submit(method, params or {})
+            self._event_notifications.submit(method, payload)
             return
-        self._write({"jsonrpc": "2.0", "method": method, "params": params or {}})
+        self._write({"jsonrpc": "2.0", "method": method, "params": payload})
 
     def _error(self, request_id: Any, code: int, message: str, data: Any = None) -> None:
         error: dict[str, Any] = {"code": code, "message": message}
@@ -366,9 +395,24 @@ class RpcServer:
                     envelope = json.loads(line)
                     if isinstance(envelope, dict):
                         method = envelope.get("method")
-                        if method in ("run.stop", "policy.run.stop", "jev.run.stop", "nav.target.stop", "nav.target.status", "nav.target.configure", "nav.follow.stop", "nav.follow.pause", "nav.alignment.stop", "nav.alignment.status", METHOD_PING):
+                        if method in ("device.control.cancel", "run.stop", "policy.run.stop", "jev.run.stop", "nav.target.stop", "nav.target.status", "nav.target.configure", "nav.follow.stop", "nav.follow.pause", "nav.alignment.stop", "nav.alignment.status", METHOD_PING):
                             target = control
-                        elif method in ("device.input", "device.release", "mapping.action", "mapping.release", "mapping.heartbeat"):
+                        elif method in (
+                            "device.input",
+                            "device.release",
+                            "device.control.acquire",
+                            "device.control.release",
+                            "device.control.pointer.end",
+                            "device.keyboard.hold",
+                            "live.video.push",
+                            "live.video.tool_result",
+                            "live.video.task_outcome",
+                            "live.video.interrupt",
+                            "live.video.stop",
+                            "mapping.action",
+                            "mapping.release",
+                            "mapping.heartbeat",
+                        ):
                             # Release must follow queued input, not overtake a pending DOWN.
                             # Preserve wire order without waiting behind inference/connection jobs.
                             target = realtime_input
@@ -475,6 +519,14 @@ def main() -> int:
     identity = build_identity()
     logger.info("引擎启动: %s（%s, %s）", identity["exePath"], identity["exeSize"], identity["exeMtime"])
     server = RpcServer(sys.stdin, sys.stdout)
+    # 全局急停（Esc×2）在日志通知挂上之前启动：启动时的 info 只进 stderr，
+    # 不会抢在 engine.ready 之前发 engine.log（握手顺序是契约）。
+    from . import safety as safety_service
+
+    try:
+        safety_service.install(server)
+    except Exception:
+        logger.warning("全局急停启动失败（继续运行）", exc_info=True)
     # 额外通道：日志照旧进 stderr，同时限频推 engine.log 给界面的「日志」抽屉
     logs.install(server)
     return server.serve_forever()

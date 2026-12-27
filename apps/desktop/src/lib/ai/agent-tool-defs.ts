@@ -3,6 +3,8 @@
  *
  * 纯数据 + 类型：不 import 任何 store / rpc，方便单独演进 schema。
  */
+import type { PluginResultCard } from './plugin-interaction';
+
 export interface ToolCall {
   readonly id: string;
   readonly type: 'function';
@@ -19,6 +21,9 @@ export interface ToolOutcome {
   readonly image?: string;
   /** 当前子任务（例如「战斗：观察防守/攻击」），会显示在会话里 */
   readonly subtask?: string;
+  readonly plugin?: PluginResultCard;
+  /** touch_screen 的 down/move 跨工具持锁，up 后才释放。 */
+  readonly touchHeld?: boolean;
 }
 
 const jsonSchema = (
@@ -88,10 +93,14 @@ export const AGENT_TOOLS = [
     function: {
       name: 'keyboard_control',
       description:
-        '通过scrcpy控制当前Android。mapped把WASD和动作键翻译成当前方案的多指触屏；native发送Android原生键盘事件，不走映射。events按atMs非递减排列，同一时间可按住多键，例如W down@0、J down@200、J up@250、W up@1000。单次最多10秒/100事件，完成或取消自动释放，不能跨调用持续按住。先read_game_profile确认映射；必要时截图验证。',
+        '发送任意按键 down/up 事件序列。Windows 仅用 native：key 支持 KeyA、Digit1、F1、ArrowUp、Enter、Escape、Win 等名称，keycode 支持 Windows 虚拟键码；events 按 atMs 非递减排列，可自由组合按住多键。Android native 发送物理键盘事件，mapped 按当前游戏方案翻译为多点触屏。单次最多10秒/100事件，结束或取消自动释放，不能跨调用持续按住。',
       parameters: jsonSchema(
         {
-          mode: { type: 'string', enum: ['mapped', 'native'] },
+          mode: {
+            type: 'string',
+            enum: ['mapped', 'native'],
+            description: 'Windows 仅支持 native；Android 可用 mapped 或 native',
+          },
           events: {
             type: 'array',
             minItems: 1,
@@ -103,7 +112,7 @@ export const AGENT_TOOLS = [
                 key: {
                   type: 'string',
                   description:
-                    'mapped: W/A/S/D/方向键或已绑定动作键；native: 字母数字、Enter、Space、Ctrl、Shift、Alt、F1..12或物理code',
+                    'mapped: W/A/S/D/方向键或已绑定动作键；native: 字母数字、Enter、Backspace/Delete、Tab、Escape、Home/End、方向键、Ctrl、Shift、Alt、F1..12或物理code',
                 },
                 keycode: {
                   type: 'integer',
@@ -148,7 +157,7 @@ export const AGENT_TOOLS = [
     function: {
       name: 'analyze_screen',
       description:
-        '结构化分析当前画面：截图 + 当前识别器的命中情况（标签/分数/阈值/是否命中/区域）。做判断前优先用它，比只看图更准。',
+        '结构化分析当前画面：截图 + 识别器命中；Windows 还返回 UIA 控件表（role/name/id/归一化中心坐标），点击前优先用它定位。',
       parameters: jsonSchema({}),
     },
   },
@@ -232,11 +241,13 @@ export const AGENT_TOOLS = [
     type: 'function',
     function: {
       name: 'tap_and_verify',
-      description: '点击后验证：截屏→点击→等待→再截屏，返回画面是否变化；用来判断点了没反应。',
-      parameters: jsonSchema({ x: { type: 'number' }, y: { type: 'number' }, waitMs: { type: 'number' } }, [
-        'x',
-        'y',
-      ]),
+      description: '点击后验证：截屏→点击→等待→再截屏，返回画面是否变化；Windows 可传 button=right 打开右键菜单。',
+      parameters: jsonSchema({
+        x: { type: 'number' },
+        y: { type: 'number' },
+        waitMs: { type: 'number' },
+        button: { type: 'string', enum: ['left', 'right'] },
+      }, ['x', 'y']),
     },
   },
   {
@@ -381,7 +392,7 @@ export const AGENT_TOOLS = [
     type: 'function',
     function: {
       name: 'stop_workflow_run',
-      description: '停止当前设备的快环工作流。',
+      description: '停止当前设备上所有正在运行的快环工作流（包括定时/自动触发在跑的）。',
       parameters: jsonSchema({}),
     },
   },
@@ -442,8 +453,12 @@ export const AGENT_TOOLS = [
     type: 'function',
     function: {
       name: 'tap_screen',
-      description: '在当前设备画面上点一下（归一化坐标 0~1）。',
-      parameters: jsonSchema({ x: { type: 'number' }, y: { type: 'number' } }, ['x', 'y']),
+      description: '在当前设备画面上点一下（归一化坐标 0~1）；Windows 可传 button=right 右键点击。',
+      parameters: jsonSchema({
+        x: { type: 'number' },
+        y: { type: 'number' },
+        button: { type: 'string', enum: ['left', 'right'] },
+      }, ['x', 'y']),
     },
   },
   {
@@ -466,8 +481,21 @@ export const AGENT_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'type_text',
+      description:
+        '向当前已聚焦的输入框输入文字，支持中文。先用 analyze_screen 找到输入框并点击聚焦；它不会自动发送消息。',
+      parameters: jsonSchema(
+        { text: { type: 'string', description: '要输入到当前焦点控件的完整文字' } },
+        ['text'],
+      ),
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'press_key',
-      description: '给当前设备发按键：back / home / recents 等。',
+      description:
+        '给当前设备发送一个按键。Windows 支持单键和组合键（例如 ctrl+shift+n、win+e、win+r、ctrl+c、alt+f4），也支持 enter、tab、escape、backspace、delete、方向键、字母数字、符号键等；Android 支持 back/home/recents/enter/delete，backspace 会自动映射为 delete。',
       parameters: jsonSchema({ key: { type: 'string' } }, ['key']),
     },
   },

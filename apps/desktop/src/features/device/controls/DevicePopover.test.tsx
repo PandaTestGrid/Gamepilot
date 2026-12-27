@@ -334,7 +334,7 @@ describe('设备弹层', () => {
     expect(screen.getByText('1280×700')).toBeInTheDocument();
 
     await user.click(screen.getByText('Game.exe').closest('button') as HTMLButtonElement);
-    expect(connect).toHaveBeenCalledWith('windows:6698742', 'Windows:///?hwnd=6698742&post=global');
+    expect(connect).toHaveBeenCalledWith('windows:6698742', 'Windows:///?hwnd=6698742&post=hybrid&strategy=uia');
   });
 
   it('本机窗口 Tab 支持搜索（进程 / App / 标题 / 句柄）', async () => {

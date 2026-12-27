@@ -8,7 +8,12 @@ import { Bot, RefreshCw, Trash2 } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
 
 import { aiListModels } from '@/lib/rpc';
-import { useAiAgentStore, MAX_TOOL_TURNS_LIMIT, MIN_TOOL_TURNS } from '@/stores/aiAgent.store';
+import {
+  DEFAULT_MAX_TOOL_TURNS,
+  MIN_TOOL_TURNS,
+  UNLIMITED_TOOL_TURNS,
+  useAiAgentStore,
+} from '@/stores/aiAgent.store';
 import { useAiModelsStore } from '@/stores/aiModels.store';
 import { cn } from '@/lib/utils';
 
@@ -58,6 +63,7 @@ export function AiModelSettings(): ReactNode {
   const [remoteModels, setRemoteModels] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const unlimitedTurns = maxToolTurns <= UNLIMITED_TOOL_TURNS;
 
   const patch = (value: Partial<FormState>): void => setForm((current) => ({ ...current, ...value }));
 
@@ -119,15 +125,38 @@ export function AiModelSettings(): ReactNode {
             一轮 = 一次「模型决定 → 调工具 → 回结果」。复杂任务（战斗里反复看画面）可调大。
           </p>
         </div>
-        <input
-          type="number"
-          data-testid="ai-max-tool-turns"
-          min={MIN_TOOL_TURNS}
-          max={MAX_TOOL_TURNS_LIMIT}
-          value={maxToolTurns}
-          onChange={(event) => setMaxToolTurns(Number(event.target.value))}
-          className="h-6 w-16 shrink-0 rounded-sm border border-line bg-canvas px-1 text-right text-badge text-fg focus:border-brand focus:outline-none"
-        />
+        <div className="flex shrink-0 items-center gap-1.5">
+          <label className="flex items-center gap-1 text-badge text-dim">
+            <input
+              type="checkbox"
+              data-testid="ai-unlimited-tool-turns"
+              checked={unlimitedTurns}
+              onChange={(event) =>
+                setMaxToolTurns(
+                  event.target.checked ? UNLIMITED_TOOL_TURNS : DEFAULT_MAX_TOOL_TURNS,
+                )
+              }
+              className="size-3 accent-[var(--brand)]"
+            />
+            不限
+          </label>
+          {unlimitedTurns ? null : (
+            <input
+              type="number"
+              data-testid="ai-max-tool-turns"
+              min={MIN_TOOL_TURNS}
+              value={maxToolTurns}
+              onChange={(event) =>
+                setMaxToolTurns(
+                  event.target.value === ''
+                    ? DEFAULT_MAX_TOOL_TURNS
+                    : Number(event.target.value),
+                )
+              }
+              className="h-6 w-16 shrink-0 rounded-sm border border-line bg-canvas px-1 text-right text-badge text-fg focus:border-brand focus:outline-none"
+            />
+          )}
+        </div>
       </div>
 
       <div className="space-y-2 rounded-sm border border-line p-2">

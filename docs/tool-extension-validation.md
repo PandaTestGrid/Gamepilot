@@ -1,5 +1,7 @@
 # 工具扩展验证记录
 
+> 旧扩展平台的历史验证记录；新扩展契约见 [plugin-system.md](plugin-system.md)。
+
 ## 实测路径
 
 - 安装 `douzero-extension-1.0.0.zip` 到默认用户扩展目录成功。

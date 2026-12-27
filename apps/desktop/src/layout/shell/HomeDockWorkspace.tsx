@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { DockviewApi } from 'dockview-react';
 import { DockWorkspace, type DockWorkspacePanel } from '@/layout/docking/DockWorkspace';
 import { ScreenPane } from '@/features/device/screen/ScreenPane';
-import { ContentBrowserPane } from './ContentBrowserPane';
 import { RightColumn } from './RightColumn';
 import { HomeEditorPane } from './HomeEditorPane';
 import { DockContent } from './BottomDock';
@@ -12,17 +11,24 @@ import { FlowRunLogPanel } from '@/layout/run/FlowRunLogPanel';
 import { useExtensionManager } from '@/features/extensions/extension-manager.store';
 import { useUiStore } from '@/stores/ui.store';
 import { useSidebarViewStore } from '@/stores/sidebar-view.store';
+import { useWorkspaceModeStore } from '@/stores/workspace-mode.store';
 import { DOCK_TABS } from '@/features/debug/tabs';
-import { defaultHomeDock, HOME_DOCK_KEY, WORKSPACE_DEFAULT_WIDTH, WORKSPACE_MIN_WIDTH, WORKSPACE_WIDTH_MIGRATION_KEY } from './home-dock-layout';
+import {
+  defaultHomeDock,
+  HOME_DOCK_KEY,
+  WORKSPACE_DEFAULT_WIDTH,
+} from './home-dock-layout';
 
 export function HomeDockWorkspace({ suspendedScreen = false }: { suspendedScreen?: boolean }): ReactNode {
   const left = useUiStore((state) => state.leftPaneOpen);
   const right = useUiStore((state) => state.rightPaneOpen);
-  const materials = useUiStore((state) => state.materialOpen);
   const debug = useUiStore((state) => state.dockOpen);
   const debugTab = useUiStore((state) => state.dockTab);
   const chat = useUiStore((state) => state.chatOpen);
   const dockApi = useRef<DockviewApi | null>(null);
+  useEffect(() => useWorkspaceModeStore.subscribe(({ mode }) => {
+    if (mode === 'extension') dockApi.current?.getPanel('editor')?.api.setActive();
+  }), []);
   const [runlog, setRunlog] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(HOME_DOCK_KEY) ?? 'null') as {
@@ -40,10 +46,7 @@ export function HomeDockWorkspace({ suspendedScreen = false }: { suspendedScreen
       const id = (event as CustomEvent<string>).detail;
       const screenWidth = id === 'screen' ? 0.5 : id === 'graph' ? 0.23 : 0.32;
       api.getPanel('screen')?.api.setSize({ width: Math.round(api.width * screenWidth) });
-      api
-        .getPanel('workspace')
-        ?.api.setSize({ width: WORKSPACE_DEFAULT_WIDTH });
-      api.getPanel('materials')?.api.setSize({ height: id === 'screen' ? 140 : 210 });
+      api.getPanel('workspace')?.api.setSize({ width: WORKSPACE_DEFAULT_WIDTH });
       if (id === 'debug') useUiStore.setState({ dockOpen: true, dockTab: 'events' });
     };
     window.addEventListener('gamepilot:home-layout-preset', preset);
@@ -51,27 +54,48 @@ export function HomeDockWorkspace({ suspendedScreen = false }: { suspendedScreen
   }, []);
   const managerOpen = useExtensionManager((state) => state.open);
   const mode = useSidebarViewStore((state) => state.view);
-  const projectTitle = managerOpen ? '扩展' : mode === 'training' ? '模型训练' : mode === 'target-follow' ? '目标跟随' : mode === 'map' ? '地图' : '工作区';
+  const projectTitle = managerOpen
+    ? '扩展'
+    : mode === 'training'
+      ? '模型训练'
+      : mode === 'target-follow'
+        ? '目标跟随'
+        : mode === 'map'
+          ? '地图'
+          : mode === 'materials'
+            ? '素材'
+            : '工作区';
   useEffect(() => {
     if (managerOpen) useUiStore.getState().setRightPaneOpen(true);
   }, [managerOpen]);
   const panels: DockWorkspacePanel[] = [
-    { id: 'screen', title: '画面', content: suspendedScreen ? null : <ScreenPane /> },
-    { id: 'materials', title: '素材', content: <ContentBrowserPane />, closable: false, collapsible: true },
+    { id: 'screen', title: '画面', content: suspendedScreen ? null : <ScreenPane />, preserveWidth: true },
     { id: 'editor', title: '工作流', content: <HomeEditorPane />, closable: false },
-    { id: 'workspace', title: projectTitle, content: <RightColumn />, closable: false, minWidth: WORKSPACE_MIN_WIDTH },
-    { id: 'runlog', title: '运行日志', location: 'bottom', content: <FlowRunLogPanel docked />, closable: false, collapsible: true },
+    {
+      id: 'workspace',
+      title: projectTitle,
+      content: <RightColumn />,
+      closable: false,
+      pinnedWidth: WORKSPACE_DEFAULT_WIDTH,
+    },
+    {
+      id: 'runlog',
+      title: '运行日志',
+      location: 'bottom',
+      content: <FlowRunLogPanel docked />,
+      closable: false,
+      collapsible: true,
+    },
     {
       id: 'debug',
       title: DOCK_TABS.find((item) => item.id === debugTab)?.label ?? '调试',
       content: <DockContent />,
     },
-    { id: 'chat', title: 'AI 会话', content: <AiChatPane /> },
+    { id: 'chat', title: 'AI 会话', content: <AiChatPane />, initialWidth: 440, attachTo: 'workspace' },
   ];
   const visibleIds = [
     'editor',
     ...(left ? ['screen'] : []),
-    ...(materials ? ['materials'] : []),
     ...(right ? ['workspace'] : []),
     ...(runlog ? ['runlog'] : []),
     ...(debug ? ['debug'] : []),
@@ -80,12 +104,10 @@ export function HomeDockWorkspace({ suspendedScreen = false }: { suspendedScreen
   const close = (id: string): void => {
     const ui = useUiStore.getState();
     if (id === 'screen') ui.setLeftPaneOpen(false);
-    else if (id === 'materials') ui.setMaterialOpen(false);
     else if (id === 'workspace') {
       useExtensionManager.getState().hide();
       ui.setRightPaneOpen(false);
-    }
-    else if (id === 'debug') ui.closeDock();
+    } else if (id === 'debug') ui.closeDock();
     else if (id === 'chat') {
       if (ui.chatOpen) ui.toggleChat();
     } else if (id === 'runlog') setRunlog(false);
@@ -101,15 +123,6 @@ export function HomeDockWorkspace({ suspendedScreen = false }: { suspendedScreen
           onPanelClose={close}
           onReady={(api) => {
             dockApi.current = api;
-            requestAnimationFrame(() => {
-              try {
-                if (localStorage.getItem(WORKSPACE_WIDTH_MIGRATION_KEY)) return;
-                localStorage.setItem(WORKSPACE_WIDTH_MIGRATION_KEY, '1');
-              } catch {
-                return;
-              }
-              api.getPanel('workspace')?.api.setSize({ width: WORKSPACE_DEFAULT_WIDTH });
-            });
           }}
         />
       </div>

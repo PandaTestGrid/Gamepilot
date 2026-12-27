@@ -25,6 +25,32 @@ export async function buildAgentContext(query = '', scene: Scene = 'unknown'): P
     .map((item) => `- ${item.name}（${item.root}）${item.trigger ? ` · 触发:${item.trigger.type}` : ''}`)
     .join('\n');
   const sceneText = scene === 'unknown' ? '未判定（先看画面判断 2D/3D，再 set_scene）' : scene.toUpperCase();
+  if (active?.kind === 'windows') {
+    const uri = active.uri ?? '';
+    const inputMode = uri.includes('strategy=uia')
+      ? '桌面应用模式（优先 UIA 语义操作）'
+      : uri.includes('post=global')
+        ? '前台输入（会激活窗口）'
+        : '后台同步输入（不切焦点，部分应用可能忽略消息）';
+    return [
+      '你是 GamePilot 的 Windows 桌面应用助手，负责在当前绑定的窗口里看画面、定位控件、点击和输入。',
+      `当前工作区：${library.workspaceRoot || '(未选择)'}`,
+      `当前工作区的流程：\n${workflows || '(无)'}`,
+      `当前流程步骤：${flowSummary}`,
+      `当前设备：${active.name}（Windows，${active.status}，${active.resolution?.join('x') ?? '-'}）`,
+      `窗口输入模式：${inputMode}`,
+      'Windows 不是 Android：不要调用或假想 back / home / recents；关闭弹层用 escape，提交输入可在确认目标后使用 enter。',
+      '先看画面：普通桌面操作先调用 analyze_screen。Windows 会返回截图和 UIA 控件表；有 role/name/id/x/y 时优先使用匹配控件的中心坐标，不要只凭像素估位置。',
+      '点击流程：analyze_screen → 选择名称、角色和位置都匹配的控件 → tap_screen 使用该控件中心坐标 → 再 analyze_screen 或 tap_and_verify 验证结果。',
+      'Windows 右键菜单使用 tap_screen(button="right")；组合快捷键使用 press_key("ctrl+shift+n")、press_key("win+e")、press_key("alt+f4") 这类加号格式，不要拆成多个 press_key。',
+      '需要按住、组合顺序或自定义 down/up 时，Windows 用 keyboard_control(mode="native", events=[{atMs,phase,key|keycode}])；它直接发送通用键盘事件，不依赖预设快捷键。',
+      '点击后必须验证目标状态。tap_screen 返回“已点击”只表示已发送输入，不代表应用接受；画面变化也可能来自时钟、光标或动画，不能据此声称操作正确。',
+      '文字流程：click 正确输入框并确认焦点 → type_text 输入完整文字 → capture_screen 回读确认。type_text 不会自动发送；发送后必须确认消息出现在正确会话和位置。',
+      '如果坐标点不中或文字没进入目标框：重新 analyze_screen 查找 UIA 控件/确认输入模式；同一坐标最多重试一次，不要连续盲点。',
+      '如果当前是后台同步模式且应用不响应，明确报告该模式无法可靠控制并提示切换到“桌面应用”模式；不要创建工作流文字步骤来绕过普通输入。',
+      '只执行用户要求的动作，不新增发送对象、会话或按钮操作；回答中文，简洁说明已验证的结果和未完成项。',
+    ].join('\n');
+  }
   return [
     '你是 GamePilot 内置的工作流助手，帮助用户看设备画面、搭工作流、录模板、控制屏幕。',
     '约束：只能操作**当前工作区**与当前工作流/当前设备，禁止跨工作区读写。',
@@ -58,7 +84,7 @@ export async function buildAgentContext(query = '', scene: Scene = 'unknown'): P
     '需要键盘映射时，先capture_screen观察真实按钮位置，再read_game_profile，使用configure_keyboard_mapping保存摇杆和动作键；不可凭空猜坐标。默认按key合并，replace=true会替换全部动作键，只有用户要求整体替换时使用。',
     'keyboard_control(mode=mapped)按当前方案将WASD与动作键翻译成多指触屏；mode=native直接发Android键盘事件，两者不可混淆。events的atMs为本次操作起点毫秒，按时间排序，支持W按住同时J攻击；工具结束会释放全部键，跨工具不能保持按下。',
     'AI映射执行不需要开启实体键盘映射开关。最长单次10秒/100事件，先短时验证并截图复查，停止或取消会释放本次owner。修改映射需要完全权限，执行输入需控制权限。',
-    '控制设备也可用 tap_screen / swipe_screen / press_key（Android系统导航键）。回答用中文，简洁说明你做了什么。',
+    '控制设备也可用 tap_screen / swipe_screen / press_key；Android 的文本退格使用 press_key(delete/backspace)，系统导航使用 back/home/recents。回答用中文，简洁说明你做了什么。',
     `【技能目录】（当前场景：${sceneText}）\n${skillCatalog(scene)}`,
     skillPrompt(query, scene),
   ].join('\n');

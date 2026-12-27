@@ -8,7 +8,15 @@ export const CONTROL_TOOLS = new Set([
   'tap_and_verify',
   'swipe_screen',
   'press_key',
+  'type_text',
   'keyboard_control',
+  'android_key',
+  'android_launch_app',
+  'ios_key',
+  'swipe_direction',
+  'windows_shortcut',
+  'macos_shortcut',
+  'mouse_scroll',
   'touch_screen',
   'joystick_move',
   'move_start',
@@ -31,8 +39,24 @@ export const WORKFLOW_TOOLS = new Set([
   'create_workflow',
   'create_template',
   'configure_keyboard_mapping',
+  'create_plugin',
+  'run_plugin',
+  'open_plugin',
+  'test_plugin',
 ]);
 
 export function toolControlsDevice(name: string): boolean {
   return CONTROL_TOOLS.has(name);
+}
+
+/**
+ * 只停掉别人、自己不往设备发输入的控制工具。
+ *
+ * 它们不能被输入锁挡住：工作流/后台任务占着设备时，正是要靠这些工具把设备释放出来。
+ */
+export const STOP_TOOLS = new Set(['stop_workflow_run', 'stop_background_task']);
+
+/** 执行前是否需要先拿设备输入锁。 */
+export function toolNeedsInputLock(name: string): boolean {
+  return CONTROL_TOOLS.has(name) && !STOP_TOOLS.has(name);
 }

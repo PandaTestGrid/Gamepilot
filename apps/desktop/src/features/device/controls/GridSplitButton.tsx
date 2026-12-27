@@ -9,11 +9,18 @@
  * 点菜单里的列数会顺手切到多开（否则"点了没反应"）。
  */
 import { ChevronDown, Grid2x2 } from 'lucide-react';
-import { type ReactNode, useRef, useState } from 'react';
+import { type ReactNode, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 
 import { useDismissOnOutside } from '@/lib/hooks/use-dismiss-on-outside';
 import { cn } from '@/lib/utils';
-import { GRID_COLUMN_CHOICES, SCREEN_LAYOUTS, useUiStore } from '@/stores/ui.store';
+import {
+  GRID_COLUMN_CHOICES,
+  GRID_PREVIEW_CHOICES,
+  GRID_PREVIEW_LABELS,
+  SCREEN_LAYOUTS,
+  useUiStore,
+} from '@/stores/ui.store';
 
 export function GridSplitButton({
   active,
@@ -32,13 +39,34 @@ export function GridSplitButton({
 }): ReactNode {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const [position, setPosition] = useState({ top: 0, left: 0 });
   const preference = useUiStore((state) => state.gridColumns);
   const setColumns = useUiStore((state) => state.setGridColumns);
   const layout = useUiStore((state) => state.screenLayout);
   const setLayout = useUiStore((state) => state.setScreenLayout);
+  const preview = useUiStore((state) => state.gridPreview);
+  const setPreview = useUiStore((state) => state.setGridPreview);
 
   // 分列菜单：点别处 / Esc 收起
-  useDismissOnOutside(open, () => setOpen(false), [root]);
+  useDismissOnOutside(open, () => setOpen(false), [root, menu]);
+
+  // 菜单渲染到 body：停靠标签头会裁掉溢出内容，absolute 定位的菜单会被剪掉。
+  useLayoutEffect(() => {
+    if (!open) return;
+    const place = (): void => {
+      const bounds = root.current?.getBoundingClientRect();
+      if (!bounds) return;
+      const width = Math.min(168, window.innerWidth - 16);
+      setPosition({
+        top: Math.max(8, Math.min(bounds.bottom + 4, window.innerHeight - 120)),
+        left: Math.max(8, Math.min(bounds.left, window.innerWidth - width - 8)),
+      });
+    };
+    place();
+    window.addEventListener('resize', place);
+    return () => window.removeEventListener('resize', place);
+  }, [open]);
 
   return (
     <div ref={root} className="relative flex shrink-0 items-center" data-testid="grid-split-button">
@@ -74,10 +102,12 @@ export function GridSplitButton({
         <ChevronDown className="size-3" />
       </button>
 
-      {open && (
+      {open && createPortal(
         <div
+          ref={menu}
           role="menu"
-          className="absolute top-6 left-0 z-30 w-[168px] rounded-sm border border-line bg-panel p-1 shadow-lg"
+          style={position}
+          className="fixed z-[60] max-h-[calc(100vh-16px)] w-[168px] max-w-[calc(100vw-16px)] overflow-y-auto rounded-sm border border-line bg-panel p-1 shadow-lg"
         >
           <div className="px-1.5 py-1 text-badge text-faint">分列（点一下记住）</div>
           {GRID_COLUMN_CHOICES.map((choice) => {
@@ -149,8 +179,37 @@ export function GridSplitButton({
               </button>
             );
           })}
+
+          <div className="my-1 h-px bg-line" />
+          <div className="px-1.5 py-1 text-badge text-faint">预览清晰度</div>
+          {GRID_PREVIEW_CHOICES.map((item) => {
+            const selected = preview === item;
+            return (
+              <button
+                key={item}
+                type="button"
+                role="menuitemradio"
+                aria-checked={selected}
+                data-testid={`grid-preview-${item}`}
+                onClick={() => {
+                  setPreview(item);
+                  if (!active) {
+                    onToggle();
+                  }
+                  setOpen(false);
+                }}
+                className={cn(
+                  'flex w-full items-center gap-1.5 rounded-sm px-1.5 py-1 text-left text-body hover:bg-raised',
+                  selected && 'text-brand',
+                )}
+              >
+                <span className="flex size-3 items-center justify-center">{selected ? '✓' : ''}</span>
+                <span className="flex-1">{GRID_PREVIEW_LABELS[item]}</span>
+              </button>
+            );
+          })}
         </div>
-      )}
+      , document.body)}
     </div>
   );
 }

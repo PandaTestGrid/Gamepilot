@@ -235,6 +235,16 @@ def apply_controller_click(
 ) -> None:
     _check_cancelled(cancel_event)
     touch = getattr(controller, "touch", None)
+    semantic = getattr(controller, "semantic_click", None)
+    if cancel_event is not None and callable(touch) and callable(semantic):
+        # 桌面应用模式（UIA/AX）等语义点击：处理了就不发坐标触控；没命中再走原路径。
+        try:
+            handled = semantic(point[0], point[1], duration, path)
+        except TypeError:
+            handled = semantic(point[0], point[1])
+        if handled:
+            _check_cancelled(cancel_event)
+            return
     if cancel_event is not None and callable(touch):
         play_tap(touch, point, duration, path, cancel_event=cancel_event)
         return

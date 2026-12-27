@@ -24,6 +24,7 @@ const call = (name: string, args: unknown = {}): ToolCall => ({
   type: 'function',
   function: { name, arguments: JSON.stringify(args) },
 });
+const motionContext = { deviceInputOwner: 'agent:motion-test' };
 
 describe('3D 持续移动与视角', () => {
   beforeEach(() => {
@@ -60,15 +61,16 @@ describe('3D 持续移动与视角', () => {
   });
 
   it('move_start 按住，move_update 转向，move_stop 松开', async () => {
-    const started = await executeToolCall(call('move_start', { angle: 0, strength: 1 }), 'control');
+    const started = await executeToolCall(call('move_start', { angle: 0, strength: 1 }), 'control', undefined, motionContext);
     expect(JSON.parse(started.content)).toMatchObject({ ok: true, angle: 0, hold: true });
     expect(hasActiveHold()).toBe(true);
     const calls = vi.mocked(deviceTouch).mock.calls;
-    expect(calls[0]).toEqual(['android:test', 'down', 0.2, 0.8]);
+    expect(calls[0]).toEqual(['android:test', 'down', 0.2, 0.8, motionContext.deviceInputOwner]);
     expect(calls[1]?.[0]).toBe('android:test');
     expect(calls[1]?.[1]).toBe('move');
     expect(calls[1]?.[2]).toBeCloseTo(0.2);
     expect(calls[1]?.[3]).toBeCloseTo(0.7);
+    expect(calls[1]?.[4]).toBe(motionContext.deviceInputOwner);
 
     const updated = await executeToolCall(call('move_update', { angle: 90 }), 'control');
     expect(JSON.parse(updated.content)).toMatchObject({ ok: true, angle: 90, hold: true });
@@ -76,6 +78,7 @@ describe('3D 持续移动与视角', () => {
     expect(moved?.[1]).toBe('move');
     expect(moved?.[2]).toBeCloseTo(0.3);
     expect(moved?.[3]).toBeCloseTo(0.8);
+    expect(moved?.[4]).toBe(motionContext.deviceInputOwner);
 
     const stopped = await executeToolCall(call('move_stop'), 'control');
     expect(JSON.parse(stopped.content)).toMatchObject({ ok: true, hold: false });
@@ -84,6 +87,7 @@ describe('3D 持续移动与视角', () => {
     expect(released?.[1]).toBe('up');
     expect(released?.[2]).toBeCloseTo(0.3);
     expect(released?.[3]).toBeCloseTo(0.8);
+    expect(released?.[4]).toBe(motionContext.deviceInputOwner);
   });
 
   it('没有 move_start 时 move_update 直接报错，move_stop 幂等成功', async () => {
@@ -95,11 +99,13 @@ describe('3D 持续移动与视角', () => {
   });
 
   it('取消时 releaseActiveHold 补发 up，不会把手指留在屏幕上', async () => {
-    await executeToolCall(call('move_start', { angle: 180 }), 'control');
+    await executeToolCall(call('move_start', { angle: 180 }), 'control', undefined, motionContext);
     const deviceId = await releaseActiveHold();
     expect(deviceId).toBe('android:test');
     expect(hasActiveHold()).toBe(false);
-    expect(vi.mocked(deviceTouch).mock.calls.at(-1)).toEqual(['android:test', 'up', 0.2, 0.9]);
+    expect(vi.mocked(deviceTouch).mock.calls.at(-1)).toEqual([
+      'android:test', 'up', 0.2, 0.9, motionContext.deviceInputOwner,
+    ]);
   });
 
   it('turn_camera 走滑动手势，set_scene 切换技能路由场景', async () => {

@@ -32,11 +32,13 @@ class FakeController:
 class FakeSession:
     next_frame: np.ndarray | None = None
     next_error: str | None = None
+    next_capture_paused = False
 
     def __init__(self, _id: str, controller: FakeController, _project: Project, _emit: Any, **_kwargs: Any) -> None:
         self.controller = controller
         self.last_frame = self.next_frame
         self.capture_error = self.next_error
+        self.capture_paused = self.next_capture_paused
         self.graph = SimpleNamespace(to_dict=lambda: {"nodes": []})
         self.started = False
         self.stopped = False
@@ -92,3 +94,21 @@ def test_connected_event_only_after_first_frame(monkeypatch: pytest.MonkeyPatch,
     assert method == "device.connected"
     assert payload["channel"] == "scrcpy"
     assert payload["resolution"] == [100, 200]
+
+
+def test_minimized_window_can_connect_without_pretending_to_have_a_first_frame(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    manager, messages, controller = _manager(monkeypatch, tmp_path)
+    monkeypatch.setattr(FakeSession, "next_frame", None)
+    monkeypatch.setattr(FakeSession, "next_error", None)
+    monkeypatch.setattr(FakeSession, "next_capture_paused", True)
+    monkeypatch.setattr(controller, "resolution", (0, 0))
+
+    session = manager._connect_locked("windows:100", "Windows:///?hwnd=100", "windows", {})
+
+    assert session.started and session.last_frame is None
+    assert manager.sessions["windows:100"] is session
+    assert messages[-1][0] == "device.connected"
+    assert messages[-1][1]["capturePaused"] is True
+    assert not controller.closed

@@ -254,6 +254,7 @@ export function DevicePopover(): ReactNode {
             <WindowList
               connected={connectedWindows}
               activeDeviceId={activeId}
+              activeWindowUri={devices.find((device) => device.id === activeId)?.uri}
               onConnect={connectWindow}
               onReconnect={reconnectWindow}
               onActivate={activateWindow}

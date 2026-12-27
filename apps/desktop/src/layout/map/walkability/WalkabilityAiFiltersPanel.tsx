@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {Scan,Sparkles,Loader2} from 'lucide-react';
-import {ChatComposer} from '@/layout/ai/ChatComposer';
-import {MessageView} from '@/layout/ai/AiChatPane';
+import {ChatComposer} from '@/layout/ai/composer/ChatComposer';
+import {MessageView} from '@/layout/ai/messages/AiChatMessage';
 import {useAiModelsStore} from '@/stores/aiModels.store';
 import type {WalkabilityFilterConfig} from '@/lib/rpc/nav-walkability';
 import type {ChatMessage} from '@/stores/chat.store';

@@ -31,6 +31,12 @@ _SERVICES = (
     ("_capture", "capture", "CaptureService", ("_capture_loop", "_emit_frame", "set_stream_fps")),
     ("_execution", "execution", "ExecutionService", ("_execution_loop", "_execute_frame", "start_run", "stop_run")),
     ("_recordings", "recordings", "RecordingService", ("_recording_loop", "_record_frame", "start_recording")),
+    (
+        "_screen_capture",
+        "screen_capture",
+        "ScreenCaptureService",
+        ("save_screenshot", "start_video_recording", "stop_video_recording", "video_recording_status"),
+    ),
     ("_history", "history", "HistoryService", ("frame_meta", "frame_at", "frame_history")),
     ("_inputs", "input", "InputService", ("touch", "tap", "swipe", "press", "run_action")),
     (
@@ -174,7 +180,7 @@ def test_service_owns_implementation_but_not_a_copy_of_session_state(
     # 所有抽取的方法（包括私有跨服务调用）必须保留显式入口与原参数约束。
     for name, implementation in inspect.getmembers(service_type, inspect.isfunction):
         # close 是原 stop() 内联清理提取出来的新服务接口，不是旧会话方法。
-        if name == "__init__" or (module == "recordings" and name == "close"):
+        if name == "__init__" or (module in {"recordings", "screen_capture"} and name == "close"):
             continue
         delegate = type(session).__dict__.get(_DELEGATE_ALIASES.get((module, name), name))
         assert delegate is not None, f"缺少 {class_name}.{name} 的显式 delegate"

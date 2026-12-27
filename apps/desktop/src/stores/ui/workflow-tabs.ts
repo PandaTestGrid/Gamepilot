@@ -25,6 +25,7 @@ export function createWorkflowTabsActions(
   | 'openWorkflowTab'
   | 'clearWorkflowHistory'
   | 'closeWorkflowTab'
+  | 'reorderWorkflowTabs'
 > {
   return {
   toggleWorkflowSplit: () => {
@@ -124,6 +125,25 @@ export function createWorkflowTabsActions(
         openWorkflowTabs.length >= 2 &&
         openWorkflowTabs.some((item) => item !== currentWorkflowRoot());
       return { openWorkflowTabs, workflowSplitOpen };
+    }),
+
+  reorderWorkflowTabs: (fromRoot, toRoot) =>
+    set((state) => {
+      const fromKey = workflowRootKey(fromRoot);
+      const toKey = workflowRootKey(toRoot);
+      const fromIndex = state.openWorkflowTabs.findIndex((item) => workflowRootKey(item) === fromKey);
+      const toIndex = state.openWorkflowTabs.findIndex((item) => workflowRootKey(item) === toKey);
+      if (fromIndex < 0 || toIndex < 0 || fromIndex === toIndex) {
+        return state;
+      }
+      const openWorkflowTabs = [...state.openWorkflowTabs];
+      const [moved] = openWorkflowTabs.splice(fromIndex, 1);
+      if (moved === undefined) {
+        return state;
+      }
+      openWorkflowTabs.splice(toIndex, 0, moved);
+      saveOpenWorkflowTabs(openWorkflowTabs);
+      return { openWorkflowTabs };
     }),
 
   };

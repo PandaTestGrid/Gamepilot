@@ -15,6 +15,12 @@ const dock = vi.hoisted(() => ({
     panels: DockWorkspacePanel[];
     visibleIds: string[];
     onPanelClose: (id: string) => void;
+    onLayoutApplied: (api: {
+      width: number;
+      getPanel: (
+        id: string,
+      ) => { api: { width: number; setSize: (size: { width: number }) => void } } | undefined;
+    }) => void;
   },
 }));
 vi.mock('@/layout/docking/DockWorkspace', () => ({
@@ -58,8 +64,8 @@ beforeEach(() => {
 
 it('names the project dock after the selected icon without changing its persisted id', () => {
   render(<HomeDockWorkspace />);
-  const title = () => dock.current!.panels.find(item => item.id === 'workspace')!.title;
-  expect(dock.current!.panels.find(item => item.id === 'workspace')!.closable).toBe(false);
+  const title = () => dock.current!.panels.find((item) => item.id === 'workspace')!.title;
+  expect(dock.current!.panels.find((item) => item.id === 'workspace')!.closable).toBe(false);
   expect(title()).toBe('工作区');
   act(() => useSidebarViewStore.getState().select('training'));
   expect(title()).toBe('模型训练');
@@ -67,9 +73,14 @@ it('names the project dock after the selected icon without changing its persiste
   expect(title()).toBe('目标跟随');
   act(() => useSidebarViewStore.getState().select('map'));
   expect(title()).toBe('地图');
+  act(() => useSidebarViewStore.getState().select('materials'));
+  expect(title()).toBe('素材');
   act(() => useExtensionManager.getState().show('right'));
   expect(title()).toBe('扩展');
-  act(() => { useExtensionManager.getState().hide(); useSidebarViewStore.getState().select('workspace'); });
+  act(() => {
+    useExtensionManager.getState().hide();
+    useSidebarViewStore.getState().select('workspace');
+  });
   expect(title()).toBe('工作区');
 });
 
@@ -77,17 +88,30 @@ it('declares independent dockable built-ins and keeps the editor nonclosable', (
   render(<HomeDockWorkspace />);
   expect(dock.current!.panels.map((item) => item.id)).toEqual([
     'screen',
-    'materials',
     'editor',
     'workspace',
     'runlog',
     'debug',
     'chat',
   ]);
-  expect(dock.current!.visibleIds).toEqual(['editor', 'screen', 'materials', 'workspace']);
+  expect(dock.current!.visibleIds).toEqual(['editor', 'screen', 'workspace']);
   expect(dock.current!.panels.find((item) => item.id === 'editor')?.closable).toBe(false);
-  expect(dock.current!.panels.find((item) => item.id === 'materials')).toMatchObject({ closable: false, collapsible: true });
-  expect(dock.current!.panels.find((item) => item.id === 'runlog')).toMatchObject({ closable: false, collapsible: true });
+  // 素材已并入右栏图标页签，不再作为独立的底部停靠面板
+  expect(dock.current!.panels.some((item) => item.id === 'materials')).toBe(false);
+  expect(dock.current!.panels.find((item) => item.id === 'workspace')).toMatchObject({
+    closable: false,
+    pinnedWidth: 280,
+  });
+  expect(dock.current!.panels.find((item) => item.id === 'workspace')?.minWidth).toBeUndefined();
+  expect(dock.current!.panels.find((item) => item.id === 'screen')).toMatchObject({ preserveWidth: true });
+  expect(dock.current!.panels.find((item) => item.id === 'chat')).toMatchObject({
+    initialWidth: 440,
+    attachTo: 'workspace',
+  });
+  expect(dock.current!.panels.find((item) => item.id === 'runlog')).toMatchObject({
+    closable: false,
+    collapsible: true,
+  });
   expect(screen.getByText('Status')).toBeInTheDocument();
 });
 
@@ -106,7 +130,7 @@ it('suspends only screen content during temporary workspaces without removing ed
   expect(dock.current!.panels.find((item) => item.id === 'screen')?.content).toBeTruthy();
 });
 
-it('tracks all legacy visibility toggles independently, including materials without screen', () => {
+it('tracks pane visibility toggles independently; materials belongs to the right sidebar', () => {
   render(<HomeDockWorkspace />);
   act(() =>
     useUiStore.setState({
@@ -118,7 +142,7 @@ it('tracks all legacy visibility toggles independently, including materials with
       chatOpen: true,
     }),
   );
-  expect(dock.current!.visibleIds).toEqual(['editor', 'materials', 'debug', 'chat']);
+  expect(dock.current!.visibleIds).toEqual(['editor', 'debug', 'chat']);
   act(() =>
     useUiStore.setState({
       leftPaneOpen: true,
@@ -136,7 +160,6 @@ it('routes close actions to the corresponding visibility source without closing 
   act(() => useUiStore.setState({ dockOpen: true, chatOpen: true }));
   for (const [id, property] of [
     ['screen', 'leftPaneOpen'],
-    ['materials', 'materialOpen'],
     ['workspace', 'rightPaneOpen'],
     ['debug', 'dockOpen'],
     ['chat', 'chatOpen'],
@@ -159,12 +182,14 @@ it('opens the run log only by button; a new run (e.g. scheduled) never pops it u
   act(() => dock.current!.onPanelClose('runlog'));
   expect(dock.current!.visibleIds).not.toContain('runlog');
   act(() => useSessionStore.setState({ running: { 'dev-1': true } }));
-  await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined))); });
+  await act(async () => {
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+  });
   expect(dock.current!.visibleIds).not.toContain('runlog');
 });
 
 it('扩展管理复用右栏，打开时恢复右栏且不关闭扩展工具', () => {
-  const panel = { id: 'main', title: 'Tool', entry: 'ui/index.html', location: 'right' as const };
+  const panel = { id: 'main', title: 'Tool' };
   useExtensionWorkbench.setState({ panels: [{ extensionId: 'tool', panel, location: 'right' }] });
   useUiStore.setState({ rightPaneOpen: false });
   render(<HomeDockWorkspace />);
@@ -182,7 +207,7 @@ it('扩展管理复用右栏，打开时恢复右栏且不关闭扩展工具', (
 });
 
 it('扩展面板是编辑区标签，不再作为停靠面板出现', () => {
-  const panel = { id: 'main', title: 'Extension tool', entry: 'ui/index.html', location: 'right' as const };
+  const panel = { id: 'main', title: 'Extension tool' };
   useExtensionWorkbench.setState({ panels: [{ extensionId: 'tool', panel, location: 'right' }] });
   render(<HomeDockWorkspace />);
   expect(dock.current!.panels.some((item) => item.id.startsWith('extension:'))).toBe(false);

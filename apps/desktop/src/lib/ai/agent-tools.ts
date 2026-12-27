@@ -8,10 +8,11 @@
  * 执行器在 agent-tool-exec。
  */
 export { AGENT_TOOLS } from './agent-tool-defs';
+export { agentToolsForDevice } from './device-tool-routing';
 export type { ToolCall, ToolOutcome } from './agent-tool-defs';
 export { angleVector, directionVector } from './agent-tool-motion';
 export { balanceBlockStructure, sanitizeAiSteps, validateRecognizerRefs } from './agent-tool-steps';
 export type { AgentToolPermission } from './agent-tool-permissions';
-export { toolControlsDevice } from './agent-tool-permissions';
+export { STOP_TOOLS, toolControlsDevice, toolNeedsInputLock } from './agent-tool-permissions';
 export { buildAgentContext } from './agent-tool-context';
 export { executeToolCall, hasActiveHold, releaseActiveHold } from './agent-tool-exec';

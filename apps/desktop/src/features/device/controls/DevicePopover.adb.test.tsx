@@ -27,7 +27,7 @@ it('高级刷新会扫描；重启需确认，成功后刷新', async () => {
   render(<DevicePopover />);
   vi.mocked(useDeviceStore.getState().scan).mockClear();
   await user.click(screen.getByRole('button', { name: '高级' }));
-  expect(screen.getByRole('button', { name: '手动输入 URI…' })).toBeDisabled();
+  expect(screen.getByPlaceholderText(/^搜索设备，或粘贴 URI/)).toBeEnabled();
   await user.click(screen.getByRole('button', { name: '刷新设备列表' }));
   expect(useDeviceStore.getState().scan).toHaveBeenCalledOnce();
   await user.click(screen.getByRole('button', { name: '高级' }));

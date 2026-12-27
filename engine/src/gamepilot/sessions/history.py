@@ -82,13 +82,17 @@ class HistoryService:
             for index, jpeg, width, height, ts in items
         ]
 
-    def _encode_jpeg(self, image: np.ndarray) -> bytes:
-        """编码成 JPEG 原始字节（缩到 jpeg_width）。返回空 bytes 表示编码失败。"""
+    def _encode_jpeg(
+        self, image: np.ndarray, *, max_width: int | None = None, quality: int | None = None
+    ) -> bytes:
+        """编码成 JPEG 原始字节（缩到 max_width / jpeg_width）。返回空 bytes 表示编码失败。"""
         height, width = image.shape[:2]
-        if self.session.jpeg_width > 0 and width > self.session.jpeg_width:
-            scale = self.session.jpeg_width / float(width)
+        limit = self.session.jpeg_width if max_width is None else max_width
+        jpeg_quality = self.session.jpeg_quality if quality is None else quality
+        if limit > 0 and width > limit:
+            scale = limit / float(width)
             image = cv2.resize(
-                image, (self.session.jpeg_width, max(1, int(height * scale))), interpolation=cv2.INTER_AREA
+                image, (limit, max(1, int(height * scale))), interpolation=cv2.INTER_AREA
             )
-        ok, buffer = cv2.imencode(".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), self.session.jpeg_quality])
+        ok, buffer = cv2.imencode(".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), jpeg_quality])
         return buffer.tobytes() if ok else b""

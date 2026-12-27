@@ -156,7 +156,14 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
         useDeviceStore.getState().setActive(result.deviceId);
       }
       set((current) => ({
-        links: { ...current.links, [result.deviceId]: { channel: result.channel, note: result.linkNote } },
+        links: {
+          ...current.links,
+          [result.deviceId]: {
+            channel: result.channel,
+            note: result.linkNote,
+            ...(result.capturePaused ? { capturePaused: true } : {}),
+          },
+        },
       }));
       applyWorkflowGraph(result.deviceId, result.graph, get().frames[result.deviceId], {
         applyStructure: false,
@@ -264,7 +271,8 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
     });
   },
 
-  setStreamPolicy: (deviceId, fps, pollFps) => applyStreamPolicy(deviceId, fps, pollFps),
+  setStreamPolicy: (deviceId, fps, pollFps, preview) =>
+    applyStreamPolicy(deviceId, fps, pollFps, preview),
 
   recordStep: (deviceId, action) => recordStepAction(set, get, deviceId, action),
   refreshCurrentWorkflow: () => refreshCurrentWorkflowAction(set, get),

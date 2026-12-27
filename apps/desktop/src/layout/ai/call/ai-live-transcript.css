@@ -1,0 +1,26 @@
+/* A caption edge fades only when more speech sits beyond that edge. */
+.ai-live-transcript-log {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.ai-live-transcript-log::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.ai-live-transcript-log[data-fade-top='true'][data-fade-bottom='false'] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 18px, #000 100%);
+  mask-image: linear-gradient(to bottom, transparent, #000 18px, #000 100%);
+}
+
+.ai-live-transcript-log[data-fade-top='false'][data-fade-bottom='true'] {
+  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 18px), transparent 100%);
+}
+
+.ai-live-transcript-log[data-fade-top='true'][data-fade-bottom='true'] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 18px, #000 calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent, #000 18px, #000 calc(100% - 18px), transparent 100%);
+}

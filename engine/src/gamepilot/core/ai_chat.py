@@ -16,9 +16,12 @@ from typing import Any
 
 import requests
 
+from .redact import redact_secrets
+
 DEFAULT_TIMEOUT = (10.0, 180.0)  # (连接, 读取)
 _CHAT_PATH = "/chat/completions"
 _MODELS_PATH = "/models"
+_REASONING_EFFORTS = {'low', 'medium', 'high', 'xhigh'}
 
 
 def _base(value: str) -> str:
@@ -54,6 +57,34 @@ def _headers(api_key: str) -> dict[str, str]:
     return headers
 
 
+def _apply_reasoning(
+    payload: dict[str, Any],
+    *,
+    effort: str | None,
+    base_url: str,
+    model: str,
+) -> None:
+    """把界面的推理等级转成 OpenAI 兼容请求字段。
+
+    - 空 / `auto`：什么都不发，跟随服务端默认；
+    - `off`：关闭思考。官方 DeepSeek 端点用 `thinking.type=disabled`；
+      其余 OpenAI 兼容网关用 `reasoning_effort=none`（实测转发
+      DeepSeek 的网关多数只认这个）；
+    - 其他等级：发 `reasoning_effort`（DeepSeek 的 xhigh 会映射到 high）。
+    """
+    value = (effort or '').strip().lower()
+    if not value or value == 'auto':
+        return
+    if value == 'off':
+        if 'deepseek.com' in (base_url or '').lower():
+            payload['thinking'] = {'type': 'disabled'}
+        else:
+            payload['reasoning_effort'] = 'none'
+        return
+    if value in _REASONING_EFFORTS:
+        payload['reasoning_effort'] = value
+
+
 
 def _parse_delta(payload: dict[str, Any]) -> tuple[str, str]:
     choice = (payload.get("choices") or [{}])[0] or {}
@@ -79,6 +110,7 @@ def stream_chat(
     max_tokens: int | None = None,
     tools: list[dict[str, Any]] | None = None,
     tool_choice: Any = None,
+    reasoning_effort: str | None = None,
 ) -> dict[str, Any]:
     """请求 `/chat/completions` 并逐段回调 `on_delta(content, reasoning)`。
 
@@ -98,6 +130,7 @@ def stream_chat(
         payload["tools"] = tools
         if tool_choice is not None:
             payload["tool_choice"] = tool_choice
+    _apply_reasoning(payload, effort=reasoning_effort, base_url=base_url, model=model)
 
     content_parts: list[str] = []
     reasoning_parts: list[str] = []
@@ -117,7 +150,7 @@ def stream_chat(
 
     with response:
         if response.status_code >= 400:
-            body = response.text[:400].strip()
+            body = redact_secrets(response.text[:400].strip(), (api_key,))
             raise RuntimeError(f"AI 服务返回 {response.status_code}：{body or response.reason}")
         # 有些兼容服务忽略 stream=true，直接回整段 JSON
         content_type = (response.headers.get("Content-Type") or "").lower()
@@ -220,7 +253,8 @@ def list_models(*, base_url: str, api_key: str) -> list[str]:
     except requests.RequestException as exc:
         raise RuntimeError(f"连不上 AI 服务：{exc}") from exc
     if response.status_code >= 400:
-        raise RuntimeError(f"AI 服务返回 {response.status_code}：{response.text[:300]}")
+        body = redact_secrets(response.text[:300], (api_key,))
+        raise RuntimeError(f"AI 服务返回 {response.status_code}：{body}")
     try:
         data = response.json()
     except ValueError as exc:
@@ -256,11 +290,17 @@ class ChatJobs:
         if event is not None:
             event.set()
 
+    def cancel_all(self) -> int:
+        """取消所有正在跑的 AI 会话请求，返回取消的请求数。"""
+        with self._lock:
+            events = list(self._stop.values())
+        for event in events:
+            event.set()
+        return len(events)
+
     def finish(self, request_id: str) -> None:
         with self._lock:
             self._stop.pop(request_id, None)
 
 
 __all__ = ["ChatJobs", "chat_url", "list_models", "models_url", "stream_chat"]
-
-

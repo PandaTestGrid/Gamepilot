@@ -1,0 +1,401 @@
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "memory_follow_screen",
+      "description": "把内存修改器附加到当前画面选中的 Windows 窗口进程（自动跟随画面，不需要单独选进程）。做任何读取/扫描/写入前先调用它。",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "memory_list_modules",
+      "description": "列出当前画面进程的内存模块（模块名、基址、大小），可按名称过滤。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "filter": {
+            "type": "string",
+            "description": "按模块名过滤，不填返回全部"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "memory_read",
+      "description": "读取当前画面进程内存。目标可以是 address，或 module+offset+offsets；type 为 int8/uint8/int16/uint16/int32/uint32/int64/uint64/float/double/bytes/string/wstring。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "十六进制地址，例如 0x7ff6a1234560"
+          },
+          "module": {
+            "type": "string",
+            "description": "模块名，与 offset/offsets 一起使用"
+          },
+          "offset": {
+            "type": "string",
+            "description": "模块基址偏移，十六进制"
+          },
+          "offsets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "指针链偏移数组，依次解引用后相加"
+          },
+          "type": {
+            "type": "string"
+          },
+          "length": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1048576
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "memory_write",
+      "description": "写入当前画面进程内存并自动读回验证。目标可以是 address，或 module+offset+offsets；坐标通常是 float/double。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "十六进制地址，例如 0x7ff6a1234560"
+          },
+          "module": {
+            "type": "string",
+            "description": "模块名，与 offset/offsets 一起使用"
+          },
+          "offset": {
+            "type": "string",
+            "description": "模块基址偏移，十六进制"
+          },
+          "offsets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "指针链偏移数组，依次解引用后相加"
+          },
+          "type": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string",
+            "description": "要写入的值，数值/浮点/十六进制字节串/字符串"
+          },
+          "length": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1048576
+          }
+        },
+        "required": [
+          "type",
+          "value"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "memory_scan_first",
+      "description": "首次扫描当前画面进程的某数值（只支持数值类型）。可指定 module 缩小范围；结果保留在插件里供 memory_scan_next 继续筛选。坐标/位置优先试 float/double，血量/金币等整数试 int32/uint32。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          },
+          "module": {
+            "type": "string"
+          },
+          "alignment": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8
+          }
+        },
+        "required": [
+          "type",
+          "value"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "memory_scan_next",
+      "description": "在上一次扫描结果上再次筛选：exact/equals 等于、changed 已变化、unchanged 未变化、increased 变大、decreased 变小、greater 大于、less 小于。让游戏状态改变后用 changed/increased/decreased 缩小候选。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "exact",
+              "changed",
+              "unchanged",
+              "increased",
+              "decreased",
+              "greater",
+              "less"
+            ]
+          },
+          "value": {
+            "type": "string",
+            "description": "exact/greater/less 时必填"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "memory_scan_unknown",
+      "description": "未知值快照扫描：不知道初始数值时使用。只支持数值类型，先对当前画面进程做快照（默认最多 512MB 可写内存，可指定 module 或 maxScanMb）；随后让状态改变，再用 memory_scan_next 的 changed/increased/decreased 等筛选。坐标优先用 float/double。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "module": {
+            "type": "string"
+          },
+          "maxScanMb": {
+            "type": "integer",
+            "minimum": 16,
+            "maximum": 1024
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "memory_scan_reset",
+      "description": "清空当前内存扫描结果。",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "memory_pointer_scan",
+      "description": "从一个目标地址反向搜索指针链，返回 模块+偏移 -> 指针偏移 的链，供写入稳定地址或 memory_read/memory_write 使用。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "maxDepth": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5
+          },
+          "maxOffset": {
+            "type": "string"
+          },
+          "maxScanMb": {
+            "type": "integer",
+            "minimum": 16,
+            "maximum": 1024
+          }
+        },
+        "required": [
+          "address"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "memory_aob_scan",
+      "description": "按字节特征码扫描内存，支持 ?? 通配，例如 \"48 8B ?? ?? 89\"。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "pattern": {
+            "type": "string"
+          },
+          "module": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pattern"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "memory_freeze",
+      "description": "把某个类型/目标的值持续冻结为指定值（默认 id=ai），用于坐标、血量等会持续变化的值。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "十六进制地址，例如 0x7ff6a1234560"
+          },
+          "module": {
+            "type": "string",
+            "description": "模块名，与 offset/offsets 一起使用"
+          },
+          "offset": {
+            "type": "string",
+            "description": "模块基址偏移，十六进制"
+          },
+          "offsets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "指针链偏移数组，依次解引用后相加"
+          },
+          "target": {
+            "type": "object",
+            "properties": {
+              "address": {
+                "type": "string",
+                "description": "十六进制地址，例如 0x7ff6a1234560"
+              },
+              "module": {
+                "type": "string",
+                "description": "模块名，与 offset/offsets 一起使用"
+              },
+              "offset": {
+                "type": "string",
+                "description": "模块基址偏移，十六进制"
+              },
+              "offsets": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "指针链偏移数组，依次解引用后相加"
+              }
+            },
+            "additionalProperties": false
+          },
+          "type": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          },
+          "length": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1048576
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "value"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "memory_unfreeze",
+      "description": "取消一个 AI 内存冻结项。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "request_user_action",
+      "description": "当你需要用户在游戏里手动完成一个动作（例如移动角色、改变状态、点击界面），或需要用户确认/选择下一步后再继续时调用。调用后对话会暂停，界面会显示你给出的提示和按钮，等待用户点击或回复后工具才返回。需要等待用户操作时必须调用本工具，不要只用文字说明后直接结束回复。options 只放可直接作为完整回答的选项；需要用户输入具体数值/文字时，不要放“已填写在回复里”这类按钮，直接让用户输入并发送。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "description": "显示给用户的提示：需要用户完成什么动作，或选择什么"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "按钮选项，例如 [\"已完成\",\"取消\"]；不填默认 [\"已完成\",\"取消\"]"
+          }
+        },
+        "required": [
+          "prompt"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+]

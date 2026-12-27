@@ -2,7 +2,7 @@
  * 设置弹窗（Cursor Settings 那种：左边分类、右边内容）。
  *
  * 标题栏的齿轮按钮打开；只放"真的有用"的项：
- *   - 通用：面板显隐（左/右/控制台/内容浏览器）
+ *   - 通用：面板显隐（左/右/控制台）
  *   - 布局：一键预设 + 恢复默认（比例会被记住）
  *   - 引擎：当前状态 + 自检 / 重启（原来顶部条上的引擎入口搬到这里）
  *   - 关于：版本与技术栈
@@ -15,6 +15,7 @@ import {
   Info,
   Keyboard,
   LayoutGrid,
+  Mic,
   ScrollText,
   Settings as SettingsIcon,
   SlidersHorizontal,
@@ -31,18 +32,20 @@ import { JevModelSettings } from '@/layout/settings/JevModelSettings';
 import { GameProfileSettings } from '@/layout/settings/GameProfileSettings';
 import { SkillSettings } from '@/layout/settings/SkillSettings';
 import { AuditSettings } from '@/layout/settings/AuditSettings';
+import { VoiceSettings } from '@/layout/settings/VoiceSettings';
 import { applyLayoutView, DEFAULT_LAYOUT_VIEW } from '@/layout/shell/layout-view';
 import { applyLayoutPreset, LAYOUT_PRESETS, resetLayouts } from '@/layout/shell/layout-specs';
 import { useEngineStore } from '@/stores/engine.store';
 import { useUiStore } from '@/stores/ui.store';
 import { cn } from '@/lib/utils';
 
-type SettingsTab = 'extensions' | 'general' | 'layout' | 'yoloe' | 'models' | 'action' | 'jev' | 'profiles' | 'skills' | 'audit' | 'engine' | 'about';
+type SettingsTab = 'extensions' | 'general' | 'layout' | 'yoloe' | 'models' | 'voice' | 'action' | 'jev' | 'profiles' | 'skills' | 'audit' | 'engine' | 'about';
 
 const TABS: ReadonlyArray<{ id: SettingsTab; label: string; icon: ReactNode }> = [
   { id: 'general', label: '通用', icon: <SlidersHorizontal className="size-3.5" strokeWidth={1.75} /> },
   { id: 'layout', label: '布局', icon: <LayoutGrid className="size-3.5" strokeWidth={1.75} /> },
   { id: 'models', label: 'AI 模型', icon: <Bot className="size-3.5" strokeWidth={1.75} /> },
+  { id: 'voice', label: '语音', icon: <Mic className="size-3.5" strokeWidth={1.75} /> },
   { id: 'extensions', label: '扩展', icon: <Cpu className="size-3.5" strokeWidth={1.75} /> },
   { id: 'yoloe', label: '本地 YOLOE', icon: <Cpu className="size-3.5" strokeWidth={1.75} /> },
   { id: 'action', label: '操作模型', icon: <Keyboard className="size-3.5" strokeWidth={1.75} /> },
@@ -88,11 +91,9 @@ export function SettingsDialog(): ReactNode {
   const rightPaneOpen = useUiStore((state) => state.rightPaneOpen);
   const dockOpen = useUiStore((state) => state.dockOpen);
   const dockTab = useUiStore((state) => state.dockTab);
-  const materialOpen = useUiStore((state) => state.materialOpen);
   const toggleLeftPane = useUiStore((state) => state.toggleLeftPane);
   const toggleRightPane = useUiStore((state) => state.toggleRightPane);
   const toggleDock = useUiStore((state) => state.toggleDock);
-  const setMaterialOpen = useUiStore((state) => state.setMaterialOpen);
   const engineStatus = useEngineStore((state) => state.status);
   const engineInfo = useEngineStore((state) => state.info);
   const missingMethods = useEngineStore((state) => state.missingMethods);
@@ -178,13 +179,13 @@ export function SettingsDialog(): ReactNode {
                 <p className="pb-1 text-[10px] text-faint">面板显隐（和标题栏右侧那三枚开关同步）</p>
                 <ToggleRow
                   label="左侧栏"
-                  hint="画面 + 内容浏览器（项目树 / 素材网格）"
+                  hint="画面投屏"
                   checked={leftPaneOpen}
                   onChange={toggleLeftPane}
                 />
                 <ToggleRow
                   label="右侧栏"
-                  hint="工作区：项目树 / 工作流列表"
+                  hint="工作区 / 素材 / 扩展 / 模型训练 / 目标跟随 / 地图"
                   checked={rightPaneOpen}
                   onChange={toggleRightPane}
                 />
@@ -194,16 +195,11 @@ export function SettingsDialog(): ReactNode {
                   checked={dockOpen && dockTab === 'console'}
                   onChange={() => toggleDock('console')}
                 />
-                <ToggleRow
-                  label="内容浏览器"
-                  hint="投屏下面那一格（项目 + 素材）"
-                  checked={materialOpen}
-                  onChange={() => setMaterialOpen(!materialOpen)}
-                />
               </>
             ) : null}
 
             {tab === 'models' ? <AiModelSettings /> : null}
+            {tab === 'voice' ? <VoiceSettings /> : null}
             {tab === 'extensions' ? <ExtensionSettings /> : null}
 
             {tab === 'yoloe' ? <YoloeModelSettings /> : null}

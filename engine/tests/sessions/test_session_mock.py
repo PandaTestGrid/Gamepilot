@@ -17,6 +17,7 @@ import pytest
 
 from gamepilot.core.geometry import Rect
 from gamepilot.core.recognizer import OcrRecognizer, TemplateRecognizer
+from gamepilot.devices.capture_state import CapturePausedError
 from gamepilot.devices.synthetic_test import BUTTON, LOGO, SyntheticController
 from gamepilot.project import Project
 from gamepilot.session import DeviceSession
@@ -124,6 +125,52 @@ def test_capture_failure_notifies_once_then_recovers(monkeypatch: pytest.MonkeyP
         assert [method for method, _ in events].count("device.failed") == 1
         assert [method for method, _ in events].count("device.recovered") == 1
         assert session.capture_error is None
+    finally:
+        session.stop()
+
+
+def test_capture_pause_keeps_connection_and_never_publishes_cached_frames(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    controller = SyntheticController()
+    controller.connect()
+    original = controller.screenshot
+    minimized = threading.Event()
+    attempts = 0
+    events: list[str] = []
+
+    def screenshot() -> Any:
+        nonlocal attempts
+        if minimized.is_set():
+            attempts += 1
+            raise CapturePausedError("目标窗口已最小化")
+        return original()
+
+    monkeypatch.setattr(controller, "screenshot", screenshot)
+    session = DeviceSession(
+        "synthetic:test-1",
+        controller,
+        Project(root=str(tmp_path)).ensure(),
+        lambda method, _: events.append(method),
+        fps=20.0,
+    )
+    try:
+        session.start()
+        assert _wait(lambda: session.index > 0)
+        minimized.set()
+        assert _wait(lambda: "device.capture.paused" in events)
+        index = session.index
+        assert _wait(lambda: attempts >= 2)
+        assert session.started and session.capture_paused
+        assert session.index == index
+        assert session.last_frame is None and session._latest_frame is None
+        assert events.count("device.capture.paused") == 1
+        assert "device.failed" not in events
+
+        minimized.clear()
+        assert _wait(lambda: "device.recovered" in events)
+        assert not session.capture_paused
+        assert session.index > index and session.last_frame is not None
     finally:
         session.stop()
 

@@ -7,9 +7,15 @@ import { useDeviceStore } from '@/stores/device.store';
 import { useEventStore } from '@/stores/event.store';
 import { useGraphStore } from '@/stores/graph.store';
 import { reportSessionError } from '@/stores/session/access';
+import { useSidebarViewStore } from '@/stores/sidebar-view.store';
 
 import { currentWorkflowRoot, noWorkflowHint, sessionReady } from './context';
 import type { UIGet, UISet, UiState } from './types';
+
+/** 录制入口从画布/模块打开时，把右栏切到素材页，录完的新素材直接出现在眼前。 */
+function revealMaterialsView(): void {
+  useSidebarViewStore.getState().select('materials');
+}
 
 export function createRecordingActions(
   set: UISet,
@@ -65,9 +71,11 @@ export function createRecordingActions(
       recordActionMode: false,
       draft: null,
       materialOpen: true,
+      rightPaneOpen: true,
       // 要从画面栏拖/框/点：左栏收着的话用户会以为按钮没反应
       leftPaneOpen: true,
     });
+    revealMaterialsView();
     useGraphStore.getState().selectNode(stepId);
     reportSessionError(null);
     useEventStore.getState().append(activeId, 'action_executed', {
@@ -97,9 +105,11 @@ export function createRecordingActions(
       recordActionMode: false,
       draft: null,
       materialOpen: true,
+      rightPaneOpen: true,
       // 要从画面栏拖/框/点：左栏收着的话用户会以为按钮没反应
       leftPaneOpen: true,
     });
+    revealMaterialsView();
     useGraphStore.getState().selectNode(stepId);
     reportSessionError(null);
     useEventStore.getState().append(activeId, 'action_executed', {
@@ -131,9 +141,11 @@ export function createRecordingActions(
       controlMode: true,
       draft: null,
       materialOpen: true,
+      rightPaneOpen: true,
       // 要从画面栏拖/框/点：左栏收着的话用户会以为按钮没反应
       leftPaneOpen: true,
     });
+    revealMaterialsView();
     useGraphStore.getState().selectNode(stepId);
     reportSessionError(null);
     useEventStore.getState().append(activeId, 'action_executed', {
@@ -159,14 +171,18 @@ export function createRecordingActions(
       pendingFlowRecStepId: stepId,
       pendingFlowRecSlot: slot ?? null,
       pendingPolicyRec: null,
+      pendingFlowClickRegionStepId: null,
+      pendingFlowClickCoordStepId: null,
       pendingFlowSwipeStepId: null,
       recordKind: 'template',
       recordMode: 'marquee',
       recordActionMode: false,
       materialOpen: true,
+      rightPaneOpen: true,
       // 要从画面栏拖/框/点：左栏收着的话用户会以为按钮没反应
       leftPaneOpen: true,
     });
+    revealMaterialsView();
     useGraphStore.getState().selectNode(stepId);
     reportSessionError(null);
     useEventStore.getState().append(activeId, 'action_executed', {
@@ -190,14 +206,18 @@ export function createRecordingActions(
       pendingPolicyRec: { nodeId, slot },
       pendingFlowRecStepId: null,
       pendingFlowRecSlot: null,
+      pendingFlowClickRegionStepId: null,
+      pendingFlowClickCoordStepId: null,
       pendingFlowSwipeStepId: null,
       recordKind: 'template',
       recordMode: 'marquee',
       recordActionMode: false,
       materialOpen: true,
+      rightPaneOpen: true,
       // 要从画面栏拖/框/点：左栏收着的话用户会以为按钮没反应
       leftPaneOpen: true,
     });
+    revealMaterialsView();
     reportSessionError(null);
     useEventStore.getState().append(activeId, 'action_executed', {
       message: '录制识别器：在画面栏拖框选 → 填名称 → 确定，将自动填入本策略节点',
@@ -238,9 +258,11 @@ export function createRecordingActions(
       pendingFlowClickCoordStepId: null,
       pendingFlowSwipeStepId: null,
       materialOpen: true,
+      rightPaneOpen: true,
       // 要从画面栏拖/框/点：左栏收着的话用户会以为按钮没反应
       leftPaneOpen: true,
     });
+    revealMaterialsView();
     if (options?.stepId) {
       useGraphStore.getState().selectNode(options.stepId);
     }

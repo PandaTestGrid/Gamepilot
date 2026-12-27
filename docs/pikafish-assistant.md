@@ -1,5 +1,7 @@
 # 中国象棋辅助（Pikafish）
 
+> 旧扩展平台的实现记录；新扩展契约见 [plugin-system.md](plugin-system.md)。
+
 宿主内置视图 `pikafish.assistant.v1` + 本地模型组件 `pikafish-uci`。组件是「Python 包壳 + 官方 Pikafish UCI 引擎 + NNUE」，
 由用户安装扩展 ZIP 时一并装入；主程序不内置引擎、NNUE 或象棋模型。
 

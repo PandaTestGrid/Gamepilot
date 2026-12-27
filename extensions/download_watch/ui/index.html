@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>下载进度监视</title>
+  <style>
+    :root {
+      color-scheme: dark light;
+      --canvas: #141820;
+      --track: #283442;
+      --ink: #e2eaf3;
+      --dim: #a3b1c3;
+      --signal: #44bfec;
+      --alert: #f2bb79;
+    }
+    @media (prefers-color-scheme: light) {
+      :root { --canvas: #f6f8fb; --track: #dbe4ee; --ink: #182839; --dim: #445a6d; --signal: #00799f; --alert: #884800; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--canvas); color: var(--ink); font: 13px/1.45 system-ui, sans-serif; }
+    main { max-width: 36rem; padding: 14px; margin: auto; }
+    header, .reading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    header span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    button { flex: none; padding: 5px 9px; border: 1px solid var(--track); border-radius: 4px; background: var(--track); color: var(--ink); font: inherit; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: default; }
+    button:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
+    .reading { margin: 16px 0 6px; align-items: baseline; }
+    #percent { font: 600 20px/1 ui-monospace, Consolas, monospace; }
+    #status { color: var(--dim); text-align: right; overflow-wrap: anywhere; }
+    #status[data-warning] { color: var(--alert); }
+    .track { height: 8px; position: relative; overflow: hidden; border-radius: 3px; background: var(--track); }
+    .fill { height: 100%; width: 0; background: var(--signal); }
+    .track::after { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(90deg, transparent 0 calc(10% - 1px), var(--canvas) calc(10% - 1px) 10%); }
+    dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 10px 0 0; }
+    dt { color: var(--dim); }
+    dd { margin: 2px 0 0; font-family: ui-monospace, Consolas, monospace; }
+  </style>
+</head>
+<body>
+  <main>
+    <header><span id="device">未连接安卓设备</span><button id="toggle" type="button" disabled>开始监视</button></header>
+    <div class="reading"><span id="percent">—</span><span id="status" role="status"></span></div>
+    <div class="track" id="meter" role="progressbar" aria-label="下载进度" aria-valuetext="未知">
+      <div class="fill" id="fill"></div>
+    </div>
+    <dl>
+      <div><dt>进度变化</dt><dd id="rate">—</dd></div>
+      <div><dt>预计剩余</dt><dd id="eta">—</dd></div>
+    </dl>
+  </main>
+  <script>
+    (() => {
+      const bridge = window.gamepilot;
+      const ui = Object.fromEntries(['device', 'toggle', 'percent', 'status', 'meter', 'fill', 'rate', 'eta']
+        .map(key => [key, document.getElementById(key)]));
+      let activeDevice = null;
+      let run = null;
+      let timer = null;
+      let pending = false;
+
+      function status(message, warning = false) {
+        if (ui.status.textContent !== message) ui.status.textContent = message;
+        ui.status.toggleAttribute('data-warning', warning);
+      }
+
+      function readings(percent, rate = null, eta = null) {
+        ui.percent.textContent = percent === null ? '—' : percent.toFixed(1) + '%';
+        ui.fill.style.width = (percent ?? 0) + '%';
+        if (percent === null) {
+          ui.meter.removeAttribute('aria-valuenow');
+          ui.meter.setAttribute('aria-valuetext', '未知');
+        } else {
+          ui.meter.setAttribute('aria-valuenow', percent);
+          ui.meter.removeAttribute('aria-valuetext');
+        }
+        ui.rate.textContent = rate === null ? '—' : rate.toFixed(1) + '%/分';
+        ui.eta.textContent = eta === null ? '—' : eta < 60 ? eta + ' 秒' : Math.floor(eta / 60) + ' 分 ' + eta % 60 + ' 秒';
+      }
+
+      function updateButton() {
+        ui.toggle.textContent = run ? '停止监视' : '开始监视';
+        ui.toggle.disabled = !activeDevice || (pending && !run);
+      }
+
+      function stop(message) {
+        run = null;
+        clearTimeout(timer);
+        updateButton();
+        status(message);
+      }
+
+      async function sample(current) {
+        pending = true;
+        try {
+          const result = await bridge.invoke('sample', { deviceId: current.deviceId });
+          if (run !== current) return;
+          const now = performance.now();
+          const percent = result.percent;
+          if (percent === null) {
+            if (++current.misses >= 2) {
+              current.samples = [];
+              current.high = null;
+              readings(null);
+              status(current.seen ? '进度条已消失' : '未识别到进度条');
+            }
+            return;
+          }
+          current.misses = 0;
+          current.seen = true;
+          if (current.high === null || percent < current.high - 2) {
+            current.samples = [];
+            current.high = percent;
+            current.changedAt = now;
+          } else if (percent >= current.high + 0.3) {
+            current.high = percent;
+            current.changedAt = now;
+          }
+          current.samples = current.samples.filter(([at]) => now - at <= 60000);
+          current.samples.push([now, percent]);
+          const [earliest, baseline] = current.samples[0];
+          const rate = now - earliest >= 6000 ? Math.max(0, (percent - baseline) * 60000 / (now - earliest)) : null;
+          const stalled = now - current.changedAt >= 180000;
+          readings(percent, stalled ? 0 : rate, !stalled && rate > 0.05 ? Math.ceil((100 - percent) * 60 / rate) : null);
+          status(stalled ? '进度长时间未变' : '监视中', stalled);
+        } catch (error) {
+          if (run !== current) return;
+          readings(null);
+          current.samples = [];
+          current.high = null;
+          current.misses = 0;
+          status(error instanceof Error ? error.message : '读取设备画面失败', true);
+        } finally {
+          pending = false;
+          updateButton();
+          if (run === current) timer = setTimeout(() => sample(current), 3000);
+        }
+      }
+
+      function setDevice({ device }) {
+        const next = device && ['android', 'emulator'].includes(device.kind) ? device : null;
+        if (next?.id !== activeDevice?.id) {
+          stop('');
+          readings(null);
+        }
+        activeDevice = next;
+        ui.device.textContent = next?.name ?? '未连接安卓设备';
+        updateButton();
+      }
+
+      ui.toggle.addEventListener('click', () => {
+        if (run) return stop('已停止');
+        if (!activeDevice || pending) return;
+        run = { deviceId: activeDevice.id, misses: 0, samples: [], high: null, seen: false };
+        updateButton();
+        readings(null);
+        status('读取中');
+        void sample(run);
+      });
+      if (bridge) {
+        setDevice(bridge.context);
+        const unsubscribe = bridge.onContextChanged(setDevice);
+        window.addEventListener('pagehide', () => { stop(''); unsubscribe(); }, { once: true });
+      }
+    })();
+  </script>
+</body>
+</html>

@@ -15,6 +15,8 @@ export interface PolicyGetResult {
   /** 磁盘上的 policy.json 绝对路径（没有工作流时为空串） */
   readonly path: string;
   readonly policy: unknown;
+  /** 当前工作流类型；旧引擎不返回时为空。非 policy 时编辑器不应落盘。 */
+  readonly workflowType?: string;
 }
 
 export interface PolicySaveResult {

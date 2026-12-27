@@ -5,8 +5,12 @@
  */
 import {
   deviceKey,
+  deviceScroll,
   deviceSwipe,
+  deviceTap,
+  deviceText,
   deviceTouch,
+  deviceUiSnapshot,
   fetchFrameDataUrl,
   graphGet,
   graphSave,
@@ -21,6 +25,10 @@ import {
   workflowCreate,
   type GraphPayload,
 } from '@/lib/rpc';
+import { startAndroidApp } from '@/lib/rpc/android';
+import { executePluginTool } from './plugin-tool-exec';
+import { executePluginPanelTool, type PluginPanelContext } from './plugin-panel-tools';
+import { listDeviceApps } from '@/lib/rpc/device-apps';
 import { useDeviceStore } from '@/stores/device.store';
 import { graphForDevice, useGraphStore } from '@/stores/graph.store';
 import { useLibraryStore } from '@/stores/library.store';
@@ -28,6 +36,11 @@ import { validateFlowSteps } from '@/lib/flow/flow-structure';
 import type { Scene } from '@/lib/ai/skills';
 import { saveKeyboardMapping } from '@/lib/ai/keyboard-mapping';
 import { runKeyboardControl } from '@/lib/ai/keyboard-control';
+import { normalizePressKey } from '@/lib/ai/key-normalization';
+import { validatePointerArgs } from './pointer-coordinates';
+import { waitForDelegatedActions } from './delegated-actions';
+import { runWindowsKeyboardControl } from '@/lib/ai/windows-keyboard-control';
+import { showAiCursorForTool } from '@/lib/window/ai-cursor';
 import { useAgentMemoryStore } from '@/stores/agentMemory.store';
 import { useAgentSceneStore } from '@/stores/agentScene.store';
 import { useGameProfileStore } from '@/stores/gameProfile.store';
@@ -39,6 +52,19 @@ import { angleVector, directionVector } from './agent-tool-motion';
 import { balanceBlockStructure, sanitizeAiSteps, validateRecognizerRefs } from './agent-tool-steps';
 import { asNumber, asText, sleep } from './agent-tool-utils';
 import { CONTROL_TOOLS, WORKFLOW_TOOLS, type AgentToolPermission } from './agent-tool-permissions';
+import {
+  ANDROID_KEY_LABELS,
+  IOS_KEY_LABELS,
+  devicePlatform,
+  matchAndroidApp,
+  parseAndroidKeyArgs,
+  parseIosKeyArgs,
+  parseLaunchAppArgs,
+  parseMacosShortcutArgs,
+  parseMouseScrollArgs,
+  parseSwipeDirectionArgs,
+  parseWindowsShortcutArgs,
+} from './live-device-tools';
 
 
 function activeDeviceId(): string {
@@ -73,6 +99,7 @@ interface MoveHold {
   angle: number;
   strength: number;
   startedAt: number;
+  owner?: string;
 }
 
 /** 当前是否有一次 move_start 还没 move_stop（跨工具调用的持续移动）。 */
@@ -90,7 +117,7 @@ export async function releaseActiveHold(): Promise<string | null> {
   }
   moveHold = null;
   try {
-    await deviceTouch(hold.deviceId, 'up', hold.x, hold.y);
+    await deviceTouch(hold.deviceId, 'up', hold.x, hold.y, hold.owner);
   } catch {
     // 设备断链时尽力而为，不能因此卡住会话
   }
@@ -204,37 +231,57 @@ export async function executeToolCall(
   call: ToolCall,
   permission: AgentToolPermission = 'full',
   signal?: AbortSignal,
+  context: { readonly deviceInputOwner?: string; readonly delegated?: boolean; readonly pluginPanel?: PluginPanelContext } = {},
 ): Promise<ToolOutcome> {
   if (signal?.aborted) throw new Error('工具已取消');
   const name = call.function.name;
+  const inputOwner = context.deviceInputOwner;
   if (permission === 'readonly' && (CONTROL_TOOLS.has(name) || WORKFLOW_TOOLS.has(name))) {
     throw new Error(
-      `当前是「只读」权限：${name} 会操作设备/修改工作流，已拒绝。切到「控制」或「完全权限」再试。`,
+      `当前是「只读」权限：${name} 会操作设备、修改工作流或安装/执行插件，已拒绝。切到「控制」或「完全权限」再试。`,
     );
   }
   if (permission === 'control' && WORKFLOW_TOOLS.has(name)) {
-    throw new Error(`当前是「控制」权限：${name} 会修改工作流/模板，已拒绝。切到「完全权限」再试。`);
+    throw new Error(`当前是「控制」权限：${name} 会修改工作流/模板或安装/执行插件，已拒绝。切到「完全权限」再试。`);
   }
   let args: Record<string, unknown>;
-  if (name === 'configure_keyboard_mapping' || name === 'keyboard_control') {
+  if (name === 'configure_keyboard_mapping' || name === 'keyboard_control' || name === 'open_plugin' || name === 'test_plugin') {
+    const subject = name === 'open_plugin' || name === 'test_plugin' ? '插件工具' : '键盘工具';
     let parsed: unknown;
     try {
       parsed = JSON.parse(call.function.arguments);
     } catch {
-      throw new Error('键盘工具参数必须是有效JSON对象');
+      throw new Error(`${subject}参数必须是有效JSON对象`);
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
-      throw new Error('键盘工具参数必须是JSON对象');
+      throw new Error(`${subject}参数必须是JSON对象`);
     args = parsed as Record<string, unknown>;
   } else args = parseArgs(call.function.arguments);
+  validatePointerArgs(name, args);
+  const target = useDeviceStore.getState().activeId;
+  await showAiCursorForTool(name, args);
+  if (signal?.aborted) throw new Error('工具已取消');
+  if (inputOwner && target !== useDeviceStore.getState().activeId) throw new Error('当前设备已切换，未发送操作');
   switch (name) {
+    case 'open_plugin':
+    case 'test_plugin':
+      if (!context.pluginPanel || context.delegated) throw new Error('请先开启插件模式');
+      return executePluginPanelTool(name, args, context.pluginPanel);
+    case 'list_plugins':
+    case 'create_plugin':
+    case 'run_plugin':
+      return executePluginTool(name, args);
     case 'configure_keyboard_mapping':
       return { content: saveKeyboardMapping(args), label: '配置键盘映射', detail: '已保存游戏方案' };
     case 'keyboard_control':
       return {
-        content: await runKeyboardControl(args, signal),
+        content: await (
+          useDeviceStore.getState().devices.find((item) => item.id === activeDeviceId())?.kind === 'windows'
+            ? runWindowsKeyboardControl
+            : runKeyboardControl
+        )(args, signal, { owner: inputOwner }),
         label: '键盘控制',
-        detail: args.mode === 'mapped' ? '映射触屏' : '原生键盘',
+        detail: args.mode === 'mapped' ? '映射触屏' : '键盘事件',
       };
     case 'set_subtask': {
       const title = asText(args.title).trim() || '子任务';
@@ -272,6 +319,20 @@ export async function executeToolCall(
         roi: item.roi,
       }));
       const hits = recognizers.filter((item) => item.hit);
+      let ui:
+        | { supported: boolean; strategy?: string; elements: unknown[]; error?: string }
+        | undefined;
+      if (device?.kind === 'windows') {
+        try {
+          ui = await deviceUiSnapshot(deviceId);
+        } catch (error) {
+          ui = {
+            supported: false,
+            elements: [],
+            error: error instanceof Error ? error.message : String(error),
+          };
+        }
+      }
       const content = JSON.stringify(
         {
           device: device
@@ -279,6 +340,7 @@ export async function executeToolCall(
             : null,
           hits: hits.map((item) => item.label),
           recognizers,
+          ...(ui ? { windowsUi: ui } : {}),
         },
         null,
         2,
@@ -286,7 +348,7 @@ export async function executeToolCall(
       return {
         content,
         label: '分析画面',
-        detail: `${hits.length}/${recognizers.length} 个识别命中`,
+        detail: `${hits.length}/${recognizers.length} 个识别命中${ui?.elements.length ? ` · ${ui.elements.length} 个 UIA 控件` : ''}`,
         image,
       };
     }
@@ -301,10 +363,10 @@ export async function executeToolCall(
       const durationMs = Math.min(10_000, Math.max(50, asNumber(args.durationMs, 300)));
       const x = Math.min(1, Math.max(0, center.x + vector[0] * radius * strength));
       const y = Math.min(1, Math.max(0, center.y + vector[1] * radius * strength));
-      await deviceTouch(deviceId, 'down', center.x, center.y);
-      await deviceTouch(deviceId, 'move', x, y);
-      await sleep(durationMs);
-      await deviceTouch(deviceId, 'up', x, y);
+      await deviceTouch(deviceId, 'down', center.x, center.y, inputOwner);
+      await deviceTouch(deviceId, 'move', x, y, inputOwner);
+      await sleep(durationMs, signal);
+      await deviceTouch(deviceId, 'up', x, y, inputOwner);
       return {
         content: `已推摇杆 ${asText(args.direction)} ${durationMs}ms（力度 ${strength}）`,
         label: '推摇杆',
@@ -333,9 +395,17 @@ export async function executeToolCall(
       const strength = clamp(asNumber(args.strength, 1), 0.1, 1);
       const { center } = useKeyboardMapStore.getState();
       const target = joystickTarget(angle, strength);
-      await deviceTouch(deviceId, 'down', center.x, center.y);
-      await deviceTouch(deviceId, 'move', target.x, target.y);
-      moveHold = { deviceId, x: target.x, y: target.y, angle, strength, startedAt: Date.now() };
+      await deviceTouch(deviceId, 'down', center.x, center.y, inputOwner);
+      await deviceTouch(deviceId, 'move', target.x, target.y, inputOwner);
+      moveHold = {
+        deviceId,
+        x: target.x,
+        y: target.y,
+        angle,
+        strength,
+        startedAt: Date.now(),
+        owner: inputOwner,
+      };
       return {
         content: JSON.stringify({
           ok: true,
@@ -360,7 +430,7 @@ export async function executeToolCall(
       const angle = normalizeAngle(args.angle, moveHold.angle);
       const strength = clamp(asNumber(args.strength, moveHold.strength), 0.1, 1);
       const target = joystickTarget(angle, strength);
-      await deviceTouch(deviceId, 'move', target.x, target.y);
+      await deviceTouch(deviceId, 'move', target.x, target.y, moveHold.owner);
       moveHold = { ...moveHold, x: target.x, y: target.y, angle, strength };
       return {
         content: JSON.stringify({
@@ -386,7 +456,13 @@ export async function executeToolCall(
       }
       const deviceId = activeDeviceId();
       moveHold = null;
-      await deviceTouch(hold.deviceId === deviceId ? deviceId : hold.deviceId, 'up', hold.x, hold.y);
+      await deviceTouch(
+        hold.deviceId === deviceId ? deviceId : hold.deviceId,
+        'up',
+        hold.x,
+        hold.y,
+        hold.owner,
+      );
       return {
         content: JSON.stringify({
           ok: true,
@@ -411,10 +487,10 @@ export async function executeToolCall(
       const { center } = useKeyboardMapStore.getState();
       const target = joystickTarget(angle, strength);
       const startedAt = Date.now();
-      await deviceTouch(deviceId, 'down', center.x, center.y);
-      await deviceTouch(deviceId, 'move', target.x, target.y);
-      await sleep(durationMs);
-      await deviceTouch(deviceId, 'up', target.x, target.y);
+      await deviceTouch(deviceId, 'down', center.x, center.y, inputOwner);
+      await deviceTouch(deviceId, 'move', target.x, target.y, inputOwner);
+      await sleep(durationMs, signal);
+      await deviceTouch(deviceId, 'up', target.x, target.y, inputOwner);
       return {
         content: JSON.stringify({
           ok: true,
@@ -439,7 +515,7 @@ export async function executeToolCall(
       const endY = clamp(startY + dy * scale, 0, 1);
       const durationMs = clamp(asNumber(args.durationMs, 300), 50, 2000);
       const startedAt = Date.now();
-      await deviceSwipe(deviceId, startX, startY, endX, endY, durationMs);
+      await deviceSwipe(deviceId, startX, startY, endX, endY, durationMs, inputOwner);
       return {
         content: JSON.stringify({
           ok: true,
@@ -457,7 +533,7 @@ export async function executeToolCall(
     case 'detect_stuck': {
       const deviceId = activeDeviceId();
       const before = await fetchFrameDataUrl(deviceId);
-      await sleep(Math.min(10_000, Math.max(200, asNumber(args.waitMs, 1200))));
+      await sleep(Math.min(10_000, Math.max(200, asNumber(args.waitMs, 1200))), signal);
       const after = await fetchFrameDataUrl(deviceId);
       const stuck = Boolean(before && after && before === after);
       return {
@@ -471,19 +547,55 @@ export async function executeToolCall(
     }
     case 'tap_and_verify': {
       const deviceId = activeDeviceId();
+      const device = useDeviceStore.getState().devices.find((item) => item.id === deviceId);
       const x = Math.min(1, Math.max(0, asNumber(args.x)));
       const y = Math.min(1, Math.max(0, asNumber(args.y)));
+      const button = args.button === 'right' ? 'right' : 'left';
       const before = await fetchFrameDataUrl(deviceId);
-      await useSessionStore.getState().tap(deviceId, x, y);
-      await sleep(Math.min(10_000, Math.max(200, asNumber(args.waitMs, 800))));
+      const snapshot = async () => {
+        if (device?.kind !== 'windows') return null;
+        try {
+          return await deviceUiSnapshot(deviceId);
+        } catch {
+          return null;
+        }
+      };
+      const beforeUi = await snapshot();
+      if (signal?.aborted || deviceId !== useDeviceStore.getState().activeId) throw new Error('点击已取消');
+      await deviceTap(deviceId, x, y, inputOwner, button);
+      await sleep(Math.min(10_000, Math.max(200, asNumber(args.waitMs, 800))), signal);
       const after = await fetchFrameDataUrl(deviceId);
-      const changed = Boolean(before && after && before !== after);
+      const afterUi = await snapshot();
+      const frameChanged = Boolean(before && after && before !== after);
+      const semanticAvailable = Boolean(
+        beforeUi?.supported &&
+          afterUi?.supported &&
+          (beforeUi.elements.length > 0 || afterUi.elements.length > 0),
+      );
+      const uiChanged = semanticAvailable
+        ? JSON.stringify(beforeUi?.elements) !== JSON.stringify(afterUi?.elements)
+        : null;
+      const changed = semanticAvailable ? uiChanged : frameChanged;
+      const evidence = semanticAvailable
+        ? uiChanged
+          ? 'UIA 控件状态发生变化'
+          : 'UIA 控件未变化'
+        : frameChanged
+          ? '仅检测到画面像素变化，可能来自光标或动画'
+          : '画面未变化';
       return {
-        content: changed
-          ? `点击 (${x}, ${y}) 后画面有变化`
-          : `点击 (${x}, ${y}) 后画面没变化（可能没点到/按钮禁用/加载慢）`,
+        content: JSON.stringify({
+          x,
+          y,
+          button,
+          changed: Boolean(changed),
+          frameChanged,
+          uiChanged,
+          evidence,
+          note: 'changed=true 只证明观察对象变化，仍需核对命中了用户要求的控件；不要把“已点击”当作成功。',
+        }),
         label: '点击验证',
-        detail: changed ? '有反应' : '无反应',
+        detail: changed ? evidence : '无可信变化',
         ...(after ? { image: after } : {}),
       };
     }
@@ -495,8 +607,8 @@ export async function executeToolCall(
       } catch {
         // 没在跑也无所谓
       }
-      await deviceKey(deviceId, preset === 'home' ? 'home' : 'back');
-      await sleep(Math.min(10_000, Math.max(200, asNumber(args.waitMs, 1200))));
+      await deviceKey(deviceId, preset === 'home' ? 'home' : 'back', inputOwner);
+      await sleep(Math.min(10_000, Math.max(200, asNumber(args.waitMs, 1200))), signal);
       if (preset === 'restart_run') {
         await runStart(deviceId);
       }
@@ -519,8 +631,13 @@ export async function executeToolCall(
       }
       const x = Math.min(1, Math.max(0, asNumber(args.x)));
       const y = Math.min(1, Math.max(0, asNumber(args.y)));
-      await deviceTouch(deviceId, phase as 'down' | 'move' | 'up', x, y);
-      return { content: `已触控 ${phase} (${x}, ${y})`, label: '触控', detail: `${phase} · ${x}, ${y}` };
+      await deviceTouch(deviceId, phase as 'down' | 'move' | 'up', x, y, inputOwner);
+      return {
+        content: `已触控 ${phase} (${x}, ${y})`,
+        label: '触控',
+        detail: `${phase} · ${x}, ${y}`,
+        touchHeld: phase !== 'up',
+      };
     }
     case 'run_background_task': {
       const deviceId = activeDeviceId();
@@ -528,14 +645,20 @@ export async function executeToolCall(
       if (!Array.isArray(actions) || actions.length === 0) {
         throw new Error('run_background_task 需要非空 actions 数组');
       }
+      if (context.delegated && !inputOwner) throw new Error('双工任务缺少设备输入权限');
       const result = await agentRun({
         deviceId,
+        ...(context.delegated ? { owner: inputOwner } : {}),
         actions: actions as never,
         repeat: Math.max(1, asNumber(args.repeat, 1)),
         intervalMs: Math.max(0, asNumber(args.intervalMs, 0)),
         maxDurationMs: Math.max(1000, asNumber(args.maxDurationMs, 600_000)),
         name: asText(args.name) || '后台任务',
       });
+      if (context.delegated) {
+        await waitForDelegatedActions(result.taskId, signal);
+        return { content: '委派动作已执行完毕，请核对画面', label: '委派动作结束', detail: result.taskId };
+      }
       return {
         content: `后台任务已启动：${result.taskId}（${actions.length} 个动作 × ${asNumber(args.repeat, 1)} 轮）`,
         label: '启动后台任务',
@@ -647,6 +770,7 @@ export async function executeToolCall(
       const timeoutMs = Math.min(120_000, Math.max(1000, asNumber(args.timeoutMs, 20_000)));
       const results: { ok: boolean; ms: number; steps: number; error: string }[] = [];
       for (let index = 0; index < runs; index += 1) {
+        if (signal?.aborted) throw new Error('评估已取消');
         const started = Date.now();
         await runStart(deviceId);
         let running = true;
@@ -656,7 +780,12 @@ export async function executeToolCall(
             running = false;
             break;
           }
-          await sleep(400);
+          try {
+            await sleep(400, signal);
+          } catch (error) {
+            await runStop(deviceId);
+            throw error;
+          }
         }
         if (running) {
           await runStop(deviceId);
@@ -706,8 +835,20 @@ export async function executeToolCall(
     }
     case 'stop_workflow_run': {
       const deviceId = activeDeviceId();
-      await runStop(deviceId);
-      return { content: '已停止快环工作流', label: '停止快环' };
+      const status = await runStatus(deviceId);
+      const roots = [...new Set(status.runningWorkflowRoots.filter(Boolean))];
+      if (roots.length === 0) {
+        return { content: '当前设备没有运行中的工作流', label: '停止快环', detail: '无' };
+      }
+      for (const root of roots) {
+        await runStop(deviceId, root);
+      }
+      const names = roots.map((root) => root.split(/[\\/]/).filter(Boolean).pop() || root);
+      return {
+        content: `已停止工作流：${names.join('、')}`,
+        label: '停止快环',
+        detail: names.join('、'),
+      };
     }
     case 'read_run_status': {
       const deviceId = activeDeviceId();
@@ -748,28 +889,150 @@ export async function executeToolCall(
       const deviceId = activeDeviceId();
       const x = asNumber(args.x);
       const y = asNumber(args.y);
-      await useSessionStore.getState().tap(deviceId, x, y);
-      return { content: `已点击 (${x}, ${y})`, label: '点击画面', detail: `${x}, ${y}` };
+      const button = args.button === 'right' ? 'right' : 'left';
+      await deviceTap(deviceId, x, y, inputOwner, button);
+      return {
+        content: `已${button === 'right' ? '右键' : ''}点击 (${x}, ${y})`,
+        label: button === 'right' ? '右键点击' : '点击画面',
+        detail: `${x}, ${y}`,
+      };
+    }
+    case 'type_text': {
+      const deviceId = activeDeviceId();
+      const text = asText(args.text);
+      if (!text) throw new Error('type_text 需要非空 text');
+      await deviceText(deviceId, text, inputOwner);
+      return {
+        content: `已向当前焦点输入 ${text.length} 个字符；请查看画面确认是否进入正确输入框`,
+        label: '输入文字',
+        detail: `${text.length} 字符`,
+      };
     }
     case 'swipe_screen': {
       const deviceId = activeDeviceId();
-      await useSessionStore
-        .getState()
-        .swipe(
-          deviceId,
-          asNumber(args.fromX),
-          asNumber(args.fromY),
-          asNumber(args.toX, 1),
-          asNumber(args.toY, 1),
-          asNumber(args.durationMs, 300),
-        );
+      await deviceSwipe(
+        deviceId,
+        asNumber(args.fromX),
+        asNumber(args.fromY),
+        asNumber(args.toX, 1),
+        asNumber(args.toY, 1),
+        asNumber(args.durationMs, 300),
+        inputOwner,
+      );
       return { content: '已滑动', label: '滑动画面' };
     }
     case 'press_key': {
       const deviceId = activeDeviceId();
-      const key = asText(args.key);
-      await deviceKey(deviceId, key);
+      const device = useDeviceStore.getState().devices.find((item) => item.id === deviceId);
+      const key = normalizePressKey(device?.kind, asText(args.key));
+      await deviceKey(deviceId, key, inputOwner);
       return { content: `已发送按键 ${key}`, label: '按键', detail: key };
+    }
+    case 'android_key': {
+      const deviceId = activeDeviceId();
+      const device = useDeviceStore.getState().devices.find((item) => item.id === deviceId);
+      if (devicePlatform(device) !== 'android') throw new Error('android_key 仅支持 Android 设备');
+      const key = parseAndroidKeyArgs(call.function.arguments);
+      await deviceKey(deviceId, key, inputOwner);
+      return {
+        content: JSON.stringify({ status: 'ok', action: key }),
+        label: `Android ${ANDROID_KEY_LABELS[key]}`,
+        detail: key,
+      };
+    }
+    case 'android_launch_app': {
+      const deviceId = activeDeviceId();
+      const device = useDeviceStore.getState().devices.find((item) => item.id === deviceId);
+      if (devicePlatform(device) !== 'android') throw new Error('android_launch_app 仅支持 Android 设备');
+      const query = parseLaunchAppArgs(call.function.arguments);
+      const { apps } = await listDeviceApps(deviceId);
+      const match = matchAndroidApp(apps, query);
+      if (match.kind === 'missing') {
+        throw new Error(`没有找到应用「${query}」；请使用已安装应用的名称或包名`);
+      }
+      if (match.kind === 'ambiguous') {
+        const names = match.apps
+          .slice(0, 5)
+          .map((app) => `${app.name ?? app.packageName}（${app.packageName}）`)
+          .join('、');
+        throw new Error(`「${query}」匹配到多个应用：${names}；请说具体名称或包名`);
+      }
+      await startAndroidApp(deviceId, match.app.packageName);
+      const name = match.app.name || match.app.packageName;
+      return {
+        content: `已发送启动请求：${name}（${match.app.packageName}）；请查看画面确认应用已打开`,
+        label: '启动应用',
+        detail: name,
+      };
+    }
+    case 'swipe_direction': {
+      const deviceId = activeDeviceId();
+      const swipe = parseSwipeDirectionArgs(call.function.arguments);
+      await deviceSwipe(
+        deviceId,
+        swipe.x1,
+        swipe.y1,
+        swipe.x2,
+        swipe.y2,
+        swipe.durationMs,
+        inputOwner,
+      );
+      return {
+        content: JSON.stringify({ status: 'ok', direction: swipe.direction, durationMs: swipe.durationMs }),
+        label: `向${swipe.label}滑动`,
+        detail: `${swipe.direction} · ${swipe.durationMs}ms`,
+      };
+    }
+    case 'windows_shortcut': {
+      const deviceId = activeDeviceId();
+      const device = useDeviceStore.getState().devices.find((item) => item.id === deviceId);
+      if (devicePlatform(device) !== 'windows') throw new Error('windows_shortcut 仅支持 Windows 窗口');
+      const shortcut = parseWindowsShortcutArgs(call.function.arguments);
+      await deviceKey(deviceId, shortcut.keys, inputOwner);
+      return {
+        content: JSON.stringify({ status: 'ok', action: shortcut.action, keys: shortcut.keys }),
+        label: `Windows ${shortcut.label}`,
+        detail: shortcut.keys,
+      };
+    }
+    case 'ios_key': {
+      const deviceId = activeDeviceId();
+      const device = useDeviceStore.getState().devices.find((item) => item.id === deviceId);
+      if (devicePlatform(device) !== 'ios') throw new Error('ios_key 仅支持 iOS 设备');
+      const key = parseIosKeyArgs(call.function.arguments);
+      await deviceKey(deviceId, key, inputOwner);
+      return {
+        content: JSON.stringify({ status: 'ok', action: key }),
+        label: `iOS ${IOS_KEY_LABELS[key]}`,
+        detail: key,
+      };
+    }
+    case 'macos_shortcut': {
+      const deviceId = activeDeviceId();
+      const device = useDeviceStore.getState().devices.find((item) => item.id === deviceId);
+      if (devicePlatform(device) !== 'macos') throw new Error('macos_shortcut 仅支持 macOS 窗口');
+      const shortcut = parseMacosShortcutArgs(call.function.arguments);
+      await deviceKey(deviceId, shortcut.keys, inputOwner);
+      return {
+        content: JSON.stringify({ status: 'ok', action: shortcut.action, keys: shortcut.keys }),
+        label: `macOS ${shortcut.label}`,
+        detail: shortcut.keys,
+      };
+    }
+    case 'mouse_scroll': {
+      const deviceId = activeDeviceId();
+      const device = useDeviceStore.getState().devices.find((item) => item.id === deviceId);
+      const platform = devicePlatform(device);
+      if (platform !== 'windows' && platform !== 'macos') {
+        throw new Error('mouse_scroll 仅支持 Windows 或 macOS 窗口');
+      }
+      const scroll = parseMouseScrollArgs(call.function.arguments);
+      await deviceScroll(deviceId, scroll.x, scroll.y, scroll.deltaX, scroll.deltaY, inputOwner);
+      return {
+        content: JSON.stringify({ status: 'ok', direction: scroll.direction, amount: scroll.amount }),
+        label: scroll.direction === 'up' ? '滚轮向上' : '滚轮向下',
+        detail: `${scroll.amount} 格`,
+      };
     }
     default:
       throw new Error(`未知工具：${name}`);

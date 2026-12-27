@@ -1,8 +1,8 @@
 /**
  * 右侧 AI 会话栏（Cursor 右侧 chat 的位置）。
  *
- * 输入区参考 Cursor：大圆角输入框（发消息 / 创建任务 / 指令 / @ 文件或对话），
- * 底部工具条 = ＋新对话 · 权限（完全权限 / 只读）· 模型切换 · 发送；
+ * 输入区参考 Cursor：大圆角输入框（发消息 / 创建任务 / 指令），
+ * 底部工具条 = ＋会话操作 · 权限（完全权限 / 只读）· 模型切换 · 发送；
  * 右上角不再是关闭 X，而是「历史会话抽屉」——列出之前的对话，点一条恢复。
  */
 import {
@@ -11,29 +11,41 @@ import {
   GitBranch,
   ScanSearch,
   Workflow,
-  ChevronDown,
-  ChevronRight,
   History,
   Loader2,
   Plus,
-  Send,
   ShieldCheck,
   Sparkles,
-  Square,
   Trash2,
-  Wrench,
   X,
 } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 
-import { ChatMarkdown } from '@/layout/ai/ChatMarkdown';
+import { AiModelPicker } from './composer/AiModelPicker';
+import { AiComposerMenu } from './composer/AiComposerMenu';
+import { CatCompanionPane } from './companion/CatCompanionPane';
+import { AiComposerActiveModes } from './composer/AiComposerActiveModes';
+import { AiVoiceConversation } from './composer/AiVoiceConversation';
+import { AiLiveCall } from './call/AiLiveCall';
+import { AiTaskQueue } from './tasks/AiTaskQueue';
+import { AiTaskSendControls } from './tasks/AiTaskSendControls';
+import { useSlashCommands, type SlashCommandItem } from './composer/use-slash-commands';
+import { MessageView } from './messages/AiChatMessage';
+import { useScreenshotAttachment } from './composer/use-screenshot-attachment';
 import { IconGhostButton, PanelShell } from '@/layout/shell/PanelShell';
 import { ActionModelPanel } from '@/layout/action-model/ActionModelPanel';
 import { DemoReviewDialog } from '@/layout/dialogs/DemoReviewDialog';
+import { normalizeReasoningEffort, reasoningEffortLabel } from '@/lib/ai/reasoning';
+import { filterSlashCommands, matchSlashToken, removeSlashToken } from '@/lib/ai/slash-commands';
+import type { AgentTaskMode } from '@/lib/ai/agent-task-scheduler';
 import { cn } from '@/lib/utils';
 import { useAiModelsStore } from '@/stores/aiModels.store';
-import { useChatStore, type ChatMessage } from '@/stores/chat.store';
+import { useChatStore } from '@/stores/chat.store';
 import { useUiStore } from '@/stores/ui.store';
+import { useVoiceStore } from '@/stores/voice.store';
+import { useLiveVideoStore } from '@/stores/liveVideo.store';
+import { useDryRunStore } from '@/stores/dryRun.store';
+import { useToastStore } from '@/stores/toast.store';
 
 const SUGGESTIONS = [
   { title: '理解当前模块', prompt: '解释一下当前选中的模块', icon: ScanSearch },
@@ -41,171 +53,9 @@ const SUGGESTIONS = [
   { title: '搭建签到流程', prompt: '帮我搭一个登录签到工作流', icon: Workflow },
 ];
 
-function ThinkingBlock({
-  text,
-  streaming,
-}: {
-  readonly text: string;
-  readonly streaming: boolean;
-}): ReactNode {
-  const [open, setOpen] = useState(streaming);
-  if (!text) {
-    return null;
-  }
-  return (
-    <div className="mb-1.5 rounded-sm border border-line/70 bg-canvas/40">
-      <button
-        type="button"
-        onClick={() => setOpen((value) => !value)}
-        className="flex w-full items-center gap-1 px-1.5 py-1 text-left text-[10px] text-faint hover:text-dim"
-      >
-        {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
-        思考过程
-        {streaming ? <span className="ml-1 animate-pulse text-brand">…</span> : null}
-      </button>
-      {open ? (
-        <p className="max-h-48 overflow-auto whitespace-pre-wrap border-t border-line/60 px-2 py-1.5 text-[10px] leading-relaxed text-faint">
-          {text}
-        </p>
-      ) : null}
-    </div>
-  );
-}
+const ADD_MENU_ID = 'ai-composer-add-menu';
 
-function fieldText(value: unknown): string {
-  return typeof value === 'string' || typeof value === 'number' ? String(value) : '';
-}
-
-function ToolView({ message }: { readonly message: ChatMessage }): ReactNode {
-  const [expanded, setExpanded] = useState(false);
-  const tool = message.tool;
-  if (!tool) {
-    return null;
-  }
-  const text = message.text;
-  let parsed: { steps?: unknown[]; recognizers?: unknown[] } | null = null;
-  if (tool.name === 'read_workflow' && text.trim().startsWith('{')) {
-    try {
-      const raw = JSON.parse(text) as { steps?: unknown[]; recognizers?: unknown[] };
-      parsed = { steps: Array.isArray(raw.steps) ? raw.steps : [], recognizers: raw.recognizers ?? [] };
-    } catch {
-      parsed = null;
-    }
-  }
-  const expandable = !tool.image && text.length > 160;
-  const bodyClass = expanded ? 'max-h-72' : 'max-h-28';
-
-  return (
-    <div
-      data-testid="ai-tool-card"
-      className="mr-2 min-w-0 rounded-sm border border-line bg-panel px-2 py-1.5 text-[11px]"
-    >
-      <div className="flex items-center gap-1.5 text-dim">
-        {tool.status === 'running' ? (
-          <Loader2 className="size-3 animate-spin text-brand" />
-        ) : (
-          <Wrench className="size-3 shrink-0 text-brand" />
-        )}
-        <span className="min-w-0 truncate text-fg">{tool.label}</span>
-        {tool.detail ? (
-          <span className="min-w-0 truncate text-[10px] text-faint">· {tool.detail}</span>
-        ) : null}
-        <span className="flex-1" />
-        {tool.status === 'error' ? <span className="text-failed">失败</span> : null}
-      </div>
-      {tool.image ? (
-        <div className="mt-1.5 overflow-hidden rounded-sm border border-line/70 bg-black/20">
-          <img src={tool.image} alt="设备画面截图" className="max-h-52 w-full object-contain" />
-        </div>
-      ) : text && tool.status !== 'running' ? (
-        parsed ? (
-          <div
-            className={`mt-1 overflow-auto rounded-sm border border-line/60 bg-black/15 p-1.5 ${bodyClass}`}
-          >
-            <p className="mb-1 text-[10px] text-faint">
-              步骤 {parsed.steps?.length ?? 0} 个 · 识别器 {parsed.recognizers?.length ?? 0} 个
-            </p>
-            <div className="space-y-0.5">
-              {(parsed.steps ?? []).map((item, index) => {
-                const step = (item ?? {}) as {
-                  id?: unknown;
-                  type?: unknown;
-                  params?: Record<string, unknown>;
-                };
-                const rec = step.params?.rec;
-                return (
-                  <div key={`${String(step.id)}-${index}`} className="flex items-center gap-1.5 text-[10px]">
-                    <span className="w-4 shrink-0 text-right font-mono text-faint">{index + 1}</span>
-                    <span className="shrink-0 font-mono text-brand">{fieldText(step.type) || '?'}</span>
-                    <span className="min-w-0 truncate text-dim">{fieldText(step.id)}</span>
-                    {rec ? (
-                      <span className="min-w-0 truncate text-faint">· rec: {fieldText(rec)}</span>
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
-            {(parsed.recognizers?.length ?? 0) > 0 ? (
-              <div className="mt-1.5 flex flex-wrap gap-1">
-                {(parsed.recognizers ?? []).map((label) => (
-                  <span key={String(label)} className="rounded-sm bg-raised px-1 text-[10px] text-dim">
-                    {String(label)}
-                  </span>
-                ))}
-              </div>
-            ) : null}
-          </div>
-        ) : (
-          <pre
-            className={`mt-1 overflow-auto rounded-sm border border-line/60 bg-black/15 p-1.5 text-[10px] whitespace-pre-wrap break-words text-faint ${bodyClass}`}
-          >
-            {text}
-          </pre>
-        )
-      ) : null}
-      {expandable ? (
-        <button
-          type="button"
-          onClick={() => setExpanded((value) => !value)}
-          className="mt-1 text-[10px] text-brand hover:underline"
-        >
-          {expanded ? '收起' : '展开全部'}
-        </button>
-      ) : null}
-      {message.error ? <p className="mt-1 text-[10px] leading-snug text-failed">{message.error}</p> : null}
-    </div>
-  );
-}
-
-export function MessageView({ message }: { readonly message: ChatMessage }): ReactNode {
-  if (message.role === 'tool') {
-    return <ToolView message={message} />;
-  }
-  if (message.role === 'user') {
-    return (
-      <div className="ml-8 rounded-sm bg-active/60 px-2.5 py-1.5 text-[11px] leading-snug whitespace-pre-wrap text-fg">
-        {message.text}
-      </div>
-    );
-  }
-  return (
-    <div className="mr-1 rounded-sm border border-line bg-panel/60 px-2.5 py-1.5">
-      <ThinkingBlock text={message.reasoning} streaming={message.streaming} />
-      {message.text ? (
-        <ChatMarkdown text={message.text} />
-      ) : message.streaming ? (
-        <span className="inline-flex items-center gap-1 text-[11px] text-faint">
-          <span className="size-1.5 animate-pulse rounded-full bg-brand" />
-          思考中…
-        </span>
-      ) : null}
-      {message.streaming && message.text ? (
-        <span className="ml-0.5 inline-block h-3 w-0.5 animate-pulse bg-brand align-text-bottom" />
-      ) : null}
-      {message.error ? <p className="mt-1 text-[11px] leading-snug text-failed">{message.error}</p> : null}
-    </div>
-  );
-}
+export { MessageView } from './messages/AiChatMessage';
 
 export function AiChatPane(): ReactNode {
   const toggleSettings = useUiStore((state) => state.toggleSettings);
@@ -220,31 +70,143 @@ export function AiChatPane(): ReactNode {
   const setPermission = useChatStore((state) => state.setPermission);
   const streaming = useChatStore((state) => state.streamingId !== null);
   const busy = useChatStore((state) => state.busy);
+  const activeTask = useChatStore((state) => state.tasks.active);
+  const submitTask = useChatStore((state) => state.submitTask);
   const subtask = useChatStore((state) => state.subtask);
   const models = useAiModelsStore((state) => state.models);
   const activeId = useAiModelsStore((state) => state.activeId);
   const setActive = useAiModelsStore((state) => state.setActive);
+  const setReasoningEffort = useAiModelsStore((state) => state.setReasoningEffort);
+  const recording = useVoiceStore((state) => state.recording);
+  const transcribing = useVoiceStore((state) => state.transcribing);
+  const finishListening = useVoiceStore((state) => state.stopRecordingAndSend);
+  const dryRun = useDryRunStore((state) => state.enabled);
+  const toggleDryRun = useDryRunStore((state) => state.toggle);
+  const continuous = useVoiceStore((state) => state.continuous);
+  const analyser = useVoiceStore((state) => state.analyser);
+  const toggleContinuous = useVoiceStore((state) => state.toggleContinuous);
+  const liveActive = useLiveVideoStore((state) => state.active);
+  const liveStart = useLiveVideoStore((state) => state.start);
   const [draft, setDraft] = useState('');
+  const [pluginMode, setPluginMode] = useState(false);
+  const [menuIndex, setMenuIndex] = useState(0);
+  const [slashDismissedDraft, setSlashDismissedDraft] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [paneMode, setPaneMode] = useState<'chat' | 'action'>('chat');
+  const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [paneMode, setPaneMode] = useState<'chat' | 'action' | 'cat'>('chat');
   const listRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const { screenshot, capturingScreenshot, clearScreenshot, captureScreenshot, handlePaste } =
+    useScreenshotAttachment(() => inputRef.current?.focus());
+  const addButtonRef = useRef<HTMLButtonElement>(null);
+  const addMenuRef = useRef<HTMLDivElement>(null);
+  const voiceConversationActive = recording || transcribing || continuous;
+  const slash = useMemo(() => matchSlashToken(draft), [draft]);
+  const slashCommands = useSlashCommands(pluginMode, dryRun);
+  const slashMatches = useMemo(
+    () => slash ? filterSlashCommands(slashCommands, slash.query) : [],
+    [slash, slashCommands],
+  );
+  const menuOpen = Boolean(
+    !voiceConversationActive && (
+      addMenuOpen || (slash && slashDismissedDraft !== draft && slashMatches.length > 0)
+    ),
+  );
+  const menuItems = addMenuOpen ? slashCommands : slashMatches;
+  const menuActiveIndex = menuItems.length ? Math.min(menuIndex, menuItems.length - 1) : 0;
 
   useEffect(() => {
     const node = listRef.current;
     if (node) {
       node.scrollTop = node.scrollHeight;
     }
-  }, [messages]);
+  }, [messages, liveActive]);
 
-  const submit = (): void => {
-    if (busy) {
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const closeOutside = (event: PointerEvent): void => {
+      const target = event.target as Node | null;
+      if (addMenuRef.current?.contains(target)) return;
+      if (addMenuOpen) {
+        if (addButtonRef.current?.contains(target)) return;
+        setAddMenuOpen(false);
+        setSlashDismissedDraft(draft);
+        return;
+      }
+      if (inputRef.current?.contains(target)) return;
+      setSlashDismissedDraft(draft);
+    };
+    document.addEventListener('pointerdown', closeOutside);
+    return () => document.removeEventListener('pointerdown', closeOutside);
+  }, [addMenuOpen, draft, menuOpen]);
+
+  const closePluginMode = (): void => {
+    setPluginMode(false);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  };
+  const activeModeChips = (
+    <AiComposerActiveModes dryRun={dryRun} onDryRunOff={toggleDryRun}
+      onPluginModeOff={pluginMode ? closePluginMode : undefined} />
+  );
+
+  const selectComposerCommand = (item: SlashCommandItem): void => {
+    const prefix = !addMenuOpen && slash ? removeSlashToken(draft, slash) : draft;
+    setAddMenuOpen(false);
+    setSlashDismissedDraft(null);
+    setMenuIndex(0);
+
+    if (item.kind === 'new-chat') {
+      setDraft('');
+      clearScreenshot();
+      newChat();
+      requestAnimationFrame(() => inputRef.current?.focus());
       return;
     }
-    send(draft);
+    if (item.kind === 'plugin-mode') {
+      setDraft(prefix);
+      setPluginMode(true);
+      requestAnimationFrame(() => inputRef.current?.focus());
+      return;
+    }
+    if (item.kind === 'screenshot') {
+      setDraft(prefix);
+      captureScreenshot();
+      return;
+    }
+    if (item.kind === 'dry-run') {
+      setDraft(prefix);
+      toggleDryRun();
+      requestAnimationFrame(() => inputRef.current?.focus());
+      return;
+    }
+  };
+
+  const submit = (mode: AgentTaskMode = 'queue'): void => {
+    if (!draft.trim() && !screenshot) return;
+    const receipt = submitTask({
+      text: draft,
+      ...(screenshot ? { images: [screenshot] } : {}),
+      ...(pluginMode ? { pluginMode: true } : {}),
+      targetId: mode === 'queue' ? undefined : activeTask?.id,
+    }, mode);
+    if (receipt.status === 'rejected') {
+      useToastStore.getState().push(receipt.message, undefined, 'error');
+      return;
+    }
     setDraft('');
+    clearScreenshot();
   };
 
   const activeModel = models.find((item) => item.id === activeId) ?? models[0] ?? null;
+  const reasoningEffort = normalizeReasoningEffort(activeModel?.reasoningEffort);
+  const startVoiceConversation = (): void => {
+    setAddMenuOpen(false);
+    toggleContinuous();
+  };
+  const startLiveCall = (): void => {
+    setAddMenuOpen(false);
+    void liveStart();
+  };
   const stats = useMemo(() => {
     const userTurns = messages.filter((message) => message.role === 'user').length;
     const steps = messages.filter((message) => message.role === 'tool').length;
@@ -253,9 +215,9 @@ export function AiChatPane(): ReactNode {
 
   return (
     <PanelShell
-      title={paneMode === 'chat' ? 'AI 会话' : '操作模型'}
+      title={paneMode === 'chat' ? 'AI 会话' : paneMode === 'action' ? '操作模型' : '小猫'}
       actions={
-        paneMode === 'chat' ? (
+        paneMode === 'chat' && !liveActive ? (
           <>
             <IconGhostButton
               label="历史会话"
@@ -272,7 +234,10 @@ export function AiChatPane(): ReactNode {
         ) : undefined
       }
     >
-      <div className="@container relative flex h-full min-h-0 flex-col bg-canvas" data-testid="ai-chat-surface">
+      <div
+        className="@container relative flex h-full min-h-0 flex-col bg-canvas"
+        data-testid="ai-chat-surface"
+      >
         <div className="flex shrink-0 items-center gap-1 border-b border-line bg-panel px-2">
           <button
             type="button"
@@ -294,8 +259,25 @@ export function AiChatPane(): ReactNode {
           >
             操作模型
           </button>
+          <button
+            type="button"
+            onClick={() => setPaneMode('cat')}
+            disabled={liveActive}
+            className={cn(
+              '-mb-px border-b-2 px-2 py-1.5 text-badge transition-colors disabled:cursor-default disabled:opacity-40',
+              paneMode === 'cat' ? 'border-brand text-fg' : 'border-transparent text-dim hover:text-fg',
+            )}
+          >
+            小猫
+          </button>
         </div>
-        {paneMode === 'chat' ? (
+        {paneMode === 'action' ? (
+          <ActionModelPanel />
+        ) : liveActive ? (
+          <AiLiveCall />
+        ) : paneMode === 'cat' ? (
+          <CatCompanionPane />
+        ) : (
           <>
             {historyOpen ? (
               <>
@@ -370,7 +352,7 @@ export function AiChatPane(): ReactNode {
               </>
             ) : null}
 
-            <div ref={listRef} className="min-h-0 flex-1 space-y-2 overflow-auto p-2.5 select-text">
+            <div ref={listRef} className="min-h-0 flex-1 overflow-auto p-3 select-text">
               {messages.length === 0 ? (
                 <div className="flex min-h-full flex-col justify-center px-3 py-8">
                   <div className="mx-auto w-full max-w-[300px]">
@@ -424,22 +406,100 @@ export function AiChatPane(): ReactNode {
                   </div>
                 </div>
               ) : (
-                messages.map((message) => <MessageView key={message.id} message={message} />)
+                <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
+                  {messages.map((message) => <MessageView key={message.id} message={message} />)}
+                </div>
               )}
             </div>
 
-            {/* Cursor 式输入区：一个大圆角框，底部工具条 */}
-            <div className="shrink-0 border-t border-line bg-panel p-2" data-testid="ai-chat-composer">
-              <div className="rounded-sm border border-line bg-canvas px-2 py-1.5 focus-within:border-brand/70">
+            {/* 会话工具带与消息区使用同一宽度。 */}
+            <div
+              className="relative mx-auto w-full max-w-[49rem] shrink-0 border-t border-line bg-panel p-2"
+              data-testid="ai-chat-composer"
+            >
+              <AiTaskQueue />
+              <div className="rounded-sm border border-line bg-canvas px-2 py-2 focus-within:border-brand/70">
+                {capturingScreenshot || screenshot ? (
+                  <div className="mb-1.5 flex items-center gap-2">
+                    {screenshot ? (
+                      <div
+                        data-testid="ai-screenshot-attachment"
+                        className="relative h-14 w-24 shrink-0 overflow-hidden rounded-md border border-line bg-black/25"
+                      >
+                        <img
+                          src={screenshot}
+                          alt="待发送设备截图"
+                          className="h-full w-full object-contain"
+                        />
+                        {capturingScreenshot ? (
+                          <span className="absolute inset-0 grid place-items-center bg-canvas/60 text-brand">
+                            <Loader2 className="size-4 animate-spin motion-reduce:animate-none" />
+                          </span>
+                        ) : null}
+                        <button
+                          type="button"
+                          aria-label="移除截图"
+                          title="移除截图"
+                          onClick={() => {
+                            clearScreenshot();
+                            inputRef.current?.focus();
+                          }}
+                          className="absolute top-0.5 right-0.5 grid size-4 place-items-center rounded-full border border-line bg-canvas text-dim hover:text-fg focus-visible:outline-1 focus-visible:outline-brand"
+                        >
+                          <X className="size-2.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <div
+                        data-testid="ai-screenshot-loading"
+                        className="grid h-14 w-24 shrink-0 place-items-center rounded-md border border-line bg-black/25 text-brand"
+                      >
+                        <Loader2 className="size-4 animate-spin motion-reduce:animate-none" />
+                      </div>
+                    )}
+                  </div>
+                ) : null}
                 <textarea
+                  ref={inputRef}
                   data-testid="ai-chat-input"
                   value={draft}
+                  onPaste={handlePaste}
                   rows={2}
-                  placeholder="发消息或创建任务，/ 调用指令"
+                  placeholder={pluginMode ? '描述要创建的插件…' : '发消息或创建任务，/ 调用指令'}
                   spellCheck={false}
-                  onChange={(event) => setDraft(event.target.value)}
+                  aria-autocomplete="list"
+                  aria-controls={menuOpen ? ADD_MENU_ID : undefined}
+                  onChange={(event) => {
+                    setDraft(event.target.value);
+                    setMenuIndex(0);
+                    setSlashDismissedDraft(null);
+                    if (addMenuOpen) setAddMenuOpen(false);
+                  }}
                   onKeyDown={(event) => {
-                    if (event.key === 'Enter' && !event.shiftKey) {
+                    if (menuOpen && !addMenuOpen && !event.nativeEvent.isComposing) {
+                      if (event.key === 'ArrowDown') {
+                        event.preventDefault();
+                        setMenuIndex((menuActiveIndex + 1) % menuItems.length);
+                        return;
+                      }
+                      if (event.key === 'ArrowUp') {
+                        event.preventDefault();
+                        setMenuIndex((menuActiveIndex - 1 + menuItems.length) % menuItems.length);
+                        return;
+                      }
+                      if (event.key === 'Escape') {
+                        event.preventDefault();
+                        setSlashDismissedDraft(draft);
+                        return;
+                      }
+                      if (event.key === 'Enter' && !event.shiftKey) {
+                        event.preventDefault();
+                        const item = menuItems[menuActiveIndex];
+                        if (item) selectComposerCommand(item);
+                        return;
+                      }
+                    }
+                    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                       event.preventDefault();
                       submit();
                     }
@@ -447,90 +507,138 @@ export function AiChatPane(): ReactNode {
                   className="max-h-32 min-h-[36px] w-full resize-none bg-transparent text-badge text-fg outline-none placeholder:text-faint"
                 />
                 <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    data-testid="ai-new-chat"
-                    aria-label="新对话"
-                    title="新对话"
-                    onClick={() => newChat()}
-                    className="flex size-6 shrink-0 items-center justify-center rounded-full border border-line text-dim hover:bg-raised hover:text-fg"
-                  >
-                    <Plus className="size-3.5" />
-                  </button>
-                  <label
-                    title="完全权限：可改工作流/控制屏幕；只读：只允许看画面和读取"
-                    className="flex shrink-0 items-center gap-1 rounded-full border border-line px-1.5 py-0.5 text-[10px] text-dim"
-                  >
-                    <ShieldCheck className="size-3 shrink-0" />
-                    <select
-                      data-testid="ai-permission"
-                      aria-label="权限"
-                      value={permission}
-                      onChange={(event) => {
-                        const next = event.target.value;
-                        setPermission(
-                          next === 'readonly' ? 'readonly' : next === 'control' ? 'control' : 'full',
-                        );
-                      }}
-                      className="max-w-[4.5rem] min-w-0 bg-transparent text-[10px] text-dim outline-none"
-                    >
-                      <option value="readonly">只读</option>
-                      <option value="control">控制</option>
-                      <option value="full">完全权限</option>
-                    </select>
-                  </label>
-                  {models.length > 0 ? (
-                    <span className="ml-auto flex min-w-0 max-w-[9rem] items-center">
-                      <select
-                        data-testid="ai-model-select"
-                        aria-label="切换模型"
-                        title={activeModel?.label}
-                        value={activeModel?.id ?? ''}
-                        onChange={(event) => setActive(event.target.value)}
-                        className="w-full min-w-0 truncate rounded-sm border border-line bg-canvas px-1 py-0.5 text-[10px] text-dim focus:border-brand focus:outline-none"
+                  {voiceConversationActive ? (
+                    <>
+                      <AiVoiceConversation
+                        recording={recording}
+                        transcribing={transcribing}
+                        continuous={continuous}
+                        busy={busy}
+                        analyser={analyser}
+                        onStartConversation={startVoiceConversation}
+                        onStartDuplex={startLiveCall}
+                        onFinishListening={() => void finishListening()}
+                        onStopConversation={toggleContinuous}
+                      />
+                      {activeModeChips}
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        ref={addButtonRef}
+                        type="button"
+                        data-testid="ai-composer-add"
+                        aria-label="添加"
+                        aria-haspopup="menu"
+                        aria-expanded={menuOpen}
+                        aria-controls={menuOpen ? ADD_MENU_ID : undefined}
+                        title="添加"
+                        onClick={() => {
+                          if (addMenuOpen) {
+                            setAddMenuOpen(false);
+                            return;
+                          }
+                          setSlashDismissedDraft(draft);
+                          setAddMenuOpen(true);
+                          setMenuIndex(0);
+                        }}
+                        onKeyDown={(event) => {
+                          if (!addMenuOpen || !menuItems.length) return;
+                          if (event.key === 'ArrowDown') {
+                            event.preventDefault();
+                            setMenuIndex((menuActiveIndex + 1) % menuItems.length);
+                          } else if (event.key === 'ArrowUp') {
+                            event.preventDefault();
+                            setMenuIndex((menuActiveIndex - 1 + menuItems.length) % menuItems.length);
+                          } else if (event.key === 'Enter') {
+                            event.preventDefault();
+                            const item = menuItems[menuActiveIndex];
+                            if (item) selectComposerCommand(item);
+                          } else if (event.key === 'Escape') {
+                            event.preventDefault();
+                            setAddMenuOpen(false);
+                          }
+                        }}
+                        className={cn(
+                          'flex size-6 shrink-0 items-center justify-center rounded-full border border-line text-dim hover:bg-raised hover:text-fg',
+                          addMenuOpen && 'bg-raised text-fg',
+                        )}
                       >
-                        {models.map((model) => (
-                          <option key={model.id} value={model.id}>
-                            {model.label}
-                          </option>
-                        ))}
-                      </select>
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={toggleSettings}
-                      className="ml-auto shrink-0 text-[10px] text-pending hover:text-fg"
-                      title="到「设置 → AI 模型」添加模型"
-                    >
-                      未配置模型
-                    </button>
+                        <Plus className="size-3.5" />
+                      </button>
+                      <AiVoiceConversation
+                        recording={recording}
+                        transcribing={transcribing}
+                        continuous={continuous}
+                        busy={busy}
+                        analyser={analyser}
+                        onStartConversation={startVoiceConversation}
+                        onStartDuplex={startLiveCall}
+                        onFinishListening={() => void finishListening()}
+                        onStopConversation={toggleContinuous}
+                      />
+                      {activeModeChips}
+                      <label
+                        title="完全权限：可改工作流/控制屏幕；只读：只允许看画面和读取"
+                        className="flex shrink-0 items-center gap-1 rounded-full border border-line px-1.5 py-0.5 text-[10px] text-dim"
+                      >
+                        <ShieldCheck className="size-3 shrink-0" />
+                        <select
+                          data-testid="ai-permission"
+                          aria-label="权限"
+                          value={permission}
+                          onChange={(event) => {
+                            const next = event.target.value;
+                            setPermission(
+                              next === 'readonly' ? 'readonly' : next === 'control' ? 'control' : 'full',
+                            );
+                          }}
+                          className="max-w-[4.5rem] min-w-0 bg-transparent text-[10px] text-dim outline-none"
+                        >
+                          <option value="readonly">只读</option>
+                          <option value="control">控制</option>
+                          <option value="full">完全权限</option>
+                        </select>
+                      </label>
+                      {models.length > 0 ? (
+                        <AiModelPicker
+                          models={models}
+                          activeId={activeModel?.id ?? null}
+                          effort={reasoningEffort}
+                          onSelectModel={setActive}
+                          onSelectEffort={(effort) => {
+                            if (activeModel) {
+                              setReasoningEffort(activeModel.id, effort);
+                            }
+                          }}
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={toggleSettings}
+                          className="ml-auto shrink-0 text-[10px] text-pending hover:text-fg"
+                          title="到「设置 → AI 模型」添加模型"
+                        >
+                          未配置模型
+                        </button>
+                      )}
+                    </>
                   )}
-                  {streaming ? (
-                    <button
-                      type="button"
-                      data-testid="ai-chat-stop"
-                      aria-label="停止生成"
-                      title="停止生成"
-                      onClick={cancel}
-                      className="flex size-7 shrink-0 items-center justify-center rounded-full border border-line text-dim hover:text-fg"
-                    >
-                      <Square className="size-3 fill-current" strokeWidth={1.75} />
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      data-testid="ai-chat-send"
-                      aria-label="发送"
-                      disabled={!draft.trim()}
-                      onClick={submit}
-                      className="flex size-7 shrink-0 items-center justify-center rounded-full bg-brand text-[#0b0d12] hover:opacity-90 disabled:opacity-40"
-                    >
-                      <Send className="size-3.5" strokeWidth={2} />
-                    </button>
-                  )}
+                  <AiTaskSendControls busy={busy || streaming} hasDraft={Boolean(draft.trim() || screenshot)}
+                    canSteer={Boolean(activeTask?.steerable && !activeTask.stopping && !activeTask.owner)}
+                    taskId={activeTask?.id} submit={submit} stop={cancel} stopLabel={streaming ? '停止生成' : '停止任务'} />
                 </div>
               </div>
+              {menuOpen ? (
+                <AiComposerMenu
+                  id={ADD_MENU_ID}
+                  menuRef={addMenuRef}
+                  items={menuItems}
+                  activeIndex={menuActiveIndex}
+                  onHover={setMenuIndex}
+                  onSelect={selectComposerCommand}
+                />
+              ) : null}
               <div className="mt-1 flex items-center gap-2 overflow-hidden px-1 text-[10px] whitespace-nowrap text-faint">
                 <Bot className="size-3 shrink-0" />
                 <span className="shrink-0">
@@ -549,13 +657,12 @@ export function AiChatPane(): ReactNode {
                 {activeModel ? (
                   <span className="hidden max-w-[9rem] shrink-0 truncate @[380px]:inline">
                     · {activeModel.model || '服务端默认模型'}
+                    {reasoningEffort !== 'auto' ? ` · ${reasoningEffortLabel(reasoningEffort)}` : ''}
                   </span>
                 ) : null}
               </div>
             </div>
           </>
-        ) : (
-          <ActionModelPanel />
         )}
         <DemoReviewDialog />
       </div>

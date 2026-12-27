@@ -56,7 +56,6 @@ from .android_catalog import (
 )
 from .android_catalog import connect_local_emulators as _catalog_connect_local_emulators
 from .base import (
-    SUPPORTED_KEYS,
     Controller,
     Size,
     register,
@@ -576,18 +575,22 @@ class AndroidController(Controller):
         "back": 4,
         "home": 3,
         "recents": 187,
+        "menu": 82,
         "power": 26,
         "volume_up": 24,
         "volume_down": 25,
+        "volume_mute": 164,
         "enter": 66,
         "delete": 67,
     }
 
     def press(self, name: str) -> None:
         """按一个功能键（back/home/recents/power/volume_up/volume_down/enter/delete）。"""
-        keycode = self.KEYCODES.get(name) if name in SUPPORTED_KEYS else None
+        normalized = name.strip().lower()
+        name = {"backspace": "delete", "del": "delete", "return": "enter"}.get(normalized, normalized)
+        keycode = self.KEYCODES.get(name)
         if keycode is None:
-            raise ValueError(f"不支持的按键: {name}（可用: {', '.join(sorted(SUPPORTED_KEYS))}）")
+            raise ValueError(f"不支持的按键: {name}（可用: {', '.join(sorted(self.KEYCODES))}）")
         self._validate_scrcpy_target(force=True)
         channel = self._require_control()
         try:

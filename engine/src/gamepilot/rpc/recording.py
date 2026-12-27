@@ -22,9 +22,13 @@ from ..protocol import (
     METHOD_RECORDING_FIND_DUPLICATES,
     METHOD_RECORDING_FRAME_AT,
     METHOD_RECORDING_META,
+    METHOD_RECORDING_SCREENSHOT,
     METHOD_RECORDING_START,
     METHOD_RECORDING_STOP,
     METHOD_RECORDING_THUMB_AT,
+    METHOD_RECORDING_VIDEO_START,
+    METHOD_RECORDING_VIDEO_STATUS,
+    METHOD_RECORDING_VIDEO_STOP,
 )
 from ..sessions.recording_duplicates import validate_threshold
 from ..sessions.recordings import THUMB_EDGE_DEFAULT, THUMB_EDGE_MAX, THUMB_EDGE_MIN
@@ -124,6 +128,27 @@ def register(server: RpcServer, manager: SessionManager) -> None:
         recording_id = require_str(params, "recordingId")
         threshold = validate_threshold(params.get("threshold"))
         return resolve_recording_session(manager, device_id, recording_id).find_recording_duplicates(recording_id, threshold)
+
+    @server.method(METHOD_RECORDING_SCREENSHOT)
+    def _recording_screenshot(params: dict[str, Any]) -> dict[str, Any]:
+        return manager.get(require_str(params, "deviceId")).save_screenshot(require_str(params, "path"))
+
+    @server.method(METHOD_RECORDING_VIDEO_START)
+    def _recording_video_start(params: dict[str, Any]) -> dict[str, Any]:
+        fps = params.get("fps", 15)
+        if isinstance(fps, bool) or not isinstance(fps, int) or not 5 <= fps <= 30:
+            raise ValueError("fps 必须是 5 到 30 之间的整数")
+        return manager.get(require_str(params, "deviceId")).start_video_recording(
+            require_str(params, "path"), fps,
+        )
+
+    @server.method(METHOD_RECORDING_VIDEO_STOP)
+    def _recording_video_stop(params: dict[str, Any]) -> dict[str, Any]:
+        return manager.get(require_str(params, "deviceId")).stop_video_recording()
+
+    @server.method(METHOD_RECORDING_VIDEO_STATUS)
+    def _recording_video_status(params: dict[str, Any]) -> dict[str, Any]:
+        return manager.get(require_str(params, "deviceId")).video_recording_status()
 
     @server.method(METHOD_RECORD_ACTION)
     def _record_action(params: dict[str, Any]) -> dict[str, Any]:

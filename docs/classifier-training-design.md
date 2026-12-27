@@ -630,7 +630,7 @@ interface RecognizerSettings {
 | R7 | GAP 头对位置不敏感（6/9 等） | 首版按实测规格；如混淆矩阵显示对称混淆，换展平头并重测 |
 | R8 | `YoloManager` 池每个模型一个 torch 进程（~1 GB），池上限 2 | `detectClassify` 只占定位器一个槽；分类器不占进程。保持 `OrderedDict` 池 ≤2 |
 | R9 | `extension.call` 走 Rust 默认 15 s（`engine.rs:417`），定位器冷启动可能超时（`vision.detect` 现状同样） | 建议斗地主设置页在选好模型后做一次预热调用；或在 `engine.rs` 超时表给 `extension.call` 放宽（只是超时配置，不是业务逻辑），需壳负责人确认 |
-| R10 | 工作区在迁移：`components/training` + `layout/ai-workspace`（未跟踪）与 `features/recognizers/training` + `features/ai-workspace`（暂存区）并存；引擎里还留着 `core/training_jobs.py`、`core/training_dataset.py`、`core/yolo_trainer.py` 与 `tests/test_training_jobs.py` 等旧副本（`rpc/training.py` 实际引用的是 `core/training/*`） | 各包只改本文列的路径；动手前先确认哪棵是权威；不要顺手清理 |
+| R10 | 训练模块曾有新旧两套目录。运行入口现在统一到 `components/training`、`layout/ai-workspace` 和引擎的 `core/training/`、`core/yolo/`，旧副本已清理 | 以 [模块导航](./module-layout.md) 为准，不再保留并行实现 |
 | R11 | 斗地主设置里按名字引用模型，模型被删后调用失败 | 已按现有错误路径显示；设置界面标记「模型不存在」 |
 | R12 | 训练是单任务锁：定位器与分类器要**先后**训练两次 | 首版接受；`定位 + 分类器` 的「接着训练分类器」快捷入口列 P2 |
 | R13 | 本次调研**未跑完整训练**：我只验证了导出与推理（随机权重的同结构模型），精度、训练耗时、定位器指标都是待实测 | 所有数字（精度/召回/YOLO 耗时）一律视为验收目标而非承诺 |

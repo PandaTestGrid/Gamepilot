@@ -2,6 +2,7 @@
 import { create } from 'zustand';
 
 import { devLog, templateImage } from '@/lib/rpc';
+import { getActiveWorkflowRoot } from '@/lib/workflow/workflow-active-root';
 
 export interface TemplateEntry {
   /** data URL；undefined 表示还没取到 */
@@ -69,7 +70,7 @@ export const useTemplateStore = create<TemplateState>()((set, get) => {
     generation.set(key, ticket);
     patch(key, known ? { url: known, loading: true } : { loading: true });
 
-    void templateImage(label, grayscale)
+    void templateImage(label, grayscale, getActiveWorkflowRoot() || undefined)
       .then((data) => {
         if (generation.get(key) !== ticket) {
           return; // 已经有更新的一次请求了，旧结果丢掉

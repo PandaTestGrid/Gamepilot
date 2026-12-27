@@ -1,0 +1,43 @@
+{
+  "manifestVersion": 2,
+  "apiVersion": 1,
+  "id": "gomoku",
+  "name": "五子棋辅助",
+  "version": "2.0.0",
+  "publisher": "GamePilot",
+  "description": "五子棋辅助",
+  "engines": {
+    "gamepilot": ">=0.2.0"
+  },
+  "platforms": [
+    "windows-x64"
+  ],
+  "runtime": {
+    "type": "python",
+    "entry": "backend.py"
+  },
+  "contributes": {
+    "views": [
+      {
+        "id": "main",
+        "title": "五子棋",
+        "kind": "web",
+        "entry": "ui/index.html"
+      }
+    ]
+  },
+  "checksums": {
+    "backend.py": "c1865c0e9b77243da4baa36f663afaa2267a0fea719e6ac1c754d16004add284",
+    "build_component.py": "28482e3d65dcf299c0ffe63a0acb8f28d24a632b1ce3ef887ebf4847d0eeb95f",
+    "build_extension.py": "e78a9e3d998a151bf55b1f7ffbdac084b1fc9d87270d9f1087779d65b8caea7e",
+    "component.zip": "4576e85a527acc8a72c9ebc14b3c87bef8654de0ae3439f9f424ae3325f97d60",
+    "config.toml": "3c3c016f0657c4ba01ddce01001b090e7edd5d66f956e14b7b5fc3fc1b610e7b",
+    "gomoku_rapfi/__init__.py": "e18a44a96721482989a485c92d003f54ee5b6135ec9361d7020f18a1d3add838",
+    "gomoku_rapfi/board.py": "250c3693394951c3ba7d0623f9efd5b93415f034cef1e5ef2c5a48a7fa3cfd82",
+    "gomoku_rapfi/piskvork.py": "9d9d9a7d58e5665e93ca133d3cb0f9e6cf84375e5f620f60526c96c96a07f8ff",
+    "gomoku_rapfi/runtime.py": "f02a68f8a33121e28dc9429f7a8dac97c4bb6f7ce542a0b993e6b0f3c1885917",
+    "README.md": "acf835a7668a974b06f1a98aced86606cd6f736b547e0a733317b4df0948171d",
+    "ui/index.html": "99d16818a6866051bf3576c36a3b347f2860545a6f244da5114b7108c1bafadc",
+    "worker.py": "6fc67f66bfffb58860767b3ed0934709ca2157b463005ed0179e7a9da47b53f0"
+  }
+}

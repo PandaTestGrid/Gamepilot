@@ -1,6 +1,6 @@
 import type { DockviewApi, SerializedDockview } from 'dockview-react';
 export const WORKSPACE_COMPONENT = 'workspace';
-export interface DockPanelDescriptor { id: string; title: string }
+export interface DockPanelDescriptor { id: string; title: string; initialWidth?: number; attachTo?: string }
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100000;
 
@@ -52,7 +52,8 @@ export function readWorkspaceLayout(storageKey: string, panels: readonly DockPan
 }
 export function addWorkspacePanel(api: DockviewApi, panel: DockPanelDescriptor): void {
   if (api.getPanel(panel.id)) return;
-  api.addPanel({ id: panel.id, title: panel.title, component: WORKSPACE_COMPONENT, renderer: 'onlyWhenVisible', position: { direction: 'right' } });
+  const position = panel.attachTo && api.getPanel(panel.attachTo) ? { referencePanel: panel.attachTo, direction: 'right' as const } : { direction: 'right' as const };
+  api.addPanel({ id: panel.id, title: panel.title, component: WORKSPACE_COMPONENT, renderer: 'onlyWhenVisible', position, ...(panel.initialWidth ? { initialWidth: panel.initialWidth } : {}) });
 }
 export function defaultWorkspaceLayout(api: DockviewApi, panels: readonly DockPanelDescriptor[]): void {
   api.clear();

@@ -5,6 +5,7 @@
  * 又不会反过来 import `session.store.ts`（那会重新制造模块环）。
  */
 import type { LoopProgress } from '@/lib/flow/flow-loop-progress';
+import type { StreamPreview } from '@/lib/device/stream-policy';
 import type { FramePayload, ProjectInfo } from '@/lib/rpc';
 import type { RecordDraft } from '@/types';
 
@@ -37,7 +38,7 @@ export interface SessionState {
   readonly breakpoints: Readonly<Record<string, readonly string[]>>;
   readonly ready: Readonly<Record<string, boolean>>;
   /** 投屏通道（Android scrcpy / iOS dvt / macOS quartz）与说明，底栏显示 */
-  readonly links: Readonly<Record<string, { channel: string; note: string }>>;
+  readonly links: Readonly<Record<string, { channel: string; note: string; capturePaused?: boolean }>>;
   /** 当前工作流（`project.get` 返回，RPC 名仍是 project） */
   readonly currentWorkflow: ProjectInfo | null;
   /** 正在切工作流 / 工作区：界面在「运行中」前转圈，避免热重载把停止态闪出来 */
@@ -113,7 +114,12 @@ export interface SessionState {
    * pollFps 只影响**本窗口**拉帧的节奏：画面弹到独立窗口后，主窗口仍要让引擎
    * 继续推（独立窗口在看），但自己不必再 30fps 拉字节解码 —— 传 0 即可。
    */
-  readonly setStreamPolicy: (deviceId: string, fps: number, pollFps?: number) => void;
+  readonly setStreamPolicy: (
+    deviceId: string,
+    fps: number,
+    pollFps?: number,
+    preview?: StreamPreview,
+  ) => void;
   /** 手动控制：轻触 / 滑动 / 功能键 */
   readonly tap: (deviceId: string, x: number, y: number) => Promise<void>;
   readonly swipe: (

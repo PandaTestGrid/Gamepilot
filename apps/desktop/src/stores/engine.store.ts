@@ -11,6 +11,7 @@ import { missingEngineMethods } from '@/lib/engine/engine-methods';
 import { engineStart, engineStop, onEngineNotification, ping, PROTOCOL_VERSION, rpc } from '@/lib/rpc';
 import { useDeviceStore } from '@/stores/device.store';
 import { sessionHandleOrNull } from '@/stores/session/access';
+import { useToastStore } from '@/stores/toast.store';
 
 export type EngineStatus = 'idle' | 'connecting' | 'ready' | 'error';
 
@@ -29,6 +30,27 @@ interface EngineState {
   readonly selfCheck: () => Promise<void>;
   readonly restart: () => Promise<void>;
   readonly init: () => Promise<() => void>;
+}
+
+function stoppedSummary(value: unknown): string[] {
+  const stopped = (value ?? {}) as {
+    workflows?: unknown;
+    policy?: unknown;
+    jev?: unknown;
+    backgroundTasks?: unknown;
+    aiChats?: unknown;
+  };
+  const parts: string[] = [];
+  if (Array.isArray(stopped.workflows) && stopped.workflows.length > 0) {
+    parts.push(`工作流 ${stopped.workflows.length} 个`);
+  }
+  if (Array.isArray(stopped.policy) && stopped.policy.length > 0) parts.push('策略');
+  if (Array.isArray(stopped.jev) && stopped.jev.length > 0) parts.push('Jev');
+  const backgroundTasks = Number(stopped.backgroundTasks ?? 0);
+  if (backgroundTasks > 0) parts.push(`后台任务 ${backgroundTasks} 个`);
+  const aiChats = Number(stopped.aiChats ?? 0);
+  if (aiChats > 0) parts.push('AI 回复');
+  return parts;
 }
 
 export const useEngineStore = create<EngineState>()((set) => {
@@ -116,6 +138,13 @@ export const useEngineStore = create<EngineState>()((set) => {
           set({
             missingMethods: missingEngineMethods(Array.isArray(methods) ? methods.map(String) : undefined),
           });
+        }
+        if (notification.method === 'safety.stop' || notification.method === 'safety.interrupt') {
+          const parts = stoppedSummary(notification.params.stopped);
+          if (parts.length > 0) {
+            const prefix = notification.method === 'safety.stop' ? '已急停' : '用户接管，已暂停';
+            useToastStore.getState().push(`${prefix}：${parts.join('、')}`, undefined, 'success');
+          }
         }
       });
       return unlisten;

@@ -25,6 +25,7 @@ export * from './training';
 export * from './classifiers';
 export * from './agent';
 export * from './ai';
+export * from './live-audio';
 export * from './action';
 export * from './datasets';
 export * from './nav';

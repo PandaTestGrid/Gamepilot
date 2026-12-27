@@ -2,10 +2,12 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RightColumn } from './RightColumn';
 import { useExtensionManager } from '@/features/extensions/extension-manager.store';
+import { DEFAULT_SIDEBAR_ORDER, useSidebarViewStore } from '@/stores/sidebar-view.store';
 
 vi.mock('@/features/library/WorkspaceLibraryPane', () => ({ WorkspaceLibraryPane: () => <div data-testid="workspace-tree">工作区树</div> }));
 vi.mock('@/features/extensions/ExtensionManagerPane', () => ({ ExtensionManagerPane: () => <div data-testid="extension-manager">扩展管理</div> }));
-beforeEach(() => { localStorage.clear(); useExtensionManager.setState({ open: false, side: 'left' }); });
+vi.mock('./ContentBrowserPane', () => ({ ContentBrowserPane: () => <div data-testid="materials-grid">素材网格</div> }));
+beforeEach(() => { localStorage.clear(); useExtensionManager.setState({ open: false, side: 'left' }); useSidebarViewStore.setState({ view: 'workspace', order: [...DEFAULT_SIDEBAR_ORDER] }); });
 
 describe('右侧面板切换', () => {
   it('默认工作区，点击扩展在同一栏切换，再切回工作区', () => {
@@ -35,6 +37,9 @@ describe('右侧面板切换', () => {
     const workspace = screen.getByRole('tab', { name: '工作区' });
     workspace.focus();
     fireEvent.keyDown(workspace, { key: 'ArrowRight' });
+    expect(screen.getByRole('tab', { name: '素材' })).toHaveFocus();
+    expect(screen.getByTestId('materials-grid')).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole('tab', { name: '素材' }), { key: 'ArrowRight' });
     expect(screen.getByRole('tab', { name: '扩展' })).toHaveFocus();
     fireEvent.keyDown(screen.getByRole('tab', { name: '扩展' }), { key: 'Home' });
     expect(workspace).toHaveFocus();

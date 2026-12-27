@@ -1,0 +1,35 @@
+{
+  "manifestVersion": 2,
+  "apiVersion": 1,
+  "id": "perfdeck",
+  "name": "PerfDeck 性能测试",
+  "version": "2.0.0",
+  "publisher": "GamePilot",
+  "description": "Android 性能采集与监控",
+  "engines": {
+    "gamepilot": ">=0.2.0"
+  },
+  "platforms": [
+    "windows-x64"
+  ],
+  "runtime": {
+    "type": "python",
+    "entry": "backend.py"
+  },
+  "contributes": {
+    "views": [
+      {
+        "id": "main",
+        "title": "性能测试",
+        "kind": "web",
+        "entry": "ui/index.html"
+      }
+    ]
+  },
+  "checksums": {
+    "backend.py": "70939ed4026d91e93a1ac834e3108c9c7d0f0256b5b14a6fd630e72add6afac0",
+    "component.zip": "929c60a4da669a32f5028d5eda619ca6d54203288e0f557292de94c462ea8cc8",
+    "README.md": "9bf325781342cc5f8daf3ee2f0ce9d8ab5a6a254a1c2bb7ad870a96bcb08e24c",
+    "ui/index.html": "d202e14fa977430b89fd6f2a913ff03c8d7af48499c4be05790eabc961089ad0"
+  }
+}

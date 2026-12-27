@@ -18,6 +18,11 @@ import { clickTargetMode } from '@/lib/flow/flow-click-params';
 import { isNormRect } from '@/lib/flow/flow-click-region';
 import { formatResolution } from '@/lib/format';
 import { devLog } from '@/lib/rpc';
+import {
+  cancelRemoteCapture,
+  completeRemoteCapture,
+  useRemoteCaptureStore,
+} from '@/lib/window/capture-bridge';
 import type { GesturePoint } from '@/lib/input/touch-gesture';
 import { simplifyTrack } from '@/lib/input/touch-gesture';
 import { cn } from '@/lib/utils';
@@ -30,7 +35,11 @@ import type { FlowStep } from '@/types';
 import { feedbackPointStyle, screenCursorClass } from './cursor';
 import { KeyboardJoystickOverlay } from './KeyboardJoystickOverlay';
 import { DetectionOverlay, OcrOverlay, SwipeTrail } from './overlays';
+import { CapturePausedBadge } from './CapturePausedBadge';
+import { deviceControlHint } from '@/features/device/controls/device-control-hint';
 import { CaptureRoiOverlay } from './CaptureRoiOverlay';
+import { DryRunOverlay } from './DryRunOverlay';
+import { AiScreenCursor } from './AiScreenCursor';
 import { useScreenPortalHostRef } from './screen-portal-host';
 
 const EMPTY_FLOW_STEPS: readonly FlowStep[] = [];
@@ -70,16 +79,21 @@ export function SingleScreen({
   deviceId,
   deviceName,
   resolution,
+  controls,
 }: {
   deviceId: string;
   deviceName: string;
   resolution: readonly [number, number] | null;
+  /** 画面下方帧信息栏右侧的导航控件（返回/桌面/最近任务）；与帧信息合并成一条。 */
+  controls?: ReactNode;
 }): ReactNode {
   const portalHostRef = useScreenPortalHostRef(deviceId);
   useKeyboardJoystick();
   useCameraKeyboard();
   const [mappingPanelHost, setMappingPanelHost] = useState<HTMLDivElement | null>(null);
   const frame = useSessionStore((state) => state.frames[deviceId]);
+  const capturePaused = useSessionStore((state) => state.links[deviceId]?.capturePaused ?? false);
+  const controlsReady = useSessionStore((state) => Boolean(state.ready[deviceId]));
   const recordMode = useUiStore((state) => state.recordMode);
   // 画面上的鼠标/指针操作按"控制"与"录操作"两个开关决定行为（开关按钮在画面下方的控制条里）
   const controlMode = useUiStore((state) => state.controlMode);
@@ -89,7 +103,11 @@ export function SingleScreen({
   const pendingFlowSwipeStepId = useUiStore((state) => state.pendingFlowSwipeStepId);
   const pendingFlowSwipeMode = useUiStore((state) => state.pendingFlowSwipeMode);
   const clearPendingFlowSwipeStep = useUiStore((state) => state.clearPendingFlowSwipeStep);
-  const showSwipeRecordGuide = recordActionMode || Boolean(pendingFlowSwipeStepId);
+  const remoteRequest = useRemoteCaptureStore((state) =>
+    state.request && state.request.deviceId === deviceId ? state.request : null,
+  );
+  const remoteSwipe = remoteRequest?.mode === 'swipe';
+  const showSwipeRecordGuide = recordActionMode || Boolean(pendingFlowSwipeStepId) || remoteSwipe;
   const draft = useUiStore((state) => state.draft);
   // 触控反馈存的是**画面归一化坐标**，渲染时要换算成容器像素（否则有黑边时看起来是偏的）
   const [feedback, setFeedback] = useState<TouchFeedback | null>(null);
@@ -202,6 +220,9 @@ export function SingleScreen({
     onGesture,
     onHover: setPointer,
     ...(roiPickActive ? { onRegionPick: commitRoi } : {}),
+    remoteCapture: remoteRequest
+      ? { request: remoteRequest, onCapture: completeRemoteCapture }
+      : null,
   });
 
   // 画面容器尺寸诊断：只在前几秒打几次，用来确认"容器真的被压成 0 高度"这类布局问题
@@ -242,24 +263,36 @@ export function SingleScreen({
 
   const detections = frame?.detections ?? [];
   const recoverImage = useSessionStore((state) => state.recoverImage);
+  const controlHint = controls ? deviceControlHint(controlsReady, controlMode, deviceName) : null;
   // 录制准星落在画面实际显示区域（有黑边时不能按整个容器画）
   const pointerPx = pointer ? canvasPointToPixels(imageBox, pointer) : null;
 
   return (
     <div className="mapping-workspace">
       <div className="mapping-workspace-layout">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div
           ref={viewport}
           data-screen-viewport
           data-screen-device={deviceId}
           tabIndex={0}
-          aria-label={`${deviceName} 实时控制画面`}
+          aria-label={`${deviceName} ${capturePaused ? '画面暂停' : '实时控制画面'}`}
           {...handlers}
           data-testid="screen-viewport"
           data-capture-keep
           className={cn(
             'relative min-h-0 min-w-0 w-full flex-1 touch-none border border-line bg-[#0b0d12] outline-none focus-visible:-outline-offset-1 focus-visible:outline-1 focus-visible:outline-line',
-            screenCursorClass(recordMode, controlMode, roiPickActive),
+            screenCursorClass(
+              remoteRequest
+                ? remoteRequest.mode === 'pick' || remoteRequest.mode === 'click-coord'
+                  ? 'pick'
+                  : remoteRequest.mode === 'swipe'
+                    ? 'off'
+                    : 'marquee'
+                : recordMode,
+              remoteRequest ? remoteRequest.mode === 'swipe' : controlMode,
+              roiPickActive,
+            ),
           )}
         >
           {' '}
@@ -271,7 +304,7 @@ export function SingleScreen({
                * （空 src 会让浏览器把当前页面再下载一遍）。帧先到、blob URL 后到的那一瞬间就是这种状态。
                */
               src={frame.imageUrl || undefined}
-              alt={`${deviceName} 实时画面`}
+              alt={`${deviceName} ${capturePaused ? '最后一帧' : '实时画面'}`}
               className="pointer-events-none absolute inset-0 h-full w-full object-contain"
               draggable={false}
               onLoad={(event) => {
@@ -286,7 +319,7 @@ export function SingleScreen({
               }}
               onError={() => void recoverImage(deviceId)}
             />
-          ) : (
+          ) : !capturePaused && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-faint">
               <span className="text-body">
                 {deviceName} · {formatResolution(resolution)}
@@ -294,6 +327,7 @@ export function SingleScreen({
               <span className="text-badge">等待首帧…</span>
             </div>
           )}
+          {capturePaused && <CapturePausedBadge />}
           <div
             ref={portalHostRef}
             data-screen-portal-host={deviceId}
@@ -347,6 +381,35 @@ export function SingleScreen({
               </span>
             </div>
           )}
+          {remoteRequest && (
+            <div
+              data-testid="remote-capture-guide"
+              className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 border-b border-brand/40 bg-canvas/90 px-2 py-1"
+            >
+              <span className="text-badge text-brand">
+                {remoteRequest.mode === 'swipe'
+                  ? '录制滑动：在画面上拖动，松手写回工作流窗口'
+                  : remoteRequest.mode === 'click-coord'
+                    ? '点选点击坐标'
+                    : remoteRequest.mode === 'click-region'
+                      ? '框选点击范围'
+                      : remoteRequest.mode === 'pick'
+                        ? '点选录制区域'
+                        : '框选录制区域'}
+              </span>
+              <button
+                type="button"
+                data-testid="remote-capture-cancel"
+                onPointerDown={(event) => event.stopPropagation()}
+                onMouseDown={(event) => event.stopPropagation()}
+                onMouseUp={(event) => event.stopPropagation()}
+                onClick={() => cancelRemoteCapture()}
+                className="pointer-events-auto nodrag nopan rounded-sm border border-line bg-canvas px-1.5 py-0.5 text-badge text-dim hover:border-brand/50 hover:text-fg"
+              >
+                取消
+              </button>
+            </div>
+          )}
           {/* 录操作辅助（两种形态互斥，**只有录操作时才画**；正常控制一个都不画）：
           轻触 = 落点上的小圆点 + 一圈从中心荡开的扩散环（抬手再播一次 = "这一下录进去了"）；
           滑动 = 起点实心点 → 连线 → 终点空心圈 + 箭头（"这一段会被录成 swipe"）。
@@ -371,9 +434,11 @@ export function SingleScreen({
           {/* 识别框：绿=投票已确认 / 橙=待确认；坐标是引擎给的归一化值。
           和 GridTile 共用 `DetectionOverlay`，避免两条分支各写一份、只修一边。 */}
           <CaptureRoiOverlay deviceId={deviceId} imageBox={imageBox} />
-          <DetectionOverlay detections={detections} imageBox={imageBox} />
+          {!capturePaused && <DetectionOverlay detections={detections} imageBox={imageBox} />}
+          <DryRunOverlay deviceId={deviceId} imageBox={imageBox} />
+          <AiScreenCursor deviceId={deviceId} imageBox={imageBox} />
           {/* 录制态 / 框选小地图：十字准星 + 归一化坐标读数 */}
-          {(recordMode !== 'off' || roiPickActive) && pointer && (
+          {(recordMode !== 'off' || roiPickActive || Boolean(remoteRequest)) && pointer && (
             <>
               <div
                 className="pointer-events-none absolute w-px bg-brand/30"
@@ -426,30 +491,50 @@ export function SingleScreen({
               </span>
             </div>
           ) : null}
-          {/* 画面左下角浮层（帧率 + 分辨率 + 运行态**合成一条**）：
-          排查"看不见画面/不推进"时这是最直接的证据。
-          以前这是两块都锚在 bottom-1 left-1 的浮层 —— 叠在一起，字糊成一团
-          （截图里 "node=64 tick=2908 7.7fps 7fps" 就是这么来的）。
-          帧号每帧都在跳、常驻没有意义，用户要求换成 fps；帧号与 capture 留在 title 里，
-          悬停即可看到（排查"画面不动"仍能对照）。 */}
-          {frame && (
-            <span
-              data-testid="frame-overlay"
-              title={`帧 #${frame.index} · capture ${frame.captureMs}ms · fps ${frame.fps.toFixed(1)}`}
-              className="pointer-events-none absolute bottom-1 left-1 flex max-w-[calc(100%-0.5rem)] flex-wrap items-center gap-x-2 rounded-sm bg-black/55 px-1.5 py-0.5 text-badge text-white/85"
-            >
-              <span className={frame.fps < 3 ? 'text-failed' : undefined}>
-                fps {frame.fps.toFixed(1)} · {frame.resolution[0]}×{frame.resolution[1]}
-              </span>
-              <span className="text-white/60">
-                node={frame.node ?? '-'} · tick={frame.tick}
-                {frame.pending ? ` · pending→${frame.pending}` : ''}
-              </span>
-            </span>
-          )}
           {draft && imageBox && (!draft.deviceId || draft.deviceId === deviceId) && !selection && (
             <DraftForm deviceId={deviceId} anchor={selectionViewportRect(draft.rect)} />
           )}
+        </div>
+        {/* 画面下方脚栏：帧信息与导航控件合并成一条，像多开瓦片的脚栏一样贴着画面。
+            左：帧率 + 分辨率 + 运行态；右：返回/桌面/最近任务 + 控制提示。 */}
+        {(controls || (frame && !capturePaused)) && (
+          <div
+            data-testid="screen-footer"
+            className="@container grid h-5 shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-x-2 border border-t-0 border-line bg-[#0b0d12] px-2 text-badge text-faint"
+          >
+            <div className="flex min-w-0 items-center overflow-hidden">
+              {frame && !capturePaused ? (
+                <span
+                  data-testid="frame-overlay"
+                  title={`帧 #${frame.index} · capture ${frame.captureMs}ms · fps ${frame.fps.toFixed(1)} · node=${frame.node ?? '-'} · tick=${frame.tick}`}
+                  className="flex min-w-0 items-center gap-1.5"
+                >
+                  <span className={cn('shrink-0', frame.fps < 3 && 'text-failed')}>
+                    fps {frame.fps.toFixed(1)} · {frame.resolution[0]}×{frame.resolution[1]}
+                  </span>
+                  <span className="hidden min-w-0 truncate @[620px]:inline">
+                    node={frame.node ?? '-'} · tick={frame.tick}
+                    {frame.pending ? ` · pending→${frame.pending}` : ''}
+                  </span>
+                </span>
+              ) : null}
+            </div>
+            <div className="flex items-center justify-center">{controls}</div>
+            <div className="flex min-w-0 items-center justify-end overflow-hidden">
+              {controlHint ? (
+                <span
+                  data-testid="device-control-hint"
+                  className={cn(
+                    'hidden min-w-0 truncate text-badge @[560px]:inline',
+                    controlHint.pending ? 'text-pending' : 'text-faint',
+                  )}
+                >
+                  {controlHint.text}
+                </span>
+              ) : null}
+            </div>
+          </div>
+        )}
         </div>
         <div ref={setMappingPanelHost} className="mapping-panel-host" />
       </div>

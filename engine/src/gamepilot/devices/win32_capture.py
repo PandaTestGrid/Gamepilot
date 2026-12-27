@@ -2,7 +2,7 @@
 
 从 `windows.py` 拆出（行为零变化）：三种后端的**回退顺序**由
 `WindowsWindowController._capture` 决定，这里只提供「抓一帧」与「这一帧是不是全黑」。
-WGC 需要可选依赖 `windows-capture`，没装时 `wgc_available()` 返回 False。
+WGC 使用 Windows 依赖 `windows-capture`；精简环境缺包时仍允许走其它抓图通道。
 
 非 Windows 上 import 本模块是安全的（不构造 `WinDLL`，只做类型/常量引用）。
 """
@@ -142,7 +142,7 @@ def _crop_client(window: WinWindow, image: np.ndarray) -> np.ndarray | None:
 
 
 def wgc_available() -> bool:
-    """本机能不能走 WGC 抓图（需要可选的 `windows-capture` 包）。"""
+    """本机能不能走 WGC 抓图（需要 `windows-capture` 包）。"""
     if sys.platform != "win32":
         return False
     try:
@@ -161,29 +161,55 @@ class _WgcGrabber:
     def __init__(self, window: WinWindow) -> None:
         self.hwnd = window.hwnd
         self._window = window
+        self._crop_window = window
         self._lock = threading.Lock()
         self._latest: np.ndarray | None = None
+        self._latest_at = 0.0
+        self._visibility_epoch = 0
         self._error: str | None = None
         self._control: Any = None
         self._capture: Any = None
 
     def update_window(self, window: WinWindow) -> None:
         with self._lock:
+            if self._window.minimized != window.minimized:
+                self._visibility_epoch += 1
+                self._latest = None
             self._window = window
+            # 最小化后 GetClientRect 可能变成 1×1；若 WGC 仍给出有效帧，按最后的正常客户区裁剪。
+            if not window.minimized or self._crop_window.minimized:
+                self._crop_window = window
 
     def _crop(self, frame: Any) -> np.ndarray | None:
         with self._lock:
-            window = self._window
+            window = self._crop_window
         buffer = frame.frame_buffer
         height, width = buffer.shape[:2]
         offset_x = max(0, window.client_left - window.left)
         offset_y = max(0, window.client_top - window.top)
         crop_w = min(window.client_width, width - offset_x)
         crop_h = min(window.client_height, height - offset_y)
-        if crop_w <= 0 or crop_h <= 0:
+        if min(crop_w, crop_h) <= 1:
             return None
         # WGC 帧是 BGRA（整窗，含标题栏）；裁到客户区后取前 3 通道 → BGR
         return np.ascontiguousarray(buffer[offset_y : offset_y + crop_h, offset_x : offset_x + crop_w, :3])
+
+    def _accept_frame(self, frame: Any) -> None:
+        with self._lock:
+            epoch = self._visibility_epoch
+        try:
+            image = self._crop(frame)
+        except Exception as exc:
+            with self._lock:
+                if epoch == self._visibility_epoch:
+                    self._error = f"WGC 帧处理失败: {exc}"
+            return
+        if image is not None:
+            with self._lock:
+                if epoch == self._visibility_epoch:
+                    self._latest = image
+                    self._latest_at = time.monotonic()
+                    self._error = None
 
     def start(self) -> bool:
         try:
@@ -204,19 +230,12 @@ class _WgcGrabber:
             return False
 
         def on_frame_arrived(frame: Any, _control: Any) -> None:
-            try:
-                image = self._crop(frame)
-            except Exception as exc:
-                with self._lock:
-                    self._error = f"WGC 帧处理失败: {exc}"
-                return
-            if image is not None:
-                with self._lock:
-                    self._latest = image
-                    self._error = None
+            self._accept_frame(frame)
 
         def on_closed() -> None:
             with self._lock:
+                self._visibility_epoch += 1
+                self._latest = None
                 self._error = "WGC 会话结束（目标窗口可能已关闭）"
 
         capture.event(on_frame_arrived)
@@ -233,23 +252,24 @@ class _WgcGrabber:
         return True
 
     def latest(self, timeout: float = 0.6) -> tuple[np.ndarray | None, str | None]:
-        """取最新一帧；还没有帧就最多等 timeout 秒。返回 (帧, 错误)。"""
+        """取窗口帧；最小化时只接受该状态下仍在更新的帧。"""
         deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
+        while True:
             with self._lock:
-                if self._latest is not None:
+                now = time.monotonic()
+                fresh = not self._window.minimized or now - self._latest_at <= 0.5
+                if self._latest is not None and fresh:
                     return self._latest, None
-                if self._error is not None:
+                if self._error is not None or now >= deadline:
                     return None, self._error
-            time.sleep(0.01)
-        with self._lock:
-            return self._latest, self._error
+            time.sleep(min(0.01, deadline - now))
 
     def close(self) -> None:
         with self._lock:
             control = self._control
             self._control = None
             self._capture = None
+            self._visibility_epoch += 1
             self._latest = None
         if control is not None:
             with contextlib.suppress(Exception):

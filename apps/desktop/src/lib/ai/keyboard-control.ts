@@ -3,6 +3,7 @@ import { androidKeycode, androidMetaState } from '@/lib/input/android-keyboard';
 import { createMappedPlan, type MappedVisual } from './mapped-plan';
 import { createMappedActions } from '@/lib/input/mapped-actions';
 import { createRealtimeInput, type RealtimeInputEvent } from '@/lib/input/realtime-input';
+import { createInputOwner } from '@/lib/input/input-owner';
 import { useDeviceStore } from '@/stores/device.store';
 import { useGameProfileStore, type GameProfile } from '@/stores/gameProfile.store';
 import { useKeyboardMapStore } from '@/stores/keyboardMap.store';
@@ -45,6 +46,23 @@ function nativeCode(key: string): number {
       ' ': 'Space',
       space: 'Space',
       enter: 'Enter',
+      return: 'Enter',
+      backspace: 'Backspace',
+      delete: 'Backspace',
+      del: 'Backspace',
+      tab: 'Tab',
+      escape: 'Escape',
+      esc: 'Escape',
+      home: 'Home',
+      end: 'End',
+      pageup: 'PageUp',
+      pagedown: 'PageDown',
+      insert: 'Insert',
+      capslock: 'CapsLock',
+      up: 'ArrowUp',
+      down: 'ArrowDown',
+      left: 'ArrowLeft',
+      right: 'ArrowRight',
       ctrl: 'ControlLeft',
       control: 'ControlLeft',
       shift: 'ShiftLeft',
@@ -145,7 +163,7 @@ function delay(ms: number, signal: AbortSignal): Promise<void> {
 export async function runKeyboardControl(
   args: Record<string, unknown>,
   signal?: AbortSignal,
-  options: { readonly allowBackground?: boolean } = {},
+  options: { readonly allowBackground?: boolean; readonly owner?: string } = {},
 ): Promise<string> {
   const deviceState = useDeviceStore.getState();
   const deviceId = deviceState.activeId;
@@ -187,9 +205,19 @@ export async function runKeyboardControl(
   const initialGate = gate();
   if (initialGate) throw cancelled(initialGate);
   const controller = new AbortController();
-  const input = mode === 'native' ? createRealtimeInput(deviceId) : null;
-  const mapped = mode === 'mapped' && profile ? createMappedActions(deviceId, profile) : null;
-  const owner = input?.owner ?? `ai:${crypto.randomUUID()}`;
+  const owner = options.owner ?? createInputOwner();
+  const input =
+    mode === 'native'
+      ? options.owner
+        ? createRealtimeInput(deviceId, owner)
+        : createRealtimeInput(deviceId)
+      : null;
+  const mapped =
+    mode === 'mapped' && profile
+      ? options.owner
+        ? createMappedActions(deviceId, profile, owner)
+        : createMappedActions(deviceId, profile)
+      : null;
   let visual: Step['visual'];
   const pulses = new Map<string, number>();
   const pulseTimers = new Set<ReturnType<typeof setTimeout>>();

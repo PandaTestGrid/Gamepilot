@@ -51,6 +51,7 @@ from .models import (
 )
 from .policy_runtime import PolicyRuntime
 from .recordings import RecordingService
+from .screen_capture import ScreenCaptureService
 from .yolo import YoloService
 from .yolo_probe import probe_recognizer, recognizer_live
 
@@ -73,6 +74,7 @@ class DeviceSession:
         self._capture = CaptureService(self)
         self._execution = ExecutionService(self)
         self._recordings = RecordingService(self)
+        self._screen_capture = ScreenCaptureService(self)
         self._history = HistoryService(self)
         self._inputs = InputService(self)
         self.mapping = MappedActions(self)
@@ -148,6 +150,7 @@ class DeviceSession:
         self.last_frame: np.ndarray | None = None
         # 连续截图失败才标记不可用；恢复一帧后清掉，不让状态卡在「失败」。
         self.capture_error: str | None = None
+        self.capture_paused = False
         self._last_emit_at: float | None = None
         self._input_seq = 0  # 手动控制事件的序号（事件栏按 seq 排序）
         self._touch_from: tuple[float, float] | None = None
@@ -166,6 +169,9 @@ class DeviceSession:
         # 帧走独立 socket（见 frames.py）：不占控制通道，宿主也不做 base64
         self.frames = FrameSink.from_env()
         self._last_push_at = 0.0
+        # 界面预览编码覆盖（多开网格用低分辨率/低质量 JPEG；0 = 沿用全量参数）
+        self.stream_max_width = 0
+        self.stream_quality = 0
         self._last_seq: int | None = None
         self._last_jpeg: bytes | None = None
         # 分段计时：每 TIMING_LOG_SECONDS 汇总成一行日志，回答"帧率/延迟花在哪"
@@ -275,6 +281,7 @@ class DeviceSession:
         for runner in runners:
             if not runner.inflight:
                 self._collect_evidence(runner.root, runner.engine)
+        self._screen_capture.close()
         self._recordings.close()
 
     def _loop(self) -> None:
@@ -315,6 +322,9 @@ class DeviceSession:
 
     def set_stream_fps(self, fps: float) -> None:
         return self._capture.set_stream_fps(fps)
+
+    def set_stream_preview(self, max_width: int = 0, quality: int = 0) -> None:
+        return self._capture.set_stream_preview(max_width, quality)
 
     def _emit_frame(
         self,
@@ -362,6 +372,18 @@ class DeviceSession:
     def delete_recording(self, recording_id: str) -> None:
         return self._recordings.delete_recording(recording_id)
 
+    def save_screenshot(self, path: str) -> dict[str, Any]:
+        return self._screen_capture.save_screenshot(path)
+
+    def start_video_recording(self, path: str, fps: int = 15) -> dict[str, Any]:
+        return self._screen_capture.start_video_recording(path, fps)
+
+    def stop_video_recording(self) -> dict[str, Any]:
+        return self._screen_capture.stop_video_recording()
+
+    def video_recording_status(self) -> dict[str, Any]:
+        return self._screen_capture.video_recording_status()
+
     def drop_recording_frames(self, recording_id: str, indices: Sequence[int]) -> dict[str, Any]:
         return self._recordings.drop_frames(recording_id, indices)
 
@@ -389,8 +411,10 @@ class DeviceSession:
     def frame_history(self, count: int = 20) -> list[dict[str, Any]]:
         return self._history.frame_history(count)
 
-    def _encode_jpeg(self, image: np.ndarray) -> bytes:
-        return self._history._encode_jpeg(image)
+    def _encode_jpeg(
+        self, image: np.ndarray, *, max_width: int | None = None, quality: int | None = None
+    ) -> bytes:
+        return self._history._encode_jpeg(image, max_width=max_width, quality=quality)
 
     def _on_engine_event(self, event: Any, *, workflow_root: str = "") -> None:
         return self._execution._on_engine_event(event, workflow_root=workflow_root)
@@ -408,11 +432,31 @@ class DeviceSession:
         with self._inputs._manual_input():
             yield
 
+    def _dispatch_realtime(self, owner: str, event: dict[str, Any], *, delegation: Any = None) -> None:
+        return self._inputs._dispatch_realtime(owner, event, delegation=delegation)
+
+    def _dispatch_realtime_validated(
+        self,
+        owner: str,
+        event: dict[str, Any],
+        *,
+        delegation: Any,
+        agent_event: Any = None,
+        taken_over: tuple[str, ...] = (),
+    ) -> None:
+        return self._inputs._dispatch_realtime_validated(
+            owner,
+            event,
+            delegation=delegation,
+            agent_event=agent_event,
+            taken_over=taken_over,
+        )
+
     def run_action(self, action: dict[str, Any]) -> str:
         return self._inputs.run_action(action)
 
-    def touch(self, phase: str, x: float, y: float) -> None:
-        return self._inputs.touch(phase, x, y)
+    def touch(self, phase: str, x: float, y: float, owner: str | None = None) -> None:
+        return self._inputs.touch(phase, x, y, owner)
 
     def _refresh_manual_gate(self) -> None:
         return self._inputs._refresh_manual_gate()
@@ -420,8 +464,11 @@ class DeviceSession:
     def _pause_scheduled(self, engines: list[FlowEngine]) -> None:
         return self._inputs._pause_scheduled(engines)
 
-    def _realtime_controller(self) -> Any:
-        return self._inputs._realtime_controller()
+    def _takeover_from_policy(self, reason: str = "手动输入接管") -> None:
+        return self._inputs._takeover_from_policy(reason)
+
+    def _realtime_controller(self, kind: str = "touch") -> Any:
+        return self._inputs._realtime_controller(kind)
 
     def _release_owner(self, owner: str, controller: Any) -> None:
         return self._inputs._release_owner(owner, controller)
@@ -435,17 +482,60 @@ class DeviceSession:
     def realtime_input(self, owner: str, event: dict[str, Any]) -> None:
         return self._inputs.realtime_input(owner, event)
 
-    def tap(self, x: float, y: float) -> None:
-        return self._inputs.tap(x, y)
+    def acquire_agent_input(self, owner: str, pointer_session: str | None = None) -> None:
+        self._inputs.acquire_agent(owner, pointer_session)
 
-    def swipe(self, x1: float, y1: float, x2: float, y2: float, duration: float) -> None:
-        return self._inputs.swipe(x1, y1, x2, y2, duration)
+    def cancel_agent_input(self, owner: str) -> None:
+        self._inputs.cancel_agent(owner)
 
-    def press(self, name: str) -> None:
-        return self._inputs.press(name)
+    def held_keys(self, owner: str, op: str, keys: list[str]) -> list[str]:
+        return self._inputs.held_keys(owner, op, keys)
 
-    def text(self, value: str) -> None:
-        return self._inputs.text(value)
+    def active_agent_event(self, owner: str) -> threading.Event:
+        return self._inputs.active_agent_event(owner)
+
+    def end_agent_pointer(self, owner: str) -> None:
+        self._inputs.end_agent_pointer(owner)
+
+    def take_over_pointer(self) -> None:
+        self._inputs.take_over_pointer()
+
+    def release_agent_input(self, owner: str) -> None:
+        return self.release_agent(owner)
+
+    def acquire_agent(self, owner: str) -> None:
+        return self._inputs.acquire_agent(owner)
+
+    def release_agent(self, owner: str) -> None:
+        return self._inputs.release_agent(owner)
+
+    def has_active_agent_input(self) -> bool:
+        return self._inputs.has_active_agent_input()
+
+    def tap(self, x: float, y: float, owner: str | None = None, button: str = "left") -> None:
+        return self._inputs.tap(x, y, owner, button)
+
+    def swipe(
+        self, x1: float, y1: float, x2: float, y2: float, duration: float, owner: str | None = None
+    ) -> None:
+        return self._inputs.swipe(x1, y1, x2, y2, duration, owner)
+
+    def scroll(
+        self, x: float, y: float, delta_x: float, delta_y: float, owner: str | None = None
+    ) -> None:
+        return self._inputs.scroll(x, y, delta_x, delta_y, owner)
+
+    def press(self, name: str, owner: str | None = None) -> None:
+        return self._inputs.press(name, owner)
+
+    def keyboard(self, events: list[dict[str, Any]], owner: str | None = None) -> None:
+        return self._inputs.keyboard(events, owner)
+
+    def screen_point(self, x: float, y: float) -> dict[str, float]:
+        return self._inputs.screen_point(x, y)
+
+    def text(self, value: str, owner: str | None = None) -> None:
+        return self._inputs.text(value, owner)
 
     def _emit_input(self, title: str, detail: str, started: float) -> None:
         return self._inputs._emit_input(title, detail, started)
@@ -746,6 +836,7 @@ class DeviceSession:
                 "orientation": orientation_code,
                 "orientationName": ORIENTATION_LABELS.get(orientation_code, None) if orientation_code else None,
                 "linkNote": getattr(self.controller, "link_note", ""),
+                **({"capturePaused": True} if self.capture_paused else {}),
                 "linkFps": round(float(getattr(self.controller, "link_fps", 0.0)), 1),
                 "node": self.engine.current,
                 "pending": pending.edge.id if pending else None,

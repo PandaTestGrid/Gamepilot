@@ -12,11 +12,12 @@ export async function commitClickCoordPick(
   stepId: string,
   rawX: number,
   rawY: number,
+  resolution?: readonly [number, number] | null,
 ): Promise<void> {
   const x = clampUnitCoord(rawX);
   const y = clampUnitCoord(rawY);
   const frame = useSessionStore.getState().frames[deviceId];
-  const screenAspect = screenAspectFromResolution(frame?.resolution);
+  const screenAspect = screenAspectFromResolution(frame?.resolution ?? resolution);
   const steps = useGraphStore.getState().graphs[WORKFLOW_SCOPE]?.flow?.steps ?? [];
   const targetStep = steps.find((step) => step.id === stepId);
   if (!targetStep) {

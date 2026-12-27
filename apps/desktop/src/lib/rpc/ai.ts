@@ -31,6 +31,8 @@ export interface AiChatStartParams {
   readonly maxTokens?: number;
   readonly tools?: readonly unknown[];
   readonly toolChoice?: string;
+  /** 推理等级；不传 = 跟随服务端，`off` = 关闭思考 */
+  readonly reasoningEffort?: string;
 }
 
 export function aiChat(params: AiChatStartParams): Promise<{ requestId: string }> {
@@ -43,6 +45,54 @@ export function aiChatCancel(requestId: string): Promise<{ cancelled: boolean }>
 
 export function aiListModels(params: { baseUrl: string; apiKey: string }): Promise<{ models: string[] }> {
   return rpc<{ models: string[] }>('ai.models', params);
+}
+
+export interface AiSttParams {
+  readonly baseUrl: string;
+  readonly apiKey: string;
+  readonly model: string;
+  /** `auto` / `openai` / `deepseek` / `chat`（多模态对话模型听音频）/ `local`（本机 ONNX） */
+  readonly protocol?: string;
+  readonly language?: string;
+  /** 16-bit 单声道 WAV 的 base64；引擎不落盘 */
+  readonly audioBase64: string;
+}
+
+export interface AiSttResult {
+  readonly text: string;
+  readonly protocol: string;
+  readonly model: string;
+  readonly ms: number;
+}
+
+export function aiStt(params: AiSttParams): Promise<AiSttResult> {
+  return rpc<AiSttResult>('ai.stt', params as unknown as Record<string, unknown>);
+}
+
+export interface AiSttLocalModel {
+  readonly spec: string;
+  readonly installed: boolean;
+  readonly sizeBytes: number;
+  readonly downloadedBytes: number;
+}
+
+export interface AiSttLocalStatus {
+  readonly models: readonly AiSttLocalModel[];
+  readonly runtimeAvailable: boolean;
+}
+
+export interface AiSttLocalInstallResult {
+  readonly started: boolean;
+  readonly installed?: boolean;
+  readonly installing?: boolean;
+}
+
+export function aiSttLocalStatus(): Promise<AiSttLocalStatus> {
+  return rpc<AiSttLocalStatus>('ai.stt.local.status', {});
+}
+
+export function aiSttLocalInstall(spec: string): Promise<AiSttLocalInstallResult> {
+  return rpc<AiSttLocalInstallResult>('ai.stt.local.install', { spec });
 }
 
 /** 引擎 `ai.chat.event` 通知的 payload（流式增量 / 结束 / 错误）。 */

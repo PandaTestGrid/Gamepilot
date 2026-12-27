@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "ai-cursor-overlay",
+  "description": "Allows the click-through AI cursor overlay to receive cursor state events",
+  "windows": ["ai-cursor"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

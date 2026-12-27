@@ -6,6 +6,7 @@ import {
   buildAgentContext,
   executeToolCall,
   toolControlsDevice,
+  toolNeedsInputLock,
   type ToolOutcome,
 } from '@/lib/ai/agent-tools';
 import { acquireDeviceInput, releaseDeviceInput } from '@/lib/ai/input-guard';
@@ -18,9 +19,11 @@ import { useDeviceStore } from '@/stores/device.store';
 
 vi.mock('@/lib/ai/agent-tools', () => ({
   AGENT_TOOLS: [],
+  agentToolsForDevice: vi.fn(() => []),
   buildAgentContext: vi.fn(),
   executeToolCall: vi.fn(),
   toolControlsDevice: vi.fn(),
+  toolNeedsInputLock: vi.fn(),
   hasActiveHold: vi.fn(() => false),
   releaseActiveHold: vi.fn(() => Promise.resolve(null)),
 }));
@@ -97,6 +100,7 @@ beforeEach(() => {
   useAiAgentStore.setState({ maxToolTurns: 8 });
   vi.mocked(buildAgentContext).mockResolvedValue('system');
   vi.mocked(toolControlsDevice).mockReturnValue(true);
+  vi.mocked(toolNeedsInputLock).mockReturnValue(true);
   vi.mocked(acquireDeviceInput).mockResolvedValue();
   vi.mocked(executeToolCall).mockResolvedValue(outcome);
 });
@@ -104,9 +108,82 @@ beforeEach(() => {
 afterEach(async () => {
   useChatStore.getState().cancel();
   await waitFor(() => expect(useChatStore.getState().busy).toBe(false));
+  useChatStore.getState().clear();
 });
 
 describe('会话工具取消', () => {
+  it('引导不打断已经开始的工具，下一轮保留其结果并跳过尚未开始的旧动作', async () => {
+    const trigger = deferred<ToolOutcome>();
+    vi.mocked(executeToolCall).mockReturnValue(trigger.promise);
+    useChatStore.getState().send('查看设置');
+    await waitFor(() => expect(aiChat).toHaveBeenCalledOnce());
+    const requestId = useChatStore.getState().activeRequestId!;
+    const oldCalls = [call, { ...call, id: 'stale-tool' }];
+    useChatStore.getState().handleEvent({ requestId, kind: 'done', toolCalls: oldCalls });
+    await waitFor(() => expect(executeToolCall).toHaveBeenCalledOnce());
+    const taskId = useChatStore.getState().tasks.active!.id;
+    expect(useChatStore.getState().submitTask({ text: '不要修改设置', targetId: taskId }, 'steer')).toMatchObject({
+      status: 'steering', taskId,
+    });
+    expect(vi.mocked(executeToolCall).mock.calls[0]?.[2]?.aborted).toBe(false);
+    expect(aiChatCancel).not.toHaveBeenCalled();
+    trigger.resolve(outcome);
+    await waitFor(() => expect(aiChat).toHaveBeenCalledTimes(2));
+    const second = vi.mocked(aiChat).mock.calls[1]![0];
+    expect(second.messages.slice(-4)).toEqual([
+      { role: 'assistant', content: undefined, tool_calls: oldCalls },
+      { role: 'tool', tool_call_id: call.id, content: 'ok' },
+      { role: 'tool', tool_call_id: 'stale-tool', content: '未执行：用户更新了任务要求' },
+      { role: 'user', content: '不要修改设置' },
+    ]);
+    expect(executeToolCall).toHaveBeenCalledOnce();
+    expect(useChatStore.getState().tasks.active?.id).toBe(taskId);
+  });
+
+  it('打断并执行会等设备输入释放才开始下一任务', async () => {
+    const running = abortableTool();
+    const release = deferred<void>();
+    vi.mocked(releaseDeviceInput).mockReturnValueOnce(release.promise);
+    await startTool();
+    await waitFor(() => expect(executeToolCall).toHaveBeenCalledOnce());
+    const task = useChatStore.getState().tasks.active!;
+    const next = useChatStore.getState().submitTask({ text: '改查音量', targetId: task.id }, 'replace');
+    expect(next.status).toBe('replacing');
+    expect(running.signal()?.aborted).toBe(true);
+    await waitFor(() => expect(releaseDeviceInput).toHaveBeenCalledOnce());
+    expect(aiChat).toHaveBeenCalledOnce();
+    release.resolve();
+    await waitFor(() => expect(aiChat).toHaveBeenCalledTimes(2));
+    expect(useChatStore.getState().tasks.active?.text).toBe('改查音量');
+  });
+
+  it('跨工具的按下、移动和抬起共用一次输入授权，只在抬起后释放', async () => {
+    const calls = ['down', 'move', 'up'].map((phase) => ({
+      id: phase,
+      type: 'function' as const,
+      function: { name: 'touch_screen', arguments: JSON.stringify({ phase, x: 0.3, y: 0.5 }) },
+    }));
+    vi.mocked(executeToolCall).mockImplementation((item) => {
+      expect(releaseDeviceInput).not.toHaveBeenCalled();
+      return Promise.resolve({ ...outcome, touchHeld: item.id !== 'up' });
+    });
+    useChatStore.getState().send('拖动画面');
+    const requestId = await waitFor(() => {
+      const id = useChatStore.getState().activeRequestId;
+      expect(id).not.toBeNull();
+      return id!;
+    });
+    useChatStore.getState().handleEvent({ requestId, kind: 'done', toolCalls: calls });
+    await waitFor(() => expect(releaseDeviceInput).toHaveBeenCalledOnce());
+    expect(acquireDeviceInput).toHaveBeenCalledOnce();
+    expect(executeToolCall).toHaveBeenCalledTimes(3);
+    const owner = vi.mocked(acquireDeviceInput).mock.calls[0]?.[1];
+    expect(vi.mocked(executeToolCall).mock.calls.map((args) => args[3]?.deviceInputOwner)).toEqual([
+      owner, owner, owner,
+    ]);
+    expect(releaseDeviceInput).toHaveBeenCalledWith('device-1', owner);
+  });
+
   it('取消后释放失败仍记录审计，工具卡不再显示运行中', async () => {
     const record = vi.spyOn(useAgentAuditStore.getState(), 'record');
     vi.mocked(executeToolCall).mockImplementation(async (_call, _permission, signal) => {
@@ -130,10 +207,14 @@ describe('会话工具取消', () => {
     const gate = deferred<void>();
     vi.mocked(acquireDeviceInput).mockReturnValueOnce(gate.promise);
     await startTool();
-    await waitFor(() => expect(acquireDeviceInput).toHaveBeenCalledWith('device-1'));
+    await waitFor(() =>
+      expect(acquireDeviceInput).toHaveBeenCalledWith('device-1', expect.any(String)),
+    );
     useDeviceStore.setState({ activeId: 'device-2' });
     gate.resolve();
-    await waitFor(() => expect(releaseDeviceInput).toHaveBeenCalledWith('device-1'));
+    await waitFor(() =>
+      expect(releaseDeviceInput).toHaveBeenCalledWith('device-1', expect.any(String)),
+    );
     expect(executeToolCall).not.toHaveBeenCalled();
     expect(useChatStore.getState().messages.some((m) => m.error?.includes('当前设备已切换'))).toBe(true);
   });
@@ -155,7 +236,9 @@ describe('会话工具取消', () => {
       }
       expect(tool.signal()?.aborted).toBe(true);
       await waitFor(() => expect(tool.released).toHaveBeenCalledOnce());
-      await waitFor(() => expect(releaseDeviceInput).toHaveBeenCalledExactlyOnceWith('device-1'));
+      await waitFor(() =>
+        expect(releaseDeviceInput).toHaveBeenCalledExactlyOnceWith('device-1', expect.any(String)),
+      );
       await waitFor(() => expect(useChatStore.getState().busy).toBe(false));
       expect(aiChat).toHaveBeenCalledOnce();
       expect(useChatStore.getState().messages.every((message) => !message.streaming)).toBe(true);
@@ -175,7 +258,9 @@ describe('会话工具取消', () => {
     await waitFor(() => expect(acquireDeviceInput).toHaveBeenCalledOnce());
     useChatStore.getState().cancel();
     acquisition.resolve();
-    await waitFor(() => expect(releaseDeviceInput).toHaveBeenCalledExactlyOnceWith('device-1'));
+    await waitFor(() =>
+      expect(releaseDeviceInput).toHaveBeenCalledExactlyOnceWith('device-1', expect.any(String)),
+    );
     expect(executeToolCall).not.toHaveBeenCalled();
   });
 

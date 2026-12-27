@@ -42,6 +42,7 @@ from typing import Any
 import numpy as np
 
 from ..core.bezier_trajectory import play_tap
+from ..core.user_input import INPUT_EVENT_TAG
 from .base import (
     KIND_WINDOWS,
     STATUS_DISCOVERED,
@@ -88,6 +89,92 @@ def _quartz() -> Any:
     except Exception as exc:  # 非 macOS 或缺 pyobjc
         logger.debug("Quartz 不可用: %s", exc)
         return None
+
+
+def _process_started_at(pid: int) -> float | None:
+    """进程启动时刻（Unix 秒）。拿不到返回 None；用来识别 pid 被系统复用。"""
+    if pid <= 0:
+        return None
+    try:
+        from AppKit import NSRunningApplication
+
+        app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+        launched = app.launchDate() if app is not None else None
+        return float(launched.timeIntervalSince1970()) if launched is not None else None
+    except Exception as exc:
+        logger.debug("读取进程启动时间失败: %s", exc)
+        return None
+
+
+def _find_window(handle: int) -> MacWindow | None:
+    """按句柄取窗口（不要求它在当前屏幕可见：最小化/切桌面的窗口也要能核对身份）。"""
+    quartz = _quartz()
+    if quartz is None or handle <= 0:
+        return None
+    raw = quartz.CGWindowListCopyWindowInfo(quartz.kCGWindowListOptionAll, quartz.kCGNullWindowID) or []
+    for item in raw:
+        if int(item.get("kCGWindowNumber", 0) or 0) != handle:
+            continue
+        bounds = item.get("kCGWindowBounds", {}) or {}
+        return MacWindow(
+            handle=handle,
+            pid=int(item.get("kCGWindowOwnerPID", 0) or 0),
+            app=str(item.get("kCGWindowOwnerName", "") or ""),
+            title=str(item.get("kCGWindowName", "") or ""),
+            left=float(bounds.get("X", 0)),
+            top=float(bounds.get("Y", 0)),
+            width=float(bounds.get("Width", 0)),
+            height=float(bounds.get("Height", 0)),
+            layer=int(item.get("kCGWindowLayer", 0) or 0),
+        )
+    return None
+
+
+_SECURE_SUBROLES = frozenset({"AXSecureTextField"})
+_TEXT_ROLES = frozenset({"AXTextField", "AXTextArea", "AXSearchField"})
+
+
+def is_secure_field(role: str, subrole: str) -> bool:
+    return subrole in _SECURE_SUBROLES or role in _SECURE_SUBROLES
+
+
+def is_text_field(role: str, subrole: str) -> bool:
+    return role in _TEXT_ROLES and not is_secure_field(role, subrole)
+
+
+def normalize_ax_text(value: str) -> str:
+    return value.replace("\r\n", "\n").replace("\r", "\n").replace("\u00a0", " ")
+
+
+def _occurrence_count(needle: str, haystack: str) -> int:
+    count = 0
+    start = 0
+    while True:
+        index = haystack.find(needle, start)
+        if index < 0:
+            return count
+        count += 1
+        start = index + len(needle)
+
+
+def did_ax_insert(
+    text: str,
+    before: str,
+    after: str,
+    *,
+    require_count_increase: bool,
+) -> bool:
+    """回读校验：AX 写入后值里确实多了这段文字（容忍换行/NBSP 归一化）。"""
+    needle = normalize_ax_text(text)
+    if not needle:
+        return False
+    old = normalize_ax_text(before)
+    new = normalize_ax_text(after)
+    if new == old or needle not in new:
+        return False
+    if require_count_increase and needle in old:
+        return _occurrence_count(needle, new) > _occurrence_count(needle, old)
+    return True
 
 
 def available() -> bool:
@@ -242,6 +329,8 @@ class MacWindowController(Controller):
 
     scheme = "Mac"
     kind = "windows"
+    supports_mouse_buttons = True
+    supports_scroll = True
     description = "macOS 本机窗口（按窗口句柄抓图 + CGEvent 控制）"
 
     def __init__(
@@ -254,6 +343,7 @@ class MacWindowController(Controller):
         post: str = "pid",
         strategy: str = "auto",
         restore_cursor: bool = True,
+        secure_guard: bool = True,
         **options: Any,
     ) -> None:
         super().__init__(device_id or f"{KIND_MACOS}:{window or pid or app}", **options)
@@ -272,9 +362,14 @@ class MacWindowController(Controller):
         self.activate = activate if post == "global" else False
         # 全局模式会真的把鼠标拽到点击位置 → 点完放回原处（默认开）
         self.restore_cursor = restore_cursor
+        # 识别到密码/安全输入框时拒绝输入；游戏等拿不到 AX 焦点的目标不受影响
+        self.secure_guard = bool(secure_guard)
         self.channel = "quartz"
         self.link_note = ""
         self._target: MacWindow | None = None
+        # 绑定时的进程身份：窗口句柄被复用 / 进程重启后拒绝继续投事件。
+        self._target_pid = 0
+        self._target_started_at: float | None = None
         self._cursor_origin: tuple[float, float] | None = None
         self._last_frame: np.ndarray | None = None
         self._frame_seq = 0
@@ -297,6 +392,8 @@ class MacWindowController(Controller):
                 "去「系统设置 → 隐私与安全性 → 屏幕录制」勾上运行 GamePilot 的程序（终端或应用本体）后重启它"
             )
         self._target = window
+        self._target_pid = window.pid
+        self._target_started_at = _process_started_at(window.pid)
         self.channel = "quartz"
         self.link_note = (
             f"{window.label}（{round(window.width)}x{round(window.height)} @{round(window.left)},{round(window.top)}）"
@@ -396,6 +493,7 @@ class MacWindowController(Controller):
                 "axClicks": self.ax_clicks,
                 "activate": self.activate,
                 "restoreCursor": self.restore_cursor,
+                "secureGuard": self.secure_guard,
             }
         )
         return data
@@ -412,6 +510,15 @@ class MacWindowController(Controller):
         """
         quartz = _quartz()
         assert quartz is not None
+        try:
+            # 打上自己的标记：全局输入监听据此忽略自动注入的事件（否则连按 Esc 会把自己急停）。
+            quartz.CGEventSetIntegerValueField(
+                event,
+                getattr(quartz, "kCGEventSourceUserData", 42),
+                INPUT_EVENT_TAG,
+            )
+        except Exception as exc:
+            logger.debug("给 CGEvent 打标记失败（继续投递）: %s", exc)
         if self.post_to_pid and self._target is not None:
             quartz.CGEventPostToPid(self._target.pid, event)
             return
@@ -444,23 +551,47 @@ class MacWindowController(Controller):
         except Exception as exc:
             logger.debug("激活 App 失败（继续直接投事件）: %s", exc)
 
-    def _mouse(self, kind: str, x: float, y: float, restore: bool = False) -> None:
+    def _mouse(
+        self,
+        kind: str,
+        x: float,
+        y: float,
+        restore: bool = False,
+        *,
+        button: str = "left",
+    ) -> None:
         quartz = _quartz()
         if quartz is None or self._target is None:
             raise RuntimeError("窗口控制器未连接")
         px, py = window_point(self._target.bounds, x, y)
-        button = quartz.kCGMouseButtonLeft
-        event = quartz.CGEventCreateMouseEvent(None, kind, (px, py), button)
+        cg_button = quartz.kCGMouseButtonRight if button == "right" else quartz.kCGMouseButtonLeft
+        event = quartz.CGEventCreateMouseEvent(None, kind, (px, py), cg_button)
         self._post(event, restore=restore)
 
     def _refresh_geometry(self) -> None:
-        """窗口可能被用户挪动/改尺寸 —— 手势开始时刷一次，整段手势都用同一套坐标。"""
+        """窗口可能被用户挪动/改尺寸/关闭 —— 手势开始时刷一次，整段手势都用同一套坐标。
+
+        同时复核目标进程身份：句柄被系统复用或目标进程重启后必须拒绝，不能把输入发给新进程。
+        """
         if self._target is None:
             return
-        for item in list_windows(include_own=True):
-            if item.handle == self._target.handle:
-                self._target = item
-                return
+        item = _find_window(self._target.handle)
+        if item is None:
+            raise RuntimeError(
+                f"目标窗口已关闭或不可用（#{self._target.handle}）；重新在设备弹层里绑定窗口再连接"
+            )
+        if self._target_pid and item.pid != self._target_pid:
+            raise RuntimeError(
+                f"目标窗口句柄 #{item.handle} 已被其他进程复用"
+                f"（pid {self._target_pid} → {item.pid}）；重新在设备弹层里绑定窗口再连接"
+            )
+        if self._target_started_at is not None:
+            current = _process_started_at(item.pid)
+            if current is None or abs(current - self._target_started_at) > 0.5:
+                raise RuntimeError(
+                    f"目标进程已重启或退出（pid {item.pid}）；重新在设备弹层里绑定窗口再连接"
+                )
+        self._target = item
 
     def touch(self, phase: str, x: float, y: float) -> None:
         quartz = _quartz()
@@ -487,8 +618,21 @@ class MacWindowController(Controller):
         y: float,
         duration: float = 0.05,
         path: list[tuple[float, float]] | None = None,
+        *,
+        button: str = "left",
     ) -> None:
         """点一下：有拟人轨迹时走触控；否则优先辅助功能，不行再鼠标事件。"""
+        self._refresh_geometry()
+        if button not in ("left", "right"):
+            raise ValueError(f"macOS 仅支持 left/right 点击，收到: {button}")
+        if button == "right":
+            quartz = _quartz()
+            if quartz is None or self._target is None:
+                raise RuntimeError("窗口控制器未连接")
+            self._mouse(quartz.kCGEventRightMouseDown, x, y, button="right")
+            time.sleep(max(0.01, min(duration, 0.2)))
+            self._mouse(quartz.kCGEventRightMouseUp, x, y, button="right", restore=True)
+            return
         if path:
             play_tap(self.touch, (x, y), duration, path)
             return
@@ -497,45 +641,264 @@ class MacWindowController(Controller):
             return
         play_tap(self.touch, (x, y), duration)
 
+    def scroll(self, x: float, y: float, delta_x: float = 0, delta_y: float = 0) -> None:
+        """Mouse wheel at a normalized window point; positive delta_y scrolls up."""
+        self._refresh_geometry()
+        quartz = _quartz()
+        if quartz is None or self._target is None:
+            raise RuntimeError("窗口控制器未连接")
+        dx = round(delta_x)
+        dy = round(delta_y)
+        if dx == 0 and dy == 0:
+            return
+        px, py = window_point(self._target.bounds, x, y)
+        units = getattr(quartz, "kCGScrollEventUnitLine", 1)
+        event = quartz.CGEventCreateScrollWheelEvent(None, units, 2, dy, dx)
+        set_location = getattr(quartz, "CGEventSetLocation", None)
+        if callable(set_location):
+            set_location(event, (px, py))
+        self._post(event, restore=False)
+
+    # ---------- 辅助功能（AX） ----------
+
+    def _ax_element_pid(self, ax: Any, element: Any) -> int | None:
+        try:
+            result = ax.AXUIElementGetPid(element, None)
+        except Exception as exc:
+            logger.debug("读取 AX 元素 pid 失败: %s", exc)
+            return None
+        values = result if isinstance(result, tuple) else (result,)
+        for value in reversed(values):
+            if isinstance(value, int) and value > 0:
+                return value
+        return None
+
+    def _ax_copy(self, ax: Any, element: Any, attribute: str) -> Any:
+        try:
+            result = ax.AXUIElementCopyAttributeValue(element, attribute, None)
+        except Exception:
+            return None
+        if isinstance(result, tuple) and len(result) == 2:
+            error, value = result
+            return value if error == 0 else None
+        return None
+
+    def _ax_actions(self, ax: Any, element: Any) -> tuple[Any, ...]:
+        try:
+            result = ax.AXUIElementCopyActionNames(element, None)
+        except Exception:
+            return ()
+        if isinstance(result, tuple) and len(result) == 2:
+            error, actions = result
+            if error == 0 and actions is not None:
+                return tuple(actions)
+        return ()
+
+    def _ax_role(self, ax: Any, element: Any) -> tuple[str, str]:
+        role = self._ax_copy(ax, element, "AXRole")
+        subrole = self._ax_copy(ax, element, "AXSubrole")
+        return (
+            role if isinstance(role, str) else "",
+            subrole if isinstance(subrole, str) else "",
+        )
+
+    def _ax_text_value(self, ax: Any, element: Any) -> str:
+        value = self._ax_copy(ax, element, "AXValue")
+        return value if isinstance(value, str) else ""
+
+    def _ax_focused_element(self, ax: Any) -> Any:
+        if self._target is None:
+            return None
+        try:
+            app = ax.AXUIElementCreateApplication(self._target.pid)
+        except Exception:
+            return None
+        if app is None:
+            return None
+        element = self._ax_copy(ax, app, "AXFocusedUIElement")
+        if element is None:
+            return None
+        pid = self._ax_element_pid(ax, element)
+        if pid is not None and pid != self._target.pid:
+            return None
+        return element
+
+    def _ax_element_at(self, ax: Any, px: float, py: float) -> Any:
+        if self._target is None:
+            return None
+        try:
+            error, element = ax.AXUIElementCopyElementAtPosition(
+                ax.AXUIElementCreateSystemWide(), px, py, None
+            )
+        except Exception:
+            return None
+        if error != 0 or element is None:
+            return None
+        # 命中的元素必须属于绑定的进程：别的窗口盖在目标上时不能误按别人的按钮。
+        if self._ax_element_pid(ax, element) != self._target.pid:
+            return None
+        return element
+
+    def _ax_focus(self, ax: Any, element: Any) -> bool:
+        try:
+            return bool(ax.AXUIElementSetAttributeValue(element, "AXFocused", True) == 0)
+        except Exception:
+            return False
+
+    def _ax_wait_insert(
+        self,
+        ax: Any,
+        element: Any,
+        before: str,
+        text: str,
+        *,
+        require_count_increase: bool,
+    ) -> bool:
+        deadline = time.monotonic() + 0.2
+        while True:
+            after = self._ax_text_value(ax, element)
+            if did_ax_insert(text, before, after, require_count_increase=require_count_increase):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.01)
+
+    def _ax_type(self, value: str) -> bool:
+        """把文字写进当前聚焦输入框；返回 False 表示可以安全回退到键盘事件。"""
+        if not value:
+            return False
+        ax = _ax()
+        if ax is None or self._target is None or not ax.AXIsProcessTrusted():
+            return False
+        focused = self._ax_focused_element(ax)
+        if focused is None:
+            return False
+        role, subrole = self._ax_role(ax, focused)
+        if is_secure_field(role, subrole):
+            if self.secure_guard:
+                raise RuntimeError("目标输入框是密码/安全字段，已拒绝输入")
+            return False
+        if not is_text_field(role, subrole):
+            return False
+        try:
+            before = self._ax_text_value(ax, focused)
+            selected_err = ax.AXUIElementSetAttributeValue(focused, "AXSelectedText", value)
+            if selected_err == 0 and self._ax_wait_insert(
+                ax, focused, before, value, require_count_increase=False
+            ):
+                return True
+            next_value = (
+                value
+                if before in ("\n", "\r\n") and not value.startswith("\n")
+                else before + value
+            )
+            value_err = ax.AXUIElementSetAttributeValue(focused, "AXValue", next_value)
+            if value_err == 0 and self._ax_wait_insert(
+                ax, focused, before, value, require_count_increase=True
+            ):
+                return True
+            if selected_err == 0 or value_err == 0:
+                raise RuntimeError(
+                    "AX 文本写入未通过回读校验；为避免重复输入已停止（可改用 post=global）"
+                )
+            return False
+        except RuntimeError:
+            raise
+        except Exception as exc:
+            logger.debug("AX 文本输入失败（回退键盘事件）: %s", exc)
+            return False
+
+    def _ax_confirm(self, name: str) -> bool:
+        action = {
+            "return": "AXConfirm",
+            "enter": "AXConfirm",
+            "escape": "AXCancel",
+            "esc": "AXCancel",
+        }.get(name)
+        if action is None:
+            return False
+        ax = _ax()
+        if ax is None or self._target is None or not ax.AXIsProcessTrusted():
+            return False
+        focused = self._ax_focused_element(ax)
+        if focused is None or action not in self._ax_actions(ax, focused):
+            return False
+        try:
+            return bool(ax.AXUIElementPerformAction(focused, action) == 0)
+        except Exception as exc:
+            logger.debug("AX %s 失败（回退键盘事件）: %s", action, exc)
+            return False
+
     def _ax_press(self, x: float, y: float) -> bool:
         """在目标窗口的这个位置找可操作元素并按下 —— 不移动鼠标、不抢焦点。
 
-        很多控件自己没有 AXPress（比如列表行），所以沿父链往上找最近的能按的祖先。
+        文本输入框优先聚焦；按钮沿父链找最近的 AXPress。元素必须属于绑定进程。
         """
         ax = _ax()
         if ax is None or self._target is None or not ax.AXIsProcessTrusted():
             return False
         px, py = window_point(self._target.bounds, x, y)
+        element = self._ax_element_at(ax, px, py)
+        if element is None:
+            return False
         try:
-            err, element = ax.AXUIElementCopyElementAtPosition(ax.AXUIElementCreateSystemWide(), px, py, None)
-            if err != 0 or element is None:
+            role, subrole = self._ax_role(ax, element)
+            if self.secure_guard and is_secure_field(role, subrole):
                 return False
+            if is_text_field(role, subrole) and self._ax_focus(ax, element):
+                return True
+            current = element
             for _ in range(5):
-                _err, actions = ax.AXUIElementCopyActionNames(element, None)
+                actions = self._ax_actions(ax, current)
                 if actions and "AXPress" in actions:
-                    return bool(ax.AXUIElementPerformAction(element, "AXPress") == 0)
-                _err, parent = ax.AXUIElementCopyAttributeValue(element, "AXParent", None)
+                    return bool(ax.AXUIElementPerformAction(current, "AXPress") == 0)
+                parent = self._ax_copy(ax, current, "AXParent")
                 if parent is None:
                     return False
-                element = parent
+                current = parent
+            return False
         except Exception as exc:
             logger.debug("AX 点击失败（回退鼠标事件）: %s", exc)
-        return False
+            return False
 
     def press(self, name: str) -> None:
-        """按键：名字 → macOS 虚拟键码（和安卓/iOS 的按键名保持同一套）。"""
-        code = MAC_KEYS.get(name)
-        if code is None:
-            raise ValueError(f"macOS 不支持的按键: {name}（支持: {', '.join(sorted(MAC_KEYS))}）")
+        """按键或组合键（如 cmd+space、cmd+shift+z）。"""
+        modifiers, key = parse_mac_combo(name)
         quartz = _quartz()
         assert quartz is not None
+        self._refresh_geometry()
+        if not modifiers and self.strategy in ("auto", "ax") and self._ax_confirm(key):
+            return
+        flags = 0
+        for modifier in modifiers:
+            flags |= MAC_MODIFIER_FLAGS[modifier]
+        modifier_codes = [MAC_KEYS[modifier] for modifier in modifiers]
+        set_flags = getattr(quartz, "CGEventSetFlags", None)
+        active_flags = 0
+        for modifier, code in zip(modifiers, modifier_codes, strict=True):
+            active_flags |= MAC_MODIFIER_FLAGS[modifier]
+            event = quartz.CGEventCreateKeyboardEvent(None, code, True)
+            if callable(set_flags) and active_flags:
+                set_flags(event, active_flags)
+            self._post(event, restore=False)
+        code = MAC_KEYS[key]
         for down in (True, False):
             event = quartz.CGEventCreateKeyboardEvent(None, code, down)
+            if callable(set_flags) and flags:
+                set_flags(event, flags)
             self._post(event, restore=not down)
+        for code in reversed(modifier_codes):
+            event = quartz.CGEventCreateKeyboardEvent(None, code, False)
+            if callable(set_flags) and flags:
+                set_flags(event, flags)
+            self._post(event, restore=False)
 
     def text(self, value: str) -> None:
         quartz = _quartz()
         assert quartz is not None
+        self._refresh_geometry()
+        if self.strategy in ("auto", "ax") and self._ax_type(value):
+            return
         for char in value:
             event = quartz.CGEventCreateKeyboardEvent(None, 0, True)
             quartz.CGEventKeyboardSetUnicodeString(event, len(char), char)
@@ -547,6 +910,8 @@ class MacWindowController(Controller):
 
     def close(self) -> None:
         self._target = None
+        self._target_pid = 0
+        self._target_started_at = None
         super().close()
 
 
@@ -589,3 +954,84 @@ MAC_KEYS: dict[str, int] = {
     "ctrl": 59,
     "control": 59,
 }
+
+# ANSI 字母/数字/常用符号键码（kVK_*），供快捷键与组合键使用。
+MAC_KEYS.update(
+    {
+        "a": 0,
+        "s": 1,
+        "d": 2,
+        "f": 3,
+        "h": 4,
+        "g": 5,
+        "z": 6,
+        "x": 7,
+        "c": 8,
+        "v": 9,
+        "b": 11,
+        "q": 12,
+        "w": 13,
+        "e": 14,
+        "r": 15,
+        "y": 16,
+        "t": 17,
+        "1": 18,
+        "2": 19,
+        "3": 20,
+        "4": 21,
+        "6": 22,
+        "5": 23,
+        "=": 24,
+        "9": 25,
+        "7": 26,
+        "-": 27,
+        "8": 28,
+        "0": 29,
+        "]": 30,
+        "o": 31,
+        "u": 32,
+        "[": 33,
+        "i": 34,
+        "p": 35,
+        "l": 37,
+        "j": 38,
+        "'": 39,
+        "k": 40,
+        ";": 41,
+        "\\": 42,
+        ",": 43,
+        "/": 44,
+        "n": 45,
+        "m": 46,
+        ".": 47,
+        "`": 50,
+    }
+)
+
+MAC_MODIFIERS: frozenset[str] = frozenset({"cmd", "command", "shift", "option", "alt", "ctrl", "control"})
+MAC_MODIFIER_FLAGS: dict[str, int] = {
+    "cmd": 1 << 20,
+    "command": 1 << 20,
+    "shift": 1 << 17,
+    "option": 1 << 19,
+    "alt": 1 << 19,
+    "ctrl": 1 << 18,
+    "control": 1 << 18,
+}
+
+
+def parse_mac_combo(name: str) -> tuple[list[str], str]:
+    """Parse ``cmd+shift+z`` (or a single key) into modifiers and the main key."""
+    raw = (name or "").strip().lower()
+    parts = [part.strip() for part in raw.split("+") if part.strip()]
+    if not parts:
+        raise ValueError(f"macOS 不支持的按键: {name}")
+    if len(parts) == 1:
+        key = parts[0]
+        if key not in MAC_KEYS:
+            raise ValueError(f"macOS 不支持的按键: {name}（支持: {', '.join(sorted(MAC_KEYS))}）")
+        return [], key
+    *modifiers, key = parts
+    if any(modifier not in MAC_MODIFIERS for modifier in modifiers) or key not in MAC_KEYS or key in MAC_MODIFIERS:
+        raise ValueError(f"macOS 不支持的按键: {name}（支持: {', '.join(sorted(MAC_KEYS))}）")
+    return modifiers, key

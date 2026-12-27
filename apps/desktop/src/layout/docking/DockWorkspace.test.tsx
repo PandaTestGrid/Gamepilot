@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, expect, it, vi } from 'vitest';
 import type { DockviewApi } from 'dockview-react';
 import { DockWorkspace, type DockWorkspacePanel } from './DockWorkspace';
+import { useDockExpand } from './dock-expand-context';
 import { sanitizeWorkspaceLayout } from './workspace-layout';
 afterEach(() => { cleanup(); localStorage.clear(); vi.restoreAllMocks(); });
 const mounts = vi.fn();
@@ -12,6 +13,10 @@ function Counter({ id }: { id: string }) {
   return <button onClick={() => setCount(count + 1)}>{id}:{count}</button>;
 }
 const panels: DockWorkspacePanel[] = ['screen', 'editor', 'debug', 'chat'].map(id => ({ id, title: id, content: <Counter id={id} />, closable: id !== 'editor' }));
+function ExpandProbe({ id }: { id: string }) {
+  const { expandedPanelId, toggleExpand } = useDockExpand();
+  return <button onClick={() => toggleExpand(id)}>{expandedPanelId === id ? `还原-${id}` : `展开-${id}`}</button>;
+}
 function renderDock(visibleIds = ['screen', 'editor', 'debug']) {
   let api!: DockviewApi;
   const close = vi.fn();
@@ -33,6 +38,20 @@ it('freely nests splits and merges tabs while retaining exact connected content 
   expect(api.dndCapabilities).toMatchObject({ pointer: true });
   expect(view.container.querySelector('.dv-sash')).not.toBeNull();
   expect(sanitizeWorkspaceLayout(api.toJSON(), panels)).not.toBeNull();
+});
+
+it('calls onLayoutApplied after the restored panels exist', () => {
+  const seen: string[][] = [];
+  render(
+    <DockWorkspace
+      panels={panels}
+      visibleIds={['screen', 'editor', 'debug']}
+      storageKey="home-test"
+      onLayoutApplied={(api) => seen.push(api.panels.map(panel => panel.id))}
+    />,
+  );
+  expect(seen.length).toBeGreaterThan(0);
+  expect(seen[0]).toEqual(expect.arrayContaining(['screen', 'editor', 'debug']));
 });
 it('parks hidden panels without remounting and incrementally restores them without resetting surviving topology', () => {
   const { api, view } = renderDock();
@@ -91,4 +110,44 @@ it('closes only requested closable panels and resets on event without losing por
   act(() => { window.dispatchEvent(new CustomEvent('gamepilot:restore-home-layout', { detail: merged })); });
   expect(api.getPanel('screen')!.group.id).toBe(api.getPanel('editor')!.group.id);
   expect(screen.getByRole('button', { name: 'screen:1' })).toBeInTheDocument();
+});
+
+it('展开面板：占满停靠区、其他面板让位但不卸载，再点还原', () => {
+  const expandable: DockWorkspacePanel[] = ['screen', 'editor', 'chat'].map(id => ({ id, title: id, content: <ExpandProbe id={id} /> }));
+  let api!: DockviewApi;
+  render(<DockWorkspace panels={expandable} visibleIds={['screen', 'editor', 'chat']} storageKey="expand-test" onReady={value => { api = value; }} />);
+  // 三个面板都在；展开 screen 后它占满停靠区（Dockview maximized group）
+  fireEvent.click(screen.getByRole('button', { name: '展开-screen' }));
+  expect(api.hasMaximizedGroup()).toBe(true);
+  expect(api.getPanel('screen')!.api.isMaximized()).toBe(true);
+  expect(screen.getByRole('button', { name: '还原-screen' })).toBeInTheDocument();
+  // 其他面板让位（不可见）但实例与内容都还在，没有卸载
+  expect(api.getPanel('editor')).toBeDefined();
+  expect(api.getPanel('chat')).toBeDefined();
+  expect(screen.getByRole('button', { name: '展开-chat', hidden: true })).toBeInTheDocument();
+  // 再点还原：退出最大化，其他面板回来
+  fireEvent.click(screen.getByRole('button', { name: '还原-screen' }));
+  expect(api.hasMaximizedGroup()).toBe(false);
+  expect(api.getPanel('screen')!.api.isMaximized()).toBe(false);
+  expect(screen.getByRole('button', { name: '展开-screen' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '展开-chat' })).toBeInTheDocument();
+});
+it('展开后重置布局、隐藏被展开面板都会退出展开，重新显示后不会误显示「还原」', () => {
+  const expandable: DockWorkspacePanel[] = ['screen', 'editor', 'chat'].map(id => ({ id, title: id, content: <ExpandProbe id={id} /> }));
+  let api!: DockviewApi;
+  const view = render(<DockWorkspace panels={expandable} visibleIds={['screen', 'editor', 'chat']} storageKey="expand-reset-test" onReady={value => { api = value; }} />);
+  fireEvent.click(screen.getByRole('button', { name: '展开-screen' }));
+  expect(screen.getByRole('button', { name: '还原-screen' })).toBeInTheDocument();
+  // 重置布局：Dockview 退出最大化，按钮状态跟着回来
+  act(() => { window.dispatchEvent(new Event('gamepilot:reset-home-layout')); });
+  expect(api.hasMaximizedGroup()).toBe(false);
+  expect(screen.getByRole('button', { name: '展开-screen' })).toBeInTheDocument();
+  // 再次展开后隐藏画面面板：自动退出展开；重新显示后是「展开画面」而不是残留的「还原」
+  fireEvent.click(screen.getByRole('button', { name: '展开-screen' }));
+  expect(screen.getByRole('button', { name: '还原-screen' })).toBeInTheDocument();
+  view.rerender(<DockWorkspace panels={expandable} visibleIds={['editor', 'chat']} storageKey="expand-reset-test" />);
+  expect(screen.queryByRole('button', { name: '还原-screen' })).toBeNull();
+  view.rerender(<DockWorkspace panels={expandable} visibleIds={['screen', 'editor', 'chat']} storageKey="expand-reset-test" />);
+  expect(screen.getByRole('button', { name: '展开-screen' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '还原-screen' })).toBeNull();
 });

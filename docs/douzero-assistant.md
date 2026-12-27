@@ -1,5 +1,7 @@
 # 斗地主辅助
 
+> 旧扩展平台的实现记录；新扩展契约见 [plugin-system.md](plugin-system.md)。
+
 ## 识别方式
 
 牌面识别只走「定位器 + 分类器」：定位器在各识别区域里找牌框，从整帧裁图，分类器给点数，由 `vision.detectClassify` 一次完成。模板匹配、模板组、「回退模板」和默认匹配阈值已移除；旧版本保存的 `templates` / `groups` / `confidence` / `recognizer.mode` / `fallbackToTemplates` 读取时直接忽略。出牌建议仍使用独立 DouZero INT8 模型，识别和策略模型是两件事。

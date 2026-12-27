@@ -1,0 +1,36 @@
+{
+  "manifestVersion": 2,
+  "apiVersion": 1,
+  "id": "douzero",
+  "name": "斗地主辅助",
+  "version": "2.0.0",
+  "publisher": "GamePilot",
+  "description": "斗地主辅助",
+  "engines": {
+    "gamepilot": ">=0.2.0"
+  },
+  "platforms": [
+    "windows-x64"
+  ],
+  "runtime": {
+    "type": "python",
+    "entry": "backend.py"
+  },
+  "contributes": {
+    "views": [
+      {
+        "id": "main",
+        "title": "斗地主",
+        "kind": "web",
+        "entry": "ui/index.html"
+      }
+    ]
+  },
+  "checksums": {
+    "backend.py": "6a6f99cbc022ffb0ab322a33f85a19e073a6fc264cb8e927747739af1b47c73e",
+    "build_extension.py": "ac3a7c19b54b1beebf764f2f76c763c14ec33771199bdb40cefbe5d75240ee4d",
+    "component.zip": "3c15fa9aa3faae368614219838e8fc32fd14f271fb4238a0b51058fa504db087",
+    "README.md": "0cbac516ab2d2d37bed381f422ff0e4bbe5aba6bed99b95a019cd6e14afa00f2",
+    "ui/index.html": "4020d35f637e8fafd7a24aa0e2d7833b61d7ccd39bc70bfb96af6aa91d40ddbb"
+  }
+}

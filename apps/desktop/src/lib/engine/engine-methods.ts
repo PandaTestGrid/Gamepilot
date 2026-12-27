@@ -7,6 +7,12 @@
 export const REQUIRED_ENGINE_METHODS: readonly string[] = [
   // scrcpy 实时键盘、滚轮与 owner 隔离多指输入
   'device.input',
+  // AI 输入租约；由引擎而不是渲染窗口裁决手动接管
+  'device.control.acquire',
+  'device.control.cancel',
+  'device.control.pointer.end',
+  'device.control.release',
+  'device.keyboard.hold',
   // 卡键兜底：释放所有实时输入 owner 的触点/按键
   'device.release',
   // 示范数据采集（画面 + 操作落盘）
@@ -60,6 +66,11 @@ export const REQUIRED_ENGINE_METHODS: readonly string[] = [
   // AI 会话（OpenAI 兼容流式回复 + 模型列表）
   'ai.chat',
   'ai.models',
+  // 语音转文字（设置 → 语音；音频随请求传入，不落盘）
+  'ai.stt',
+  // 本地语音模型（设置 → 语音；状态 / 下载）
+  'ai.stt.local.status',
+  'ai.stt.local.install',
   // 游戏操作模型（GameScaling 等「帧 → 动作」策略模型）单次预测
   'action.predict',
   'modelComponent.list',
@@ -67,8 +78,10 @@ export const REQUIRED_ENGINE_METHODS: readonly string[] = [
   'extension.install',
   'extension.remove',
   'extension.enable',
-  'extension.panel',
-  'extension.call',
+  'extension.command',
+  'extension.view',
+  'extension.action',
+  'extension.invoke',
   // 引擎侧后台动作任务（关掉会话也继续跑；设备输入锁 + 可停止）
   'agent.run',
   'agent.cancel',

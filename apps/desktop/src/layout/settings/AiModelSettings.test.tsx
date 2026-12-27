@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AiModelSettings } from '@/layout/settings/AiModelSettings';
+import { useAiAgentStore } from '@/stores/aiAgent.store';
 import { useAiModelsStore } from '@/stores/aiModels.store';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(() => Promise.resolve({})) }));
@@ -12,6 +13,7 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(() => Promise.resolve(()
 beforeEach(() => {
   window.localStorage.clear();
   useAiModelsStore.setState({ models: [], activeId: null });
+  useAiAgentStore.setState({ maxToolTurns: 8 });
 });
 
 describe('AI 模型设置', () => {
@@ -46,5 +48,19 @@ describe('AI 模型设置', () => {
     await user.click(screen.getByTestId('ai-model-save'));
 
     expect(useAiModelsStore.getState().models[0]?.model).toBe('');
+  });
+
+  it('工具调用轮数可设为不限，取消后恢复默认上限', async () => {
+    const user = userEvent.setup();
+    render(<AiModelSettings />);
+
+    expect(screen.getByTestId('ai-max-tool-turns')).toHaveValue(8);
+    await user.click(screen.getByTestId('ai-unlimited-tool-turns'));
+    expect(useAiAgentStore.getState().maxToolTurns).toBe(0);
+    expect(screen.queryByTestId('ai-max-tool-turns')).toBeNull();
+
+    await user.click(screen.getByTestId('ai-unlimited-tool-turns'));
+    expect(useAiAgentStore.getState().maxToolTurns).toBe(8);
+    expect(screen.getByTestId('ai-max-tool-turns')).toHaveValue(8);
   });
 });

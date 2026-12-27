@@ -28,9 +28,13 @@ it('publishes only the selected connected device and follows switches and discon
   useDeviceStore.setState({ activeId: 'a', devices: [device('a'), device('b')] });
   const stop = publishExtensionDeviceContext();
   cleanups.push(stop);
-  expect(readExtensionDeviceContext()).toEqual({ device: { id: 'a', name: 'Device a' } });
+  expect(readExtensionDeviceContext()).toEqual({
+    device: { id: 'a', name: 'Device a', kind: 'android', status: 'connected' },
+  });
   useDeviceStore.setState({ activeId: 'b' });
-  expect(listener).toHaveBeenLastCalledWith({ device: { id: 'b', name: 'Device b' } });
+  expect(listener).toHaveBeenLastCalledWith({
+    device: { id: 'b', name: 'Device b', kind: 'android', status: 'connected' },
+  });
   useDeviceStore.setState({ devices: [device('a'), device('b', 'discovered')] });
   expect(readExtensionDeviceContext()).toEqual({ device: null });
   stop();

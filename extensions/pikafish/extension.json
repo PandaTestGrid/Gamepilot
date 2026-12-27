@@ -1,0 +1,44 @@
+{
+  "manifestVersion": 2,
+  "apiVersion": 1,
+  "id": "pikafish",
+  "name": "中国象棋辅助",
+  "version": "2.0.0",
+  "publisher": "GamePilot",
+  "description": "中国象棋辅助",
+  "engines": {
+    "gamepilot": ">=0.2.0"
+  },
+  "platforms": [
+    "windows-x64"
+  ],
+  "runtime": {
+    "type": "python",
+    "entry": "backend.py"
+  },
+  "contributes": {
+    "views": [
+      {
+        "id": "main",
+        "title": "中国象棋",
+        "kind": "web",
+        "entry": "ui/index.html"
+      }
+    ]
+  },
+  "checksums": {
+    "backend.py": "056cad97ba0fe32cc9e730cd12cde806243d6197e70bc22d55910ab67d5646ed",
+    "build_component.py": "c8692336bc3c862a8e6da31f133621e0a0ec0c351010f4460f53fdcb0c7954ca",
+    "build_extension.py": "0866520c843ff989750102a2a20398c7eb92df0f7c8528acce615cd16e29c105",
+    "component.zip": "10cc8456f1cf1da40b95042593d433ce3cf4cc2cc492fd4a1bf89a6570269298",
+    "examples/analysis.json": "10baff70c3738a0f2e93a1fa1145a815a756f3d3d79cb64e4a67ed2060b2c262",
+    "models/chessboard.onnx": "7f0fe6ea57e327b9493a8d85ce11b1762bd53d47769aeed79877f2bb1d6a6795",
+    "pikafish_uci/__init__.py": "546ab5d715cb4e79404bb1b7668c50d890b0919a5a89d821cdff8e0d4ee5dba5",
+    "pikafish_uci/fen.py": "9d2e67e6079cac8b0f176d1e10e90c3cec1112230a0f12a3fbff476c2b95956f",
+    "pikafish_uci/runtime.py": "68315795e4eaa87833956d79ba48324a0fa64d94ad6fd1372cf11888ca868958",
+    "pikafish_uci/uci.py": "6a7ca2092758fedbc3778e4ed11e4bab7c05717ea21a80c4fe9e8aa3fea7ba85",
+    "README.md": "af6187d818e7fe90fc4a6f36fc5e9aec07b9c5e1cfdfd93aa0063913c18d03c3",
+    "ui/index.html": "d51d2844dbcc4087c9ae12243bd9d2818960b851fe699d62433493fe69bcb1de",
+    "worker.py": "2244a6a39c6268c17af51b9ab41e893f402c0ec3147dda44186b7d37c431d714"
+  }
+}

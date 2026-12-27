@@ -33,6 +33,7 @@ NOTIFY_DEVICE_CONNECTED = "device.connected"
 NOTIFY_PROJECT_CHANGED = "project.changed"
 NOTIFY_DEVICE_DISCONNECTED = "device.disconnected"
 NOTIFY_DEVICE_FAILED = "device.failed"
+NOTIFY_DEVICE_CAPTURE_PAUSED = "device.capture.paused"
 NOTIFY_DEVICE_RECOVERED = "device.recovered"  # 视频恢复；可带 channel、linkNote
 NOTIFY_LOG = "engine.log"
 NOTIFY_EVENT = "engine.event"
@@ -45,7 +46,13 @@ NOTIFY_EXTENSION_PROGRESS = "extension.progress"
 NOTIFY_MODEL_TRAIN_PROGRESS = "model.train.progress"
 # AI 会话：流式回复（delta 里带 content / reasoning，done 结束）
 NOTIFY_AI_CHAT = "ai.chat.event"
+# 本地 STT 模型下载状态：{spec, state: downloading|ready|error, progress, error?}
+NOTIFY_AI_STT_LOCAL_PROGRESS = "ai.stt.local.progress"
 NOTIFY_AGENT = "agent.event"
+NOTIFY_SAFETY_STOP = "safety.stop"  # 全局急停已触发：params={reason, stopped}
+NOTIFY_SAFETY_INTERRUPT = "safety.interrupt"  # 用户接管：params={reason, stopped}
+NOTIFY_VOICE_PTT = "voice.ptt"  # 全局按住说话：params={state: "down"|"up"}
+NOTIFY_LIVE_VIDEO = "live.video.event"
 
 # 前端 → 引擎 的请求方法（完整清单见 docs/rpc.md）
 METHOD_PING = "engine.ping"
@@ -60,10 +67,14 @@ METHOD_MODEL_COMPONENT_REMOVE = "modelComponent.remove"
 METHOD_MODEL_COMPONENT_STOP = "modelComponent.stop"
 METHOD_EXTENSION_LIST = "extension.list"
 METHOD_EXTENSION_INSTALL = "extension.install"
+METHOD_EXTENSION_CREATE = "extension.create"
 METHOD_EXTENSION_REMOVE = "extension.remove"
+METHOD_EXTENSION_ROLLBACK = "extension.rollback"
 METHOD_EXTENSION_ENABLE = "extension.enable"
-METHOD_EXTENSION_PANEL = "extension.panel"
-METHOD_EXTENSION_CALL = "extension.call"
+METHOD_EXTENSION_COMMAND = "extension.command"
+METHOD_EXTENSION_VIEW = "extension.view"
+METHOD_EXTENSION_ACTION = "extension.action"
+METHOD_EXTENSION_INVOKE = "extension.invoke"
 METHOD_EXTENSION_REGISTRY = "extension.registry"
 METHOD_EXTENSION_REGISTRY_INSTALL = "extension.registry.install"
 
@@ -95,6 +106,10 @@ METHOD_DEVICE_STATUS = "device.status"
 METHOD_DEVICE_STREAM = "device.stream"
 # 手动控制（画面栏直接操作设备）
 METHOD_DEVICE_INPUT = "device.input"  # owner-scoped Android scrcpy touch/key/scroll/text/release
+METHOD_DEVICE_CONTROL_ACQUIRE = "device.control.acquire"  # interactive AI input ownership
+METHOD_DEVICE_CONTROL_RELEASE = "device.control.release"
+METHOD_DEVICE_CONTROL_CANCEL = "device.control.cancel"
+METHOD_DEVICE_POINTER_END = "device.control.pointer.end"
 # 卡键兜底：释放所有实时输入 owner 的触点/按键（触屏一直按着不放时用）
 METHOD_DEVICE_RELEASE = "device.release"
 METHOD_MAPPING_ACTION = "mapping.action"
@@ -111,8 +126,13 @@ METHOD_DATASET_FRAME = "dataset.frame"
 METHOD_DEVICE_TOUCH = "device.touch"  # 实时触控：phase=down/move/up
 METHOD_DEVICE_TAP = "device.tap"
 METHOD_DEVICE_SWIPE = "device.swipe"
+METHOD_DEVICE_SCROLL = "device.scroll"
 METHOD_DEVICE_KEY = "device.key"
+METHOD_DEVICE_KEYBOARD = "device.keyboard"
+METHOD_DEVICE_HELD_KEYS = "device.keyboard.hold"
+METHOD_DEVICE_POINT = "device.point"
 METHOD_DEVICE_TEXT = "device.text"
+METHOD_DEVICE_UI_SNAPSHOT = "device.ui.snapshot"
 
 # 工作区层（= 项目，同一个东西；可以有多个，用户自己选文件夹，最近使用列表 + 显示名
 # 持久化在 config.json）：工作区 › 工作流，契约见 docs/WORKSPACE-CONTRACT.md v4
@@ -199,6 +219,11 @@ METHOD_RECORDING_DELETE = "recording.delete"
 METHOD_RECORDING_DROP_FRAMES = "recording.dropFrames"
 #: Read-only duplicate scan: {deviceId, recordingId, threshold: 0..1} -> {indices, scanned}.
 METHOD_RECORDING_FIND_DUPLICATES = "recording.findDuplicates"
+#: 画面栏截图保存 / MP4 录制（独立于 AI 标注帧录制）
+METHOD_RECORDING_SCREENSHOT = "recording.screenshot"
+METHOD_RECORDING_VIDEO_START = "recording.video.start"
+METHOD_RECORDING_VIDEO_STOP = "recording.video.stop"
+METHOD_RECORDING_VIDEO_STATUS = "recording.video.status"
 #: Durable annotation metadata + self-contained finished recording snapshots.
 METHOD_ANNOTATION_PROJECT_SAVE = "annotationProject.save"
 METHOD_ANNOTATION_PROJECT_OPEN = "annotationProject.open"
@@ -279,6 +304,17 @@ METHOD_AI_CHAT = "ai.chat"
 METHOD_AI_CHAT_CANCEL = "ai.chat.cancel"
 #: 拉取 OpenAI 兼容服务端的模型列表（设置 → AI 模型里选模型用）
 METHOD_AI_MODELS = "ai.models"
+#: 语音转文字（音频 base64 随请求传入，不落盘）
+METHOD_AI_STT = "ai.stt"
+#: 本地语音模型：列出/下载
+METHOD_AI_STT_LOCAL_STATUS = "ai.stt.local.status"
+METHOD_AI_STT_LOCAL_INSTALL = "ai.stt.local.install"
+METHOD_LIVE_VIDEO_START = "live.video.start"
+METHOD_LIVE_VIDEO_PUSH = "live.video.push"
+METHOD_LIVE_VIDEO_TOOL_RESULT = "live.video.tool_result"
+METHOD_LIVE_VIDEO_TASK_OUTCOME = "live.video.task_outcome"
+METHOD_LIVE_VIDEO_INTERRUPT = "live.video.interrupt"
+METHOD_LIVE_VIDEO_STOP = "live.video.stop"
 #: 游戏操作模型（GameScaling 等「帧 → 动作」策略模型）单次预测
 METHOD_ACTION_PREDICT = "action.predict"
 #: 引擎侧后台动作任务（设备锁 + 预算 + 可停止）

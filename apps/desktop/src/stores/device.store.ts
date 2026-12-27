@@ -120,7 +120,8 @@ export function mergeScan(
         ? {
             ...device,
             name: fresh.name,
-            uri: fresh.uri,
+            // 窗口枚举只返回句柄，不能覆盖已连接窗口的输入模式。
+            uri: device.id.startsWith('windows:') ? device.uri : fresh.uri,
             ...(fresh.capabilities ? { capabilities: fresh.capabilities } : {}),
           }
         : device;
@@ -327,6 +328,7 @@ export const useDeviceStore = create<DeviceState>()((set, get) => ({
       return {
         devices: patch(state.devices, id, {
           status: 'connected',
+          ...(id.startsWith('windows:') && uri ? { uri } : {}),
           resolution,
           error: undefined,
           ...(capabilities ? { capabilities } : {}),

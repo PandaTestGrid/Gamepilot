@@ -56,7 +56,6 @@ pub fn create_windows(app: &AppHandle) -> Result<(), String> {
         {
             builder = builder.decorations(false);
         }
-
         let main = builder
             .build()
             .map_err(|error| format!("创建主窗口失败: {error}"))?;
@@ -74,7 +73,7 @@ pub fn create_windows(app: &AppHandle) -> Result<(), String> {
     }
 
     if app.get_webview_window(SPLASH_WINDOW).is_none() {
-        let splash = WebviewWindowBuilder::new(
+        let mut builder = WebviewWindowBuilder::new(
             app,
             SPLASH_WINDOW,
             WebviewUrl::App("index.html?launch=splash".into()),
@@ -85,9 +84,10 @@ pub fn create_windows(app: &AppHandle) -> Result<(), String> {
         .maximizable(false)
         .minimizable(false)
         .center()
-        .theme(Some(tauri::Theme::Dark))
-        .build()
-        .map_err(|error| format!("创建启动窗口失败: {error}"))?;
+        .theme(Some(tauri::Theme::Dark));
+        let splash = builder
+            .build()
+            .map_err(|error| format!("创建启动窗口失败: {error}"))?;
         let app_for_close = app.clone();
         splash.on_window_event(move |event| {
             if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
@@ -101,6 +101,8 @@ pub fn create_windows(app: &AppHandle) -> Result<(), String> {
             }
         });
     }
+
+    crate::ai_cursor::create(app)?;
 
     Ok(())
 }
@@ -215,14 +217,15 @@ pub async fn open_pane_window(
         ((820.0, 960.0), (420.0, 320.0))
     };
 
-    let window = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
+    let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
         .title(title)
         .inner_size(inner_size.0, inner_size.1)
         .min_inner_size(min_size.0, min_size.1)
         // AI 识别窗口和主窗口一样自绘标题栏：原生标题栏让出来，最小化/最大化/关闭
         // 由前端 `YoloRecognizerPane` 自己画（拖动区域用 data-tauri-drag-region）。
         .decorations(true)
-        .theme(Some(tauri::Theme::Dark))
+        .theme(Some(tauri::Theme::Dark));
+    let window = builder
         .build()
         .map_err(|error| format!("创建窗口失败: {error}"))?;
 
@@ -255,6 +258,99 @@ pub fn close_pane_window(
             .close()
             .map_err(|error| format!("关闭窗口失败: {error}"))?;
     }
+    Ok(())
+}
+
+/// 把一个工作流文档标签拆成独立窗口（标签从主窗口移出，窗口按工作流目录唯一）。
+#[tauri::command]
+pub async fn open_workflow_window(
+    app: AppHandle,
+    workflow_root: String,
+    title: Option<String>,
+    device_id: Option<String>,
+) -> Result<String, String> {
+    if workflow_root.trim().is_empty() {
+        return Err("打开工作流窗口需要工作流目录".into());
+    }
+    let label = workflow_window_label(&workflow_root);
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.set_focus();
+        return Ok(label);
+    }
+    let mut url = format!(
+        "index.html?pane=workflow&workflow={}",
+        percent_encode_component(&workflow_root)
+    );
+    if let Some(device) = device_id.as_deref().filter(|value| !value.trim().is_empty()) {
+        url.push_str(&format!("&device={}", percent_encode_component(device)));
+    }
+    let window_title = title
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            workflow_root
+                .replace('\\', "/")
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .unwrap_or(&workflow_root)
+                .to_string()
+        });
+    let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
+        .title(format!("GamePilot · {window_title}"))
+        .inner_size(1280.0, 860.0)
+        .min_inner_size(720.0, 480.0)
+        .decorations(true)
+        .theme(Some(tauri::Theme::Dark));
+    let window = builder
+        .build()
+        .map_err(|error| format!("创建窗口失败: {error}"))?;
+    let _ = window.set_focus();
+    Ok(label)
+}
+
+/// 把独立窗口里的文档收回主窗口：通知主窗口重新打开标签并切到它，然后关掉本窗口。
+#[tauri::command]
+pub async fn redock_workflow_window(
+    app: AppHandle,
+    workflow_root: String,
+) -> Result<(), String> {
+    let _ = app.emit("workflow-window-redock", &workflow_root);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn close_workflow_window(
+    app: AppHandle,
+    workflow_root: String,
+) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window(&workflow_window_label(&workflow_root)) {
+        window
+            .close()
+            .map_err(|error| format!("关闭窗口失败: {error}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn focus_main_window(app: AppHandle) -> Result<(), String> {
+    if let Some(main) = app.get_webview_window(MAIN_WINDOW) {
+        main.set_focus()
+            .map_err(|error| format!("聚焦主窗口失败: {error}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn focus_screen_window(app: AppHandle, device_id: String) -> Result<(), String> {
+    let label = pane_window_label("screen", &device_id, None);
+    let window = app
+        .get_webview_window(&label)
+        .ok_or_else(|| format!("画面窗口不存在: {label}"))?;
+    window
+        .set_focus()
+        .map_err(|error| format!("聚焦画面窗口失败: {error}"))?;
     Ok(())
 }
 
@@ -308,6 +404,10 @@ fn pane_window_label(pane: &str, device_id: &str, rec_label: Option<&str>) -> St
         safe.truncate(48);
     }
     format!("pane-{pane}-{safe}-{:x}", fnv1a_32(key.as_bytes()))
+}
+
+fn workflow_window_label(root: &str) -> String {
+    format!("pane-workflow-{:x}", fnv1a_32(root.as_bytes()))
 }
 
 fn fnv1a_32(bytes: &[u8]) -> u32 {

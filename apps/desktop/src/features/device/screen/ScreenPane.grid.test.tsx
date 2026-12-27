@@ -715,30 +715,43 @@ describe('多开网格：录制草稿归属设备（切设备不能改掉落盘�
 });
 
 /**
- * 多开瓦片里不再挂「返回/桌面/最近任务」控制条：选中某格时会多一条、把格子撑变形，
- * 用户明确不要。按键条只在单画面模式贴在投屏下面。
+ * 多开时每块瓦片自己的脚栏里带本机的导航键（返回/桌面/最近任务），
+ * 整片网格下面不再共用一条看不出属于哪台设备的控制条。
  */
-describe('多开网格：瓦片内不再出现设备按键条（避免选中后加高/变形）', () => {
+describe('多开网格：每格自己的脚栏带本机导航键', () => {
   beforeEach(resetStores);
 
-  it('导航键只在画面栏头一条，瓦片里一条都不多（选中哪一格都不加高）', () => {
+  it('两块瓦片各自有一组导航键；点某格的键只作用于那台设备', () => {
     renderGrid();
 
     fireEvent.click(screen.getByTestId(`grid-head-${DEVICE_B}`));
-    expect(screen.getAllByTestId('device-controls')).toHaveLength(1);
-    const bar = screen.getByTestId('device-controls');
-    expect(bar.closest('section')?.firstElementChild?.contains(bar)).toBe(true);
+    expect(screen.getAllByTestId('device-controls')).toHaveLength(2);
     for (const tile of [DEVICE_A, DEVICE_B]) {
-      expect(within(screen.getByTestId(`grid-tile-${tile}`)).queryByTestId('device-controls')).toBeNull();
+      const foot = screen.getByTestId(`grid-foot-${tile}`);
+      const controls = within(foot).getByRole('group', { name: '设备导航键' });
+      for (const label of ['返回', '桌面', '最近任务']) {
+        expect(within(controls).getByRole('button', { name: label })).toBeEnabled();
+      }
     }
+    const section = screen.getByTestId(`grid-tile-${DEVICE_A}`).closest('section');
+    expect(section?.querySelector(':scope > [data-testid="device-controls"]')).toBeNull();
+
+    const pressKey = vi.fn(() => Promise.resolve());
+    act(() => useSessionStore.setState({ pressKey }));
+    fireEvent.click(within(screen.getByTestId(`grid-foot-${DEVICE_A}`)).getByRole('button', { name: '返回' }));
+    expect(pressKey).toHaveBeenCalledWith(DEVICE_A, 'back');
+    expect(pressKey).not.toHaveBeenCalledWith(DEVICE_B, 'back');
   });
 
-  it('单画面：导航键同样在画面栏头（不再贴投屏下面单独占一行）', () => {
+  it('单画面：导航条同样贴在画面下方，不占面板头', () => {
     renderGrid({ gridView: false });
 
     expect(screen.queryByTestId(`grid-tile-${DEVICE_A}`)).toBeNull();
     const bar = screen.getByTestId('device-controls');
-    expect(bar.closest('section')?.firstElementChild?.contains(bar)).toBe(true);
+    const footer = screen.getByTestId('screen-footer');
+    expect(footer).toContainElement(bar);
+    expect(footer.previousElementSibling).toHaveAttribute('data-testid', 'screen-viewport');
+    expect(bar.closest('section')?.firstElementChild?.contains(bar)).toBe(false);
     expect(screen.getAllByTestId('device-controls')).toHaveLength(1);
   });
 

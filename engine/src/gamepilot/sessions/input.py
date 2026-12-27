@@ -3,78 +3,24 @@
 from __future__ import annotations
 
 import contextlib
-import math
-import re
+import threading
 import time
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
 from ..core.bezier_trajectory import ActionDeferredError
 from ..core.flow.flow_engine import FlowEngine
+from .agent_input import (
+    AgentInputBridge,
+    AgentInputTakenOverError,
+    is_agent_owner,
+    validate_agent_owner,
+    validate_manual_owner,
+)
+from .input_validation import validate_realtime_input
 
 if TYPE_CHECKING:
     from .device import DeviceSession
-
-
-_MANUAL_OWNER = re.compile(r"manual:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
-
-
-def validate_realtime_input(owner: object, event: object) -> tuple[str, dict[str, Any]]:
-    """Validate before acquiring input ownership or touching a controller; never coerce identities."""
-    if not isinstance(owner, str) or _MANUAL_OWNER.fullmatch(owner) is None:
-        raise ValueError("owner 必须是 manual:<小写标准 UUID> 前端 runtime identity")
-    if not isinstance(event, dict):
-        raise ValueError("event 必须是对象")
-    kind = event.get("type")
-    fields = {
-        "touch": ({"type", "phase", "pointerId", "x", "y"}, set()),
-        "key": ({"type", "phase", "keycode"}, {"repeat", "metastate"}),
-        "scroll": ({"type", "x", "y", "hscroll", "vscroll"}, {"buttons"}),
-        "text": ({"type", "text"}, set()),
-        "release": ({"type"}, set()),
-    }
-    if not isinstance(kind, str) or kind not in fields:
-        raise ValueError("event.type 必须是 touch/key/scroll/text/release")
-    required, optional = fields[kind]
-    if not required <= event.keys() or event.keys() - required - optional:
-        raise ValueError(f"{kind} event 字段缺失或包含未知字段")
-
-    def integer(name: str, maximum: int) -> None:
-        value = event[name]
-        if type(value) is not int or not 0 <= value <= maximum:
-            raise ValueError(f"{name} 必须是 0..{maximum} 整数")
-
-    def number(name: str, *, coordinate: bool = False) -> None:
-        value = event[name]
-        try:
-            valid = type(value) in (int, float) and math.isfinite(value)
-        except OverflowError:
-            valid = False
-        if not valid or (coordinate and not 0 <= value <= 1):
-            raise ValueError(f"{name} 必须是{' [0,1] 内的' if coordinate else ''}有限数字")
-
-    if kind in ("touch", "scroll"):
-        number("x", coordinate=True)
-        number("y", coordinate=True)
-    if kind == "touch":
-        if event["phase"] not in ("down", "move", "up"):
-            raise ValueError("touch.phase 必须是 down/move/up")
-        integer("pointerId", 9)
-    elif kind == "key":
-        if event["phase"] not in ("down", "up"):
-            raise ValueError("key.phase 必须是 down/up")
-        integer("keycode", 0x7FFFFFFF)
-        for name in ("repeat", "metastate"):
-            if name in event:
-                integer(name, 0xFFFFFFFF)
-    elif kind == "scroll":
-        number("hscroll")
-        number("vscroll")
-        if "buttons" in event:
-            integer("buttons", 0xFFFFFFFF)
-    elif kind == "text" and not isinstance(event["text"], str):
-        raise ValueError("text 必须是字符串")
-    return owner, dict(event)
 
 
 class InputService:
@@ -82,13 +28,45 @@ class InputService:
         self.session = session
         self._ios_input: Any = None
         self._policy_navigation: dict[str, Any] = {}
+        self._agents = AgentInputBridge(
+            session,
+            self._automatic_engines,
+            lambda owner, controller: self._release_owner(owner, controller),
+        )
+
+    def acquire_agent(self, owner: str, pointer_session: str | None = None) -> None:
+        self._agents.acquire(owner, pointer_session)
+
+    def cancel_agent(self, owner: str) -> None:
+        self._agents.cancel(owner)
+
+    def held_keys(self, owner: str, op: str, keys: list[str]) -> list[str]:
+        return self._agents.held_keys(owner, op, keys)
+
+    def active_agent_event(self, owner: str) -> threading.Event:
+        return self._agents.active_event(owner)
+
+    def end_agent_pointer(self, owner: str) -> None:
+        self._agents.end_pointer(owner)
+
+    def take_over_pointer(self) -> None:
+        self._agents.take_over_pointer()
+
+    def release_agent(self, owner: str) -> None:
+        self._agents.release(owner, self._ios_input or self.session.controller)
+
+    def has_active_agent_input(self) -> bool:
+        return self._agents.has_active()
 
     def _refresh_manual_gate(self) -> None:
         self.session._manual_touch = bool(
             self.session._legacy_manual_touch
             or any(token.revoked for token in self._policy_navigation.values())
-            or any(owner not in self._policy_navigation or not self._policy_navigation[owner].valid()
-                   for owner, _ in (*self.session._realtime_touches, *self.session._realtime_keys))
+            or any(
+                not is_agent_owner(owner)
+                and (owner not in self._policy_navigation or not self._policy_navigation[owner].valid())
+                for owner, _ in (*self.session._realtime_touches, *self.session._realtime_keys)
+            )
         )
 
     def _pause_scheduled(self, engines: list[FlowEngine]) -> None:
@@ -148,25 +126,38 @@ class InputService:
 
     def release_realtime(self) -> None:
         """Release all manual holds without a capability check; failed UPs remain retryable."""
-        with self.session._input_lock:
-            errors: list[Exception] = []
-            owners = {owner for owner, _ in (*self.session._realtime_touches, *self.session._realtime_keys)}
-            for owner in owners:
+        taken_over = self._agents.begin_manual()
+        try:
+            with self.session._input_lock:
+                errors: list[Exception] = []
+                owners = {
+                    owner
+                    for owner, _ in (*self.session._realtime_touches, *self.session._realtime_keys)
+                    if not is_agent_owner(owner)
+                }
+                for owner in owners:
+                    try:
+                        self._release_owner(owner, self._ios_input or self.session.controller)
+                    except Exception as error:
+                        errors.append(error)
                 try:
-                    self._release_owner(owner, self._ios_input or self.session.controller)
+                    self._agents.release_owners(taken_over, self.session.controller)
                 except Exception as error:
                     errors.append(error)
-            if self.session._legacy_manual_touch:
-                try:
-                    x, y = self.session._touch_from or (0.0, 0.0)
-                    self.session.controller.touch("up", x, y)  # type: ignore[attr-defined]
-                except Exception as error:
-                    errors.append(error)
-                else:
-                    self.session._legacy_manual_touch = False
-            self._refresh_manual_gate()
-            if errors:
-                raise errors[0]
+                if self.session._legacy_manual_touch:
+                    try:
+                        x, y = self.session._touch_from or (0.0, 0.0)
+                        self.session.controller.touch("up", x, y)  # type: ignore[attr-defined]
+                    except Exception as error:
+                        errors.append(error)
+                    else:
+                        self.session._legacy_manual_touch = False
+                self._refresh_manual_gate()
+                if errors:
+                    raise errors[0]
+        finally:
+            self._agents.end_manual()
+            self._agents.announce(taken_over)
 
     def realtime_input(self, owner: str, event: dict[str, Any]) -> None:
         if owner in self._policy_navigation:
@@ -174,24 +165,80 @@ class InputService:
         self._dispatch_realtime(owner, event)
 
     def _dispatch_realtime(self, owner: str, event: dict[str, Any], *, delegation: Any = None) -> None:
+        owner, event = validate_realtime_input(owner, event)
+        kind = event["type"]
+        phase = event.get("phase")
+        agent = delegation is None and is_agent_owner(owner)
+        manual_intent = delegation is None and not agent and (
+            kind in ("scroll", "text") or phase == "down"
+        )
+        agent_event = None
+        if agent:
+            try:
+                agent_event = self._agents.ensure(owner)
+            except AgentInputTakenOverError:
+                # Manual takeover already released this owner. Retain idempotent
+                # cleanup so late UP/release from the cancelled plan is harmless.
+                if kind == "release" or phase == "up":
+                    return
+                raise
+        if not manual_intent:
+            self._dispatch_realtime_validated(
+                owner,
+                event,
+                delegation=delegation,
+                agent_event=agent_event,
+            )
+            return
+        taken_over = self._agents.begin_manual()
+        try:
+            self._dispatch_realtime_validated(
+                owner,
+                event,
+                delegation=delegation,
+                taken_over=taken_over,
+            )
+        finally:
+            self._agents.end_manual()
+            self._agents.announce(taken_over)
+
+    def _dispatch_realtime_validated(
+        self,
+        owner: str,
+        event: dict[str, Any],
+        *,
+        delegation: Any,
+        agent_event: Any = None,
+        taken_over: tuple[str, ...] = (),
+    ) -> None:
         from ..nav.input_reservation import check
 
-        owner, event = validate_realtime_input(owner, event)
         if delegation is not None and self._policy_navigation.get(owner) is not delegation:
             raise ValueError("无效策略导航输入授权")
         kind = event["type"]
         phase = event.get("phase")
-        if delegation is None and (kind in ("scroll", "text") or phase == "down"):
+        manual_intent = delegation is None and not is_agent_owner(owner) and (
+            kind in ("scroll", "text") or phase == "down"
+        )
+        if manual_intent:
             from ..nav.manual_takeover import takeover
 
             takeover(self.session.device_id, owner)
         # 真正的"手动按下/滚动/输入"要抢占策略；release/up 只是收尾，不能误停策略。
-        if delegation is None and (kind in ("scroll", "text") or phase == "down"):
+        if manual_intent:
             self._takeover_from_policy()
         engines = self._automatic_engines()  # Snapshot before taking input lock: never invert locks.
         with self.session._input_lock:
             if self.session._stop.is_set():
                 raise RuntimeError("会话已关闭")
+            if taken_over:
+                self._agents.release_owners(
+                    taken_over, self._ios_input or self.session.controller
+                )
+            if agent_event is not None and agent_event.is_set():
+                raise AgentInputTakenOverError("用户已接管设备控制，请先停止本次 AI 操作")
+            if agent_event is not None and self._agents.manual_gate_held():
+                raise ActionDeferredError("用户正在操作设备，AI 不抢占输入")
             if delegation is not None and kind != "release" and phase != "up":
                 delegation.check(input_locked=True)
             # A competing reservation may have arrived after the early check.
@@ -230,7 +277,7 @@ class InputService:
                 if kind == "release":
                     self._release_owner(owner, controller)
                     return
-                if delegation is None and not self.session._manual_touch:
+                if delegation is None and not is_agent_owner(owner) and not self.session._manual_touch:
                     self._pause_scheduled(engines)
                 if kind == "touch":
                     if phase == "down":
@@ -278,7 +325,7 @@ class InputService:
     @contextlib.contextmanager
     def _automatic_input(self) -> Iterator[None]:
         with self.session._input_lock:
-            if self.session._manual_touch:
+            if self.session._manual_touch or self._agents.any_active():
                 raise ActionDeferredError("手动手势进行中，请稍后执行")
             yield
 
@@ -309,20 +356,27 @@ class InputService:
     @contextlib.contextmanager
     def _manual_input(self) -> Iterator[None]:
         """Manual input takes over persistent pointers before sending its own input."""
-        # 先停策略（不持输入锁），短路"短 tap/短手势发生在两帧之间"的窗口。
-        self._takeover_from_policy()
-        engines = self._automatic_engines()
-        with self.session._input_lock:
-            if self.session._manual_touch:
-                raise ActionDeferredError("手动手势进行中，请稍后执行")
-            self.session._manual_touch = True
-            try:
-                for engine in engines:
-                    if engine.result == "running" and engine.uses_scheduled_touches:
-                        engine.pause_execution()
-                yield
-            finally:
-                self.session._manual_touch = False
+        # Signal cooperative agent cancellation before waiting for input I/O.
+        taken_over = self._agents.begin_manual()
+        try:
+            self._takeover_from_policy()
+            engines = self._automatic_engines()
+            with self.session._input_lock:
+                if taken_over:
+                    self._agents.release_owners(taken_over, self.session.controller)
+                if self.session._manual_touch:
+                    raise ActionDeferredError("手动手势进行中，请稍后执行")
+                self.session._manual_touch = True
+                try:
+                    for engine in engines:
+                        if engine.result == "running" and engine.uses_scheduled_touches:
+                            engine.pause_execution()
+                    yield
+                finally:
+                    self.session._manual_touch = False
+        finally:
+            self._agents.end_manual()
+            self._agents.announce(taken_over)
 
     def run_action(self, action: dict[str, Any]) -> str:
         """手动单步与后台执行互斥，但永不阻塞 capture 的状态锁。"""
@@ -343,7 +397,7 @@ class InputService:
             with self._manual_input():
                 return self.session.engine.run_action(action)
 
-    def touch(self, phase: str, x: float, y: float) -> None:
+    def touch(self, phase: str, x: float, y: float, owner: str | None = None) -> None:
         """实时触控（画面栏拖动时逐事件转发）。
 
         move 不写事件（拖动一次会来上百个），只在 down/up 留痕。
@@ -353,35 +407,48 @@ class InputService:
             raise ValueError(f"phase 必须是 down/move/up，收到: {phase}")
         with self.session.lock:
             controller = self.session.controller
+        if owner is not None and is_agent_owner(owner):
+            with self._agents.context(owner):
+                self._agents.touch(controller, phase, x, y, validate_agent_owner(owner))
+            return
+        validate_manual_owner(owner)
         if phase == "down":
             # 手动按下才算"接管"；move/up 是收尾，不能误停策略。
             self._takeover_from_policy()
         engines = self._automatic_engines() if phase == "down" else []
-        with self.session._input_lock:
-            if self.session._stop.is_set():
-                return
-            if self.session._realtime_touches or self.session._realtime_keys:
-                raise ActionDeferredError("实时输入进行中，请先释放 device.input")
-            if phase == "down" and self.session._legacy_manual_touch:
-                raise ValueError("legacy touch 已按下")
-            if phase == "move" and not self.session._legacy_manual_touch:
-                raise ValueError("legacy touch 尚未按下")
-            try:
-                if phase == "down":
-                    self.session._legacy_manual_touch = True
-                    self._pause_scheduled(engines)
-                touch = getattr(controller, "touch", None)
-                if callable(touch):
-                    touch(phase, x, y)
-                elif phase == "up":
-                    controller.click(x, y)
-            except BaseException:
-                self.session._legacy_manual_touch = False
-                raise
-            finally:
-                if phase == "up":
+        taken_over = self._agents.begin_manual() if phase == "down" else ()
+        try:
+            with self.session._input_lock:
+                if self.session._stop.is_set():
+                    return
+                if taken_over:
+                    self._agents.release_owners(taken_over, controller)
+                if self._agents.manual_gate_held() and not self.session._legacy_manual_touch:
+                    raise ActionDeferredError("实时输入进行中，请先释放 device.input")
+                if phase == "down" and self.session._legacy_manual_touch:
+                    raise ValueError("legacy touch 已按下")
+                if phase == "move" and not self.session._legacy_manual_touch:
+                    raise ValueError("legacy touch 尚未按下")
+                try:
+                    if phase == "down":
+                        self.session._legacy_manual_touch = True
+                        self._pause_scheduled(engines)
+                    touch = getattr(controller, "touch", None)
+                    if callable(touch):
+                        touch(phase, x, y)
+                    elif phase == "up":
+                        controller.click(x, y)
+                except BaseException:
                     self.session._legacy_manual_touch = False
-                self._refresh_manual_gate()
+                    raise
+                finally:
+                    if phase == "up":
+                        self.session._legacy_manual_touch = False
+                    self._refresh_manual_gate()
+        finally:
+            if phase == "down":
+                self._agents.end_manual()
+                self._agents.announce(taken_over)
         if phase == "down":
             self.session._touch_from = (x, y)
             self.session._input_seq += 1
@@ -416,22 +483,45 @@ class InputService:
                 },
             )
 
-    def tap(self, x: float, y: float) -> None:
+    def tap(self, x: float, y: float, owner: str | None = None, button: str = "left") -> None:
         """归一化坐标轻触。"""
         started = time.perf_counter()
         with self.session.lock:
             controller = self.session.controller
+        if owner is not None and is_agent_owner(owner):
+            with self._agents.context(owner) as cancel_event:
+                if self.session._stop.is_set():
+                    return
+                self._agents.tap(controller, x, y, cancel_event, button=button)
+            return
+        validate_manual_owner(owner)
         with self._manual_input():
             if self.session._stop.is_set():
                 return
-            controller.click(x, y)
+            if button == "left":
+                controller.click(x, y)
+            elif getattr(controller, "supports_mouse_buttons", False):
+                controller.click(x, y, button=button)
+            else:
+                raise RuntimeError("当前设备不支持右键")
         self.session._emit_input("手动点击", f"({x:.3f}, {y:.3f})", started)
 
-    def swipe(self, x1: float, y1: float, x2: float, y2: float, duration: float) -> None:
+    def swipe(
+        self, x1: float, y1: float, x2: float, y2: float, duration: float, owner: str | None = None
+    ) -> None:
         """归一化坐标滑动。"""
         started = time.perf_counter()
         with self.session.lock:
             controller = self.session.controller
+        if owner is not None and is_agent_owner(owner):
+            with self._agents.context(owner) as cancel_event:
+                if self.session._stop.is_set():
+                    return
+                self._agents.swipe(
+                    controller, x1, y1, x2, y2, duration, cancel_event
+                )
+            return
+        validate_manual_owner(owner)
         with self._manual_input():
             if self.session._stop.is_set():
                 return
@@ -440,7 +530,37 @@ class InputService:
             "手动滑动", f"({x1:.2f}, {y1:.2f}) → ({x2:.2f}, {y2:.2f}) {duration * 1000:.0f}ms", started
         )
 
-    def text(self, value: str) -> None:
+    def scroll(
+        self,
+        x: float,
+        y: float,
+        delta_x: float,
+        delta_y: float,
+        owner: str | None = None,
+    ) -> None:
+        """鼠标滚轮：delta_y 为正向上滚，负向下滚。"""
+        started = time.perf_counter()
+        with self.session.lock:
+            controller = self.session.controller
+        if owner is not None and is_agent_owner(owner):
+            with self._agents.context(owner) as cancel_event:
+                if self.session._stop.is_set():
+                    return
+                self._agents.scroll(controller, x, y, delta_x, delta_y, cancel_event)
+            return
+        validate_manual_owner(owner)
+        with self._manual_input():
+            if self.session._stop.is_set():
+                return
+            sender = getattr(controller, "scroll", None)
+            if not callable(sender):
+                raise RuntimeError("当前设备不支持鼠标滚轮")
+            sender(x, y, delta_x, delta_y)
+        self.session._emit_input(
+            "手动滚轮", f"({x:.2f}, {y:.2f}) Δ({delta_x:+.1f}, {delta_y:+.1f})", started
+        )
+
+    def text(self, value: str, owner: str | None = None) -> None:
         """手动文字输入：转发当前控制器的 text（ADB input text / 本机窗口输入）。"""
         text = (value or "").replace("\n", " ").strip()
         if not text:
@@ -448,6 +568,13 @@ class InputService:
         started = time.perf_counter()
         with self.session.lock:
             controller = self.session.controller
+        if owner is not None and is_agent_owner(owner):
+            with self._agents.context(owner) as cancel_event:
+                if self.session._stop.is_set():
+                    return
+                self._agents.text(controller, text, cancel_event)
+            return
+        validate_manual_owner(owner)
         with self._manual_input():
             if self.session._stop.is_set():
                 return
@@ -457,11 +584,18 @@ class InputService:
             sender(text)
         self.session._emit_input("手动输入", text[:60], started)
 
-    def press(self, name: str) -> None:
+    def press(self, name: str, owner: str | None = None) -> None:
         """功能键（back/home/recents/power/volume_*）。"""
         started = time.perf_counter()
         with self.session.lock:
             controller = self.session.controller
+        if owner is not None and is_agent_owner(owner):
+            with self._agents.context(owner) as cancel_event:
+                if self.session._stop.is_set():
+                    return
+                self._agents.press(controller, name, cancel_event)
+            return
+        validate_manual_owner(owner)
         with self._manual_input():
             if self.session._stop.is_set():
                 return
@@ -470,6 +604,39 @@ class InputService:
             else:
                 controller.key(name)
         self.session._emit_input("手动按键", name, started)
+
+    def keyboard(self, events: list[dict[str, Any]], owner: str | None = None) -> None:
+        """发送完整的 down/up 键盘事件序列。"""
+        started = time.perf_counter()
+        with self.session.lock:
+            controller = self.session.controller
+        if owner is not None and is_agent_owner(owner):
+            with self._agents.context(owner) as cancel_event:
+                if self.session._stop.is_set():
+                    return
+                sender = getattr(controller, "keyboard", None)
+                if not callable(sender):
+                    raise RuntimeError("当前设备不支持键盘事件序列")
+                sender(events, cancel_event=cancel_event)
+            return
+        validate_manual_owner(owner)
+        with self._manual_input():
+            if self.session._stop.is_set():
+                return
+            sender = getattr(controller, "keyboard", None)
+            if not callable(sender):
+                raise RuntimeError("当前设备不支持键盘事件序列")
+            sender(events)
+        self.session._emit_input("键盘事件", f"{len(events)} 项", started)
+
+    def screen_point(self, x: float, y: float) -> dict[str, float]:
+        """归一化位置 → 目标窗口所在桌面的屏幕像素坐标（只读）。"""
+        with self.session.lock:
+            controller = self.session.controller
+        mapper = getattr(controller, "screen_point", None)
+        if not callable(mapper):
+            raise RuntimeError("当前设备没有桌面坐标")
+        return mapper(x, y)
 
     def _emit_input(self, title: str, detail: str, started: float) -> None:
         cost_ms = (time.perf_counter() - started) * 1000

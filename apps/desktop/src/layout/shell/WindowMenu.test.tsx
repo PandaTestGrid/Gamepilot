@@ -10,6 +10,8 @@ import { CUSTOM_LAYOUTS_KEY } from '@/layout/shell/custom-layouts';
 import { SHELL_LAYOUT, registerLayoutGroup } from '@/layout/shell/layout-specs';
 import { WindowMenu } from '@/layout/shell/WindowMenu';
 import { useUiStore } from '@/stores/ui.store';
+import { useSidebarViewStore } from '@/stores/sidebar-view.store';
+import { useExtensionManager } from '@/features/extensions/extension-manager.store';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(() => Promise.resolve({})) }));
 
@@ -26,6 +28,8 @@ const DEFAULT_UI = {
 beforeEach(() => {
   localStorage.clear();
   useUiStore.setState(DEFAULT_UI);
+  useSidebarViewStore.setState({ view: 'workspace' });
+  useExtensionManager.setState({ open: false, side: 'left' });
 });
 
 afterEach(() => {
@@ -45,14 +49,19 @@ describe('窗口菜单：面板显隐', () => {
     render(<WindowMenu />);
     await openMenu();
 
-    const left = screen.getByRole('menuitemcheckbox', { name: '画面栏（投屏 + 内容浏览器）' });
+    const left = screen.getByRole('menuitemcheckbox', { name: '画面栏（投屏）' });
     expect(left).toHaveAttribute('aria-checked', 'true');
     await user.click(left);
     expect(useUiStore.getState().leftPaneOpen).toBe(false);
     expect(left).toHaveAttribute('aria-checked', 'false');
 
-    await user.click(screen.getByRole('menuitemcheckbox', { name: '内容浏览器（项目 + 素材 · 投屏下面）' }));
-    expect(useUiStore.getState().materialOpen).toBe(false);
+    const materials = screen.getByRole('menuitemcheckbox', { name: '素材（右栏）' });
+    expect(materials).toHaveAttribute('aria-checked', 'false');
+    await user.click(materials);
+    expect(useSidebarViewStore.getState().view).toBe('materials');
+    expect(materials).toHaveAttribute('aria-checked', 'true');
+    await user.click(materials);
+    expect(useSidebarViewStore.getState().view).toBe('workspace');
   });
 
   it('工作区（右栏）/ 控制台 / 调试抽屉：打开对应的那一格', async () => {

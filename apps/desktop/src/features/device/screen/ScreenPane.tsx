@@ -12,7 +12,7 @@
  * 底部「内容浏览器」由 `layout/PaneColumns` 注入（`bottomPane`）：只放素材网格，
  * 和 UE 一样挂在投屏下面；独立画面窗口没有这一格。
  */
-import { ChevronDown, ChevronUp, Loader2, MousePointerClick, Power, ScanText } from 'lucide-react';
+import { ChevronDown, ChevronUp, Loader2, MousePointerClick, Plus, Power, ScanText } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Group, Panel, Separator, usePanelRef } from 'react-resizable-panels';
@@ -23,13 +23,21 @@ import { useRealtimeKeyboard } from '@/lib/input/use-realtime-keyboard';
 import { EmulatorDisplayTabs } from '@/features/device/controls/EmulatorDisplayTabs';
 import { GridSplitButton } from '@/features/device/controls/GridSplitButton';
 import { MappingSplitButton } from '@/features/device/controls/MappingSplitButton';
+import { PcControlSplitButton } from '@/features/device/controls/PcControlSplitButton';
+import { isWindowsWindowUri } from '@/features/device/controls/window-post-mode';
+import { supportsKeyboardMapping } from '@/lib/device/device-kinds';
 import { gridColumnsFor } from '@/features/device/controls/grid-columns';
 import { navKeysFor, powerKeyFor } from '@/features/device/controls/nav-keys';
 import { RecordingHud } from '@/layout/recording/RecordingHud';
+import { RecordTools } from '@/features/device/record/RecordTools';
+import { DeviceTabs } from '@/layout/shell/DeviceTabs';
 import { SCREEN_LAYOUT } from '@/layout/shell/layout-specs';
 import { useLayoutGroup } from '@/layout/shell/useLayoutGroup';
 import { GhostButton } from '@/layout/shell/PanelShell';
 import { ScreenPaneFrame, ViewportToolGroups, ScreenToolGroup } from './ScreenPaneFrame';
+import { ScreenCaptureActions } from './ScreenCaptureActions';
+import { ScreenExpandButton } from './ScreenExpandButton';
+import { ScreenRunLabel } from './ScreenRunLabel';
 import { devLog } from '@/lib/rpc';
 import { isPaneWindow, openPaneWindow } from '@/lib/window/windows';
 import { activeDevice, connectedDevices, useDeviceStore } from '@/stores/device.store';
@@ -99,6 +107,13 @@ export function ScreenPane({
   }, []);
 
   const device = activeDevice(devices, activeId);
+  // PC 本机窗口不支持键盘映射：切到 PC 时收掉残留的映射编辑态（否则会挡住普通画面输入）
+  const deviceKind = device?.kind;
+  useEffect(() => {
+    if (deviceKind && !supportsKeyboardMapping(deviceKind)) setKeyboardMapEditing(false);
+  }, [deviceKind, setKeyboardMapEditing]);
+  // 有没有「已连接 / 连接中」的设备：没有时整排设备工具都不展示（面板头只留「画面」标题 + ＋ 添加设备）
+  const hasDeviceTabs = devices.some((item) => item.status === 'connected' || item.status === 'connecting');
   // 本组件在两处渲染：主窗口三栏里的「画面」，以及独立窗口（`?pane=screen`）里那一栏。
   // 只有主窗口需要为"已弹窗"的设备让位；独立窗口里必须照常画。
   const inPane = isPaneWindow();
@@ -163,14 +178,34 @@ export function ScreenPane({
   const navigationActions = !bottomPane && device && navKeysFor(device.kind).length > 0 && (
     <ScreenToolGroup label="设备导航" floating={viewportTools}><DeviceControls deviceId={device.id} deviceName={device.name} kind={device.kind} variant="inline" /></ScreenToolGroup>
   );
+  // PC 本机窗口（Windows）：控制按钮带「前台控制 / 后台控制 / 桌面应用」选项，按所选投递方式重连；移动端仍是单个开关。
+  const hasPcControlModes = device?.kind === 'windows' && isWindowsWindowUri(device.uri);
   const controlActions = (
-    <ScreenToolGroup label="画面控制" floating={viewportTools}><GhostButton
-      active={controlMode}
-      onClick={toggleControl}
-      title={controlMode
-        ? '控制已开启：点击画面=轻触，拖拽=滑动（录制元素时自动让位）'
-        : '控制已关闭：画面上的操作只用于框选/点选录制'}
-    ><MousePointerClick className="size-3" />控制</GhostButton></ScreenToolGroup>
+    <ScreenToolGroup label="画面控制" floating={viewportTools}>
+      {hasPcControlModes && device ? (
+        <PcControlSplitButton deviceId={device.id} uri={device.uri} connected={isConnected} />
+      ) : (
+        <GhostButton
+          active={controlMode}
+          onClick={toggleControl}
+          title={controlMode
+            ? '控制已开启：点击画面=轻触，拖拽=滑动（录制元素时自动让位）'
+            : '控制已关闭：画面上的操作只用于框选/点选录制'}
+        >
+          <MousePointerClick className="size-3" />控制
+        </GhostButton>
+      )}
+    </ScreenToolGroup>
+  );
+  const captureActions = (
+    <ScreenCaptureActions
+      key={`${activeId}:${isConnected ? '1' : '0'}`}
+      deviceId={activeId}
+      deviceName={device?.name ?? ''}
+      connected={isConnected}
+      hasFrame={hasFrame}
+      viewportTools={viewportTools}
+    />
   );
   const ocrActions = (
       <ScreenToolGroup label="文字识别" floating={viewportTools}><GhostButton
@@ -207,28 +242,32 @@ export function ScreenPane({
       </GhostButton>
       </ScreenToolGroup>
   );
+  // 多开 + 分列 = 一颗连体按钮：标准布局挂在设备标签条右端、全屏按钮左边；嵌入视口时留在浮动工具组。
+  const gridAction = (
+    <GridSplitButton
+      active={gridView}
+      connectedCount={connected.length}
+      deviceCount={devices.length}
+      autoColumns={autoColumns}
+      onToggle={() => {
+        // 不用禁用：点了没反应才是最难排查的。这里直接把原因写在顶部错误条
+        if (connected.length === 0) {
+          useSessionStore.setState({
+            error: `多开需要至少 1 台已连接设备（当前 ${devices.length} 台设备，0 台已连接）`,
+          });
+          return;
+        }
+        setKeyboardMapEditing(false);
+        toggleGrid();
+      }}
+    />
+  );
+  // 键位映射只服务移动端（把电脑键盘映射成触屏操作）；PC 本机窗口不需要，整组不展示。
+  const showMapping = device ? supportsKeyboardMapping(device.kind) : true;
   const layoutActions = (
     <>
-      <ScreenToolGroup label="键位映射" floating={viewportTools}><MappingSplitButton /></ScreenToolGroup>
-      {/* 多开 + ∫分列 = 一颗连体按钮：分列菜单挂在右半格的 ▾ 上，不再单独占一行 */}
-      <ScreenToolGroup label="多开布局" floating={viewportTools}><GridSplitButton
-        active={gridView}
-        connectedCount={connected.length}
-        deviceCount={devices.length}
-        autoColumns={autoColumns}
-        onToggle={() => {
-          // 不用禁用：点了没反应才是最难排查的。这里直接把原因写在顶部错误条
-          if (connected.length === 0) {
-            useSessionStore.setState({
-              error: `多开需要至少 1 台已连接设备（当前 ${devices.length} 台设备，0 台已连接）`,
-            });
-            return;
-          }
-          setKeyboardMapEditing(false);
-          toggleGrid();
-        }}
-      />
-      </ScreenToolGroup>
+      {showMapping ? <ScreenToolGroup label="键位映射" floating={viewportTools}><MappingSplitButton /></ScreenToolGroup> : null}
+      {viewportTools ? <ScreenToolGroup label="多开布局" floating>{gridAction}</ScreenToolGroup> : null}
     </>
   );
   const powerAction = powerKey ? (
@@ -245,7 +284,18 @@ export function ScreenPane({
       {powerKey.label}
     </GhostButton></ScreenToolGroup>
   ) : null;
-  const primaryActions = <>{navigationActions}{controlActions}{layoutActions}</>;
+  const recordActions = inPane ? (
+    <ScreenToolGroup label="录制工具" floating={viewportTools}>
+      <RecordTools deviceId={activeId} />
+    </ScreenToolGroup>
+  ) : null;
+  // 导航键从面板头挪到画面下方（手机底部那排键）；只有嵌入视口浮动工具时才留在顶部工具组里。
+  const primaryActions = <>{viewportTools ? navigationActions : null}{controlActions}{layoutActions}{recordActions}</>;
+  const hasDeviceControls = !viewportTools && !bottomPane && Boolean(device) && navKeysFor(device!.kind).length > 0;
+  // 单画面：导航键并入画面下方的帧信息栏（小号按钮）；多开：每块瓦片自己的脚栏里各带一份。
+  const footerControls = hasDeviceControls ? (
+    <DeviceControls deviceId={device!.id} deviceName={device!.name} kind={device!.kind} variant="strip" />
+  ) : null;
 
   // 面板宽度决定哪些工具放不进一条。放不下的进同一个 ⋮「更多」菜单 ——
   // 不再另造一个横向溢出菜单（用户反馈窄屏会出现两条菜单栏）。
@@ -273,6 +323,7 @@ export function ScreenPane({
     <>
       {narrow && primaryActions}
       {compact && viewportTools && displaysNode}
+      {compact && captureActions}
       {compact && ocrActions}
       {compact && powerAction}
     </>
@@ -285,10 +336,55 @@ export function ScreenPane({
       deviceName={device?.name}
       kind={device?.kind}
       extra={overflowActions}
+      addDisplay={viewportTools ? undefined : (close) => <EmulatorDisplayTabs addOnly onOpen={close} />}
     /></ScreenToolGroup>
   ) : null;
+  const addDeviceAction = (
+    <button
+      type="button"
+      data-testid="screen-add-device"
+      aria-label="添加设备"
+      title="添加设备（Android / iPhone / 本机窗口）"
+      onClick={() => toggleDevicePopover(true)}
+      className="flex size-5 shrink-0 items-center justify-center rounded-sm text-dim hover:bg-raised hover:text-fg focus-visible:outline focus-visible:outline-1 focus-visible:outline-brand"
+    >
+      <Plus className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+    </button>
+  );
+  // 面板头分两排（编辑器标签样式）：上排是「画面」标题 + 设备标签 + 添加设备（＋），下排只放功能按钮。
+  // 没有已连接设备时不占标签那一行，标题和 ＋ 还是原来的一行。
+  const tabStrip = hasDeviceTabs ? (
+    <div
+      data-testid="screen-device-strip"
+      className="flex h-7 items-center border-b border-line bg-panel pr-1.5 pl-1"
+    >
+      {hideTitle ? null : (
+        <>
+          <span data-testid="screen-strip-title" className="shrink-0 px-2 text-panelhead font-medium text-fg">画面</span>
+          <span className="mx-1 h-3 w-px shrink-0 bg-line" aria-hidden="true" />
+        </>
+      )}
+      <div
+        data-testid="screen-device-strip-scroll"
+        className="flex min-w-0 flex-1 items-center overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
+        <DeviceTabs inline />
+      </div>
+      {/* 添加设备固定在标签滚动区外，标签再多也不会被滚走 */}
+      <span data-testid="screen-strip-add" className="ml-0.5 flex shrink-0 items-center">{addDeviceAction}</span>
+      <ScreenToolGroup label="多开布局" floating={false}>{gridAction}</ScreenToolGroup>
+      <ScreenExpandButton />
+    </div>
+  ) : null;
+  // 下排左侧：当前设备正在跑的工作流名字（没在跑时为空，空白由弹性槽撑住，按钮仍靠右）
+  const titleExtra = hasDeviceTabs ? (
+    <ScreenRunLabel />
+  ) : (
+    <span className="ml-1 flex shrink-0 items-center">{addDeviceAction}</span>
+  );
   const headerActions = (
     <>
+      {compact ? null : captureActions}
       {compact ? null : ocrActions}
       {moreMenu}
       {compact ? null : <>{!viewportTools && powerKey ? <span className="mx-0.5 h-3 w-px bg-line" /> : null}{powerAction}</>}
@@ -297,7 +393,7 @@ export function ScreenPane({
 
   return (
     <div ref={headerRef} className="h-full min-h-0">
-      <ScreenPaneFrame viewportTools={viewportTools} hideTitle={hideTitle} primary={narrow ? null : primaryActions} actions={headerActions}>
+      <ScreenPaneFrame viewportTools={viewportTools} hideTitle={hideTitle} tabStrip={viewportTools ? null : tabStrip} titleExtra={viewportTools ? null : titleExtra} primary={narrow || !hasDeviceTabs ? null : primaryActions} actions={hasDeviceTabs ? headerActions : null}>
         {/* 画面 + 紧跟其下的设备控制条（返回/桌面/最近任务/电源/控制/录操作）。
             素材区在「内容浏览器」底部；项目树在工作区（右栏）。 */}
         <Group
@@ -315,7 +411,6 @@ export function ScreenPane({
             style={{ overflow: 'hidden' }}
           >
             <div className="flex h-full min-h-0 flex-col bg-canvas">
-              {!viewportTools && <EmulatorDisplayTabs />}
               <div
                 className={
                   viewportTools ? 'flex min-h-0 flex-1 flex-col' : 'flex min-h-0 flex-1 flex-col gap-1 p-2'
@@ -341,12 +436,13 @@ export function ScreenPane({
                       deviceId={device.id}
                       deviceName={device.name}
                       resolution={device.resolution}
+                      controls={footerControls}
                     />
                   ) : (
                     <EmptyState onOpenPanel={() => toggleDevicePopover(true)} />
                   )}
                   <RecordingHud />
-                  {viewportTools && <ViewportToolGroups primary={narrow ? null : primaryActions} actions={headerActions} displays={compact ? null : displaysNode} />}
+                  {viewportTools && hasDeviceTabs && <ViewportToolGroups primary={narrow ? null : primaryActions} actions={headerActions} displays={compact ? null : displaysNode} />}
                 </div>
               </div>
             </div>

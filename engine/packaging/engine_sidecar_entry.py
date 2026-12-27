@@ -36,6 +36,19 @@ def _is_yolo_worker(argv: list[str]) -> bool:
     return "-m" in argv and "gamepilot.core.yolo.yolo_worker" in argv
 
 
+def _run_extension_host(argv: list[str]) -> int:
+    """插件进程模式：在打包后的引擎里运行扩展的 Python 入口文件。"""
+    import runpy
+    from pathlib import Path
+
+    entry = Path(argv[argv.index("--extension-host") + 1]).resolve()
+    args = argv[argv.index("--extension-host") + 2 :]
+    sys.argv = [str(entry), *args]
+    sys.path.insert(0, str(entry.parent))
+    runpy.run_path(str(entry), run_name="__main__")
+    return 0
+
+
 def _run_yolo_worker() -> int:
     # stdout 只放 IPC 帧，日志进 stderr
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(levelname)s %(name)s: %(message)s")
@@ -49,6 +62,10 @@ if __name__ == "__main__":
 
     configure_stdio_encoding()
     configure_frozen_environment()
+    if "--extension-host" in sys.argv:
+        if sys.argv.index("--extension-host") + 1 >= len(sys.argv):
+            raise SystemExit("--extension-host requires an entry path")
+        raise SystemExit(_run_extension_host(sys.argv))
     if _is_ocr_worker(sys.argv):
         raise SystemExit(_run_ocr_worker())
     if _is_yolo_worker(sys.argv):

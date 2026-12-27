@@ -87,7 +87,7 @@ describe('键盘映射轮盘', () => {
           id: DEVICE,
           name: 'Pixel',
           uri: 'adb:1',
-          kind: 'windows',
+          kind: 'ios',
           status: 'connected',
           resolution: [1080, 1920],
           fps: 60,
@@ -807,7 +807,7 @@ describe('Android mapped keyboard actions', () => {
     expect(useKeyboardMapStore.getState().pressedKeys).toEqual([]);
   });
 });
-describe.each(['windows', 'android'] as const)('%s pressed action keys', (kind) => {
+describe.each(['ios', 'android'] as const)('%s pressed action keys', (kind) => {
   beforeEach(() => {
     useTargetScreenEditStore.getState().setEditing(null);
     touch.mockReset().mockResolvedValue(undefined);

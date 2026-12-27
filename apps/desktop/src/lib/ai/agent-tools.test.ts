@@ -8,12 +8,14 @@ import {
   directionVector,
   executeToolCall,
   toolControlsDevice,
+  toolNeedsInputLock,
   sanitizeAiSteps,
   validateRecognizerRefs,
 } from '@/lib/ai/agent-tools';
 import { validateFlowSteps } from '@/lib/flow/flow-structure';
 import type { GraphPayload } from '@/lib/rpc';
 import { flowEdges } from '@/lib/flow/flow-edge-model';
+import { useDeviceStore } from '@/stores/device.store';
 
 describe('AI 工作流 steps 清洗', () => {
   it('去掉旧 _out/_pendingLink，重复 id 自动去重', () => {
@@ -126,6 +128,7 @@ describe('AI 工作流 steps 清洗', () => {
         'detect_stuck',
         'tap_and_verify',
         'recover_game',
+        'type_text',
       ]),
     );
   });
@@ -135,6 +138,8 @@ describe('AI 工作流 steps 清洗', () => {
       expect.arrayContaining(['configure_keyboard_mapping', 'keyboard_control']),
     );
     expect(toolControlsDevice('keyboard_control')).toBe(true);
+    expect(toolControlsDevice('type_text')).toBe(true);
+    expect(toolNeedsInputLock('type_text')).toBe(true);
     expect(toolControlsDevice('configure_keyboard_mapping')).toBe(false);
     for (const args of ['null', '[]', '1', '{']) {
       await expect(
@@ -151,6 +156,13 @@ describe('AI 工作流 steps 清洗', () => {
       expect(toolControlsDevice(name)).toBe(true);
     }
     expect(toolControlsDevice('set_scene')).toBe(false);
+  });
+  it('停止类工具不需要设备输入锁，其他控制工具需要', () => {
+    expect(toolNeedsInputLock('stop_workflow_run')).toBe(false);
+    expect(toolNeedsInputLock('stop_background_task')).toBe(false);
+    expect(toolNeedsInputLock('tap_screen')).toBe(true);
+    expect(toolNeedsInputLock('start_workflow_run')).toBe(true);
+    expect(toolNeedsInputLock('read_run_status')).toBe(false);
   });
   it('权限分级：只读拒绝控制/写工作流，控制拒绝写工作流', async () => {
     const tap = {
@@ -187,5 +199,29 @@ describe('AI 工作流 steps 清洗', () => {
     expect(context).toContain('【技能目录】');
     expect(context).toContain('持握移动');
     expect(context).not.toContain('2D 移动');
+  });
+
+  it('Windows 使用独立桌面提示，不注入游戏技能，并说明文字和新验证规则', async () => {
+    useDeviceStore.setState({
+      activeId: 'windows:42',
+      devices: [
+        {
+          id: 'windows:42',
+          name: '飞书',
+          uri: 'Windows:///?hwnd=42&post=sync&strategy=uia',
+          kind: 'windows',
+          status: 'connected',
+          resolution: [976, 623],
+          fps: 10,
+        },
+      ],
+    });
+    const context = await buildAgentContext('给飞书发消息', 'unknown');
+    expect(context).toContain('Windows 桌面应用助手');
+    expect(context).toContain('UIA 控件表');
+    expect(context).toContain('type_text');
+    expect(context).toContain('不要调用或假想 back / home / recents');
+    expect(context).not.toContain('【技能目录】');
+    useDeviceStore.setState({ activeId: '', devices: [] });
   });
 });

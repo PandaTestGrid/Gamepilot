@@ -13,7 +13,7 @@ import { cn } from '@/lib/utils';
 import { activeDevice, useDeviceStore } from '@/stores/device.store';
 import { useSessionStore } from '@/stores/session.store';
 
-export function EmulatorDisplayTabs(): ReactNode {
+export function EmulatorDisplayTabs({ addOnly = false, onOpen }: { readonly addOnly?: boolean; /** addOnly 时：点了「添加屏幕」后通知外层（例如收起更多菜单） */ readonly onOpen?: () => void } = {}): ReactNode {
   const devices = useDeviceStore((state) => state.devices);
   const activeId = useDeviceStore((state) => state.activeId);
   const setActive = useDeviceStore((state) => state.setActive);
@@ -73,11 +73,92 @@ export function EmulatorDisplayTabs(): ReactNode {
         left: Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)),
       });
     }
+    if (!adding) onOpen?.();
     setAdding((open) => !open);
   };
 
   if (displays.length === 0) {
     return null;
+  }
+
+  const addMenu = (
+    <>
+      <button
+        ref={addButton}
+        type="button"
+        role={addOnly ? 'menuitem' : undefined}
+        aria-label="添加屏幕"
+        aria-expanded={adding}
+        aria-controls={adding ? menuId : undefined}
+        title="添加已有屏幕或创建虚拟副屏"
+        onClick={toggleAdd}
+        className={
+          addOnly
+            ? 'flex min-h-8 w-full items-center gap-2 px-3 text-left text-body text-fg hover:bg-raised focus-visible:outline focus-visible:outline-1 focus-visible:outline-brand'
+            : 'flex h-5 shrink-0 items-center gap-1 rounded-sm px-1.5 text-badge text-brand hover:bg-raised focus-visible:outline focus-visible:outline-1 focus-visible:outline-brand'
+        }
+      >
+        <Plus aria-hidden="true" className="size-3" /><span className={addOnly ? undefined : 'hidden @min-[280px]/displays:inline'}>添加屏幕</span>
+      </button>
+      {adding &&
+        createPortal(
+          <div
+            ref={menu}
+            id={menuId}
+            role="group"
+            aria-label="可添加的模拟器屏幕"
+            className="fixed z-50 max-h-[calc(100vh-16px)] w-72 overflow-auto rounded-sm border border-line bg-panel"
+            style={menuPosition}
+          >
+            <div className="flex h-7 items-center gap-2 border-b border-line px-2 text-badge text-dim">
+              <span className="flex-1">可添加的屏幕</span>
+              <button
+                type="button"
+                onClick={() => void scan()}
+                disabled={scanState === 'scanning'}
+                className="flex items-center gap-1 text-brand hover:underline focus-visible:outline focus-visible:outline-1 focus-visible:outline-brand disabled:opacity-40"
+              >
+                <RefreshCw
+                  aria-hidden="true"
+                  className={cn('size-3', scanState === 'scanning' && 'animate-spin')}
+                />
+                {scanState === 'scanning' ? '扫描中…' : '刷新列表'}
+              </button>
+            </div>
+            {scanError && <p className="px-2 py-1.5 text-badge text-failed">扫描失败：{scanError}</p>}
+            <div className="max-h-60 overflow-auto py-1">
+              {available.length === 0 ? null : (
+                available.map(({ id, device, app }) => (
+                  <button
+                    key={device.id}
+                    type="button"
+                    aria-label={`添加屏${id}${app ? ` · ${app}` : ''}`}
+                    title={device.error ?? device.name}
+                    onClick={() => {
+                      setAdding(false);
+                      void connect(device.id, device.uri);
+                    }}
+                    className="flex min-h-7 w-full items-center gap-2 px-2 text-left text-body text-fg hover:bg-raised focus-visible:outline focus-visible:outline-1 focus-visible:outline-brand"
+                  >
+                    <StatusDot tone={statusTone(device.status)} />
+                    <span className="shrink-0">屏{id}</span>
+                    <span className="min-w-0 flex-1 truncate text-badge text-dim">{app ?? device.name}</span>
+                    <span className="shrink-0 text-badge text-brand">
+                      {device.status === 'failed' ? '重试' : '添加'}
+                    </span>
+                  </button>
+                ))
+              )}
+            </div>
+            {creationSource && <VirtualDisplayForm key={creationSource.id} deviceId={creationSource.id} onCreated={() => setAdding(false)} />}
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+
+  if (addOnly) {
+    return addMenu;
   }
 
   return (
@@ -136,72 +217,7 @@ export function EmulatorDisplayTabs(): ReactNode {
           );
         })}
       </div>
-      <button
-        ref={addButton}
-        type="button"
-        aria-label="添加屏幕"
-        aria-expanded={adding}
-        aria-controls={adding ? menuId : undefined}
-        title="添加已有屏幕或创建虚拟副屏"
-        onClick={toggleAdd}
-        className="flex h-5 shrink-0 items-center gap-1 rounded-sm px-1.5 text-badge text-brand hover:bg-raised focus-visible:outline focus-visible:outline-1 focus-visible:outline-brand"
-      >
-        <Plus aria-hidden="true" className="size-3" /><span className="hidden @min-[280px]/displays:inline">添加屏幕</span>
-      </button>
-      {adding &&
-        createPortal(
-          <div
-            ref={menu}
-            id={menuId}
-            role="group"
-            aria-label="可添加的模拟器屏幕"
-            className="fixed z-50 max-h-[calc(100vh-16px)] w-72 overflow-auto rounded-sm border border-line bg-panel"
-            style={menuPosition}
-          >
-            <div className="flex h-7 items-center gap-2 border-b border-line px-2 text-badge text-dim">
-              <span className="flex-1">可添加的屏幕</span>
-              <button
-                type="button"
-                onClick={() => void scan()}
-                disabled={scanState === 'scanning'}
-                className="flex items-center gap-1 text-brand hover:underline focus-visible:outline focus-visible:outline-1 focus-visible:outline-brand disabled:opacity-40"
-              >
-                <RefreshCw
-                  aria-hidden="true"
-                  className={cn('size-3', scanState === 'scanning' && 'animate-spin')}
-                />
-                {scanState === 'scanning' ? '扫描中…' : '刷新列表'}
-              </button>
-            </div>
-            {scanError && <p className="px-2 py-1.5 text-badge text-failed">扫描失败：{scanError}</p>}
-            <div className="max-h-60 overflow-auto py-1">
-              {available.length === 0 ? null : (
-                available.map(({ id, device, app }) => (
-                  <button
-                    key={device.id}
-                    type="button"
-                    aria-label={`添加屏${id}${app ? ` · ${app}` : ''}`}
-                    title={device.error ?? device.name}
-                    onClick={() => {
-                      setAdding(false);
-                      void connect(device.id, device.uri);
-                    }}
-                    className="flex min-h-7 w-full items-center gap-2 px-2 text-left text-body text-fg hover:bg-raised focus-visible:outline focus-visible:outline-1 focus-visible:outline-brand"
-                  >
-                    <StatusDot tone={statusTone(device.status)} />
-                    <span className="shrink-0">屏{id}</span>
-                    <span className="min-w-0 flex-1 truncate text-badge text-dim">{app ?? device.name}</span>
-                    <span className="shrink-0 text-badge text-brand">
-                      {device.status === 'failed' ? '重试' : '添加'}
-                    </span>
-                  </button>
-                ))
-              )}
-            </div>
-            {creationSource && <VirtualDisplayForm key={creationSource.id} deviceId={creationSource.id} onCreated={() => setAdding(false)} />}
-          </div>,
-          document.body,
-        )}
+      {addMenu}
     </div>
   );
 }

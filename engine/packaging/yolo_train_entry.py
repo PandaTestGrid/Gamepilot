@@ -8,7 +8,7 @@
    其余（缺省 / `yolo`）→ `gamepilot.core.yolo.yolo_trainer.main()`；两者都读 `--job <job.json>`、
    跑训练、写 NDJSON 到 stdout。
 
-由 `core/training_jobs.py` 这样启动：
+由 `core/training/training_jobs.py` 这样启动：
     <GAMEPILOT_YOLO_TRAINER_PYTHON> <engine>/packaging/yolo_train_entry.py --job <job.json>
 
 组件 `--train` 路径不经过本脚本（组件 exe 自己分派），见 `build_yolo_component.py`。

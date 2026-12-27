@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import importlib
 import sys
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import numpy as np
 import pytest
 
 from gamepilot.devices import windows
+from gamepilot.devices.capture_state import CapturePausedError
 from gamepilot.devices.windows import WinWindow
 
 
@@ -155,9 +157,34 @@ def test_filter_windows_dedupes_same_handle_and_keeps_order() -> None:
 
 
 def test_filter_windows_keeps_minimized_but_marks_it() -> None:
-    [window] = windows.filter_windows([raw_window(minimized=True, protected=True)])
+    [window] = windows.filter_windows([raw_window(minimized=True, width=0, height=0, protected=True)])
     assert window.minimized is True
     assert window.protected is True
+
+
+def test_minimized_window_can_bind_and_resumes_only_with_a_real_frame(monkeypatch: pytest.MonkeyPatch) -> None:
+    normal = make_window()
+    current = make_window(minimized=True, client_width=1, client_height=1)
+    monkeypatch.setattr(windows, "_api", object)
+    monkeypatch.setattr(windows, "_window_info", lambda *_args: current)
+    monkeypatch.setattr(windows, "process_start_time", lambda *_args: None)
+    frame = np.full((normal.client_height, normal.client_width, 3), 90, dtype=np.uint8)
+    monkeypatch.setattr(windows, "_capture_printwindow", lambda *_args: frame)
+
+    controller = windows.WindowsWindowController(hwnd=normal.hwnd, capture="printwindow")
+    controller.connect()
+    assert controller.to_dict()["connected"] is True
+    assert controller.resolution == (0, 0)
+    with pytest.raises(CapturePausedError, match="最小化"):
+        controller.screenshot()
+
+    current = normal
+    assert controller.screenshot() is frame
+    assert controller.resolution == normal.client_size
+    current = make_window(minimized=True, client_width=1, client_height=1)
+    with pytest.raises(CapturePausedError, match="最小化"):
+        controller.screenshot()  # 位于缓存中的旧帧不得重复发布。
+    assert controller.resolution == normal.client_size
 
 
 def test_win_window_dict_matches_window_list_contract() -> None:
@@ -232,7 +259,7 @@ def test_discover_returns_picker_device(monkeypatch: pytest.MonkeyPatch) -> None
 
 @pytest.mark.parametrize(
     "name",
-    ["enter", "space", "escape", "w", "a", "s", "d", "1", "f1", "f12", "up", "down", "left", "right", "ctrl", "shift"],
+    ["enter", "space", "escape", "w", "a", "s", "d", "1", "f1", "f12", "up", "down", "left", "right", "ctrl", "shift", "win", "meta", "plus", "minus"],
 )
 def test_window_keys_cover_common_game_keys(name: str) -> None:
     assert name in windows.WINDOW_KEYS
@@ -279,9 +306,9 @@ def test_controller_parses_uri_options_without_connecting() -> None:
     assert controller.kind == "windows"
 
 
-def test_controller_defaults_to_global_input() -> None:
+def test_controller_defaults_to_background_input() -> None:
     controller = windows.WindowsWindowController()
-    assert controller.post == "global"
+    assert controller.post == "message"
     assert controller.capture == "auto"
     assert controller.activate is True
     assert controller.restore_cursor is True
@@ -304,9 +331,15 @@ def test_controller_accepts_hybrid_compat_mode() -> None:
     assert controller.to_dict()["post"] == "hybrid"
 
 
-def test_controller_unknown_post_falls_back_to_global() -> None:
+def test_desktop_strategy_upgrades_legacy_background_post_to_hybrid() -> None:
+    controller = windows.WindowsWindowController(hwnd=1, post="sync", strategy="uia")
+    assert controller.strategy == "uia"
+    assert controller.post == "hybrid"
+
+
+def test_controller_unknown_post_falls_back_to_background() -> None:
     controller = windows.WindowsWindowController(hwnd=1, post="telepathy")
-    assert controller.post == "global"
+    assert controller.post == "message"
 
 
 def test_controller_unknown_capture_falls_back_to_auto() -> None:
@@ -335,6 +368,58 @@ def test_controller_accepts_wgc_capture_mode() -> None:
 def test_wgc_available_is_false_off_windows(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "platform", "linux")
     assert windows.wgc_available() is False
+
+
+def test_minimized_window_keeps_wgc_and_only_uses_new_frames() -> None:
+    normal = make_window(
+        left=0, top=0, width=8, height=7, client_left=1, client_top=2, client_width=6, client_height=4
+    )
+    minimized = make_window(minimized=True, client_width=1, client_height=1)
+    sample = SimpleNamespace(frame_buffer=np.full((7, 8, 4), 90, dtype=np.uint8))
+    api = cast(windows._Api, object())
+    controller = windows.WindowsWindowController(hwnd=normal.hwnd, capture="wgc")
+    grabber = windows._WgcGrabber(normal)
+    grabber._accept_frame(sample)
+    controller._wgc = grabber
+    controller._target = minimized
+
+    with pytest.raises(CapturePausedError):
+        controller._capture(api)
+    assert controller._wgc is grabber  # 上一帧清掉，但 WGC 还挂着。
+    grabber._accept_frame(sample)
+    assert controller._capture(api).shape == (4, 6, 3)
+    assert controller.capture_method == "wgc"
+
+    grabber._latest_at -= 1.0
+    with pytest.raises(CapturePausedError):
+        controller._capture(api)
+    assert controller._wgc is grabber
+
+    grabber.update_window(normal)
+    assert grabber.latest(0.0) == (None, None)  # 还原后也得等真正的新帧。
+    grabber._accept_frame(sample)
+    controller._target = normal
+    assert controller._capture(api).shape == (4, 6, 3)
+
+
+def test_window_bound_while_minimized_still_attempts_wgc(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+    window = make_window(minimized=True, client_width=1, client_height=1)
+    controller = windows.WindowsWindowController(hwnd=window.hwnd, capture="wgc")
+    controller._target = window
+    api = cast(windows._Api, object())
+
+    class UnavailableGrabber(windows._WgcGrabber):
+        def start(self) -> bool:
+            calls.append(self.hwnd)
+            return False
+
+    monkeypatch.setattr(windows, "wgc_available", lambda: True)
+    monkeypatch.setattr(windows, "_WgcGrabber", UnavailableGrabber)
+    for _ in range(2):
+        with pytest.raises(CapturePausedError):
+            controller._capture(api)
+    assert calls == [window.hwnd]
 
 
 def test_wgc_available_checks_optional_package(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -3,7 +3,7 @@
 > 本文是**约定**，不是建议。写代码前先读 §1 / §4（这两节违反了会让整个项目结构崩掉）。
 > 规范变更要改本文档并在 §13 变更记录里留痕。
 >
-> 相关文档：[设计文档](./DESIGN.md) · [RPC 契约](./rpc.md)
+> 相关文档：[设计文档](./DESIGN.md) · [RPC 契约](./rpc.md) · [模块导航](./module-layout.md)
 
 ---
 
@@ -297,7 +297,7 @@ scope: desktop | engine | core | devices | rpc | docs | deps | ci
 | 引擎 | pillow | HPND(MIT-CMU) | 合成测试画面 |
 | 引擎 | rapidocr-onnxruntime（可选） | Apache-2.0 | OCR 识别器 |
 | 引擎 | av (PyAV) | BSD-3 | scrcpy H.264 解码（投屏主通道） |
-| 引擎 | windows-capture（可选，`--extra wgc`） | MIT | **Windows Graphics Capture 官方抓图通道**（D3D/GPU/被遮挡窗口；回退 PrintWindow/BitBlt） |
+| 引擎 | windows-capture（Windows 默认依赖） | MIT | **Windows Graphics Capture 官方抓图通道**（D3D/GPU/被遮挡窗口；回退 PrintWindow/BitBlt） |
 | 引擎 | scrcpy-server（vendor/，非 Python 依赖） | Apache-2.0 | 设备端投屏/控制程序，版本 5.0.1 与 `devices/scrcpy.py::SCRCPY_VERSION` 对齐 |
 | 引擎 | pytest / ruff / mypy | MIT | 测试与静态检查 |
 

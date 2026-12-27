@@ -53,6 +53,8 @@ describe('AI tools → persisted mapping → scrcpy RPC', () => {
         ],
       }),
       'control',
+      undefined,
+      { deviceInputOwner: 'agent:00000000-0000-4000-8000-000000000001' },
     );
     expect(JSON.parse(result.content)).toMatchObject({
       mode: 'mapped',
@@ -63,16 +65,17 @@ describe('AI tools → persisted mapping → scrcpy RPC', () => {
       method,
       ...(params as Record<string, unknown>),
     }));
-    expect(packets.every((p) => p.method === 'device.input' && p.deviceId === 'android:test')).toBe(true);
+    expect(
+      packets.every((p) => p.deviceId === 'android:test' && p.owner === 'agent:00000000-0000-4000-8000-000000000001'),
+    ).toBe(true);
     expect(new Set(packets.map((p) => p.owner)).size).toBe(1);
-    expect(packets.map((p) => p.event)).toEqual([
-      { type: 'touch', phase: 'down', pointerId: 0, x: 0.2, y: 0.8 },
-      { type: 'touch', phase: 'move', pointerId: 0, x: 0.2, y: 0.8 - 0.1 },
-      { type: 'touch', phase: 'down', pointerId: 1, x: 0.8, y: 0.7 },
-      { type: 'touch', phase: 'up', pointerId: 1, x: 0.8, y: 0.7 },
-      { type: 'touch', phase: 'up', pointerId: 0, x: 0.2, y: 0.8 - 0.1 },
-      { type: 'release' },
+    expect(packets.slice(0, 4).map((p) => [p.key, p.phase])).toEqual([
+      ['w', 'down'],
+      ['j', 'down'],
+      ['j', 'up'],
+      ['w', 'up'],
     ]);
+    expect(packets.at(-1)?.method).toBe('mapping.release');
   });
   it('native keyboard bypasses mapping and always releases its owner', async () => {
     await executeToolCall(

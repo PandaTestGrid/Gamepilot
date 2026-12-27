@@ -136,10 +136,13 @@ describe('ScreenPane 内容浏览器导航布局', () => {
     expect(screen.getAllByTestId('device-controls')).toHaveLength(1);
   });
 
-  it('没有内容浏览器的独立画面仍保留顶部导航键', () => {
+  it('没有内容浏览器的独立画面：导航控件并入画面下方的帧信息栏，不在面板头', () => {
     render(<ScreenPane />);
     const controls = screen.getByTestId('device-controls');
-    expect(controls.closest('section')?.firstElementChild).toContainElement(controls);
+    const footer = screen.getByTestId('screen-footer');
+    expect(footer).toContainElement(controls);
+    expect(footer.previousElementSibling).toHaveAttribute('data-testid', 'screen-viewport');
+    expect(controls.closest('section')?.firstElementChild).not.toContainElement(controls);
     expect(screen.queryByTestId('content-browser-header')).not.toBeInTheDocument();
   });
 });

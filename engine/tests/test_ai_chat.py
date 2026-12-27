@@ -106,3 +106,86 @@ def test_stream_chat_reports_http_error(monkeypatch: pytest.MonkeyPatch) -> None
         )
     assert '401' in str(raised.value)
 
+
+def test_chat_jobs_cancel_all_marks_every_request() -> None:
+    jobs = ai_chat.ChatJobs()
+    first = jobs.begin('r1')
+    second = jobs.begin('r2')
+
+    assert jobs.cancel_all() == 2
+    assert first.is_set()
+    assert second.is_set()
+    jobs.finish('r1')
+    jobs.finish('r2')
+    assert jobs.cancel_all() == 0
+
+
+def test_stream_chat_turns_off_thinking_on_official_deepseek(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_post(url: str, **kwargs: Any) -> FakeResponse:
+        captured['url'] = url
+        captured.update(kwargs)
+        return FakeResponse(['data: [DONE]'])
+
+    monkeypatch.setattr(ai_chat.requests, 'post', fake_post)
+    ai_chat.stream_chat(
+        base_url='https://api.deepseek.com/v1',
+        api_key='sk-test',
+        model='deepseek-v4-flash',
+        messages=[{'role': 'user', 'content': 'hi'}],
+        on_delta=lambda *_args: None,
+        reasoning_effort='off',
+    )
+
+    payload = captured['json']
+    assert payload['thinking'] == {'type': 'disabled'}
+    assert 'reasoning_effort' not in payload
+
+
+def test_stream_chat_turns_off_thinking_on_openai_gateway(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_post(_url: str, **kwargs: Any) -> FakeResponse:
+        captured.update(kwargs)
+        return FakeResponse(['data: [DONE]'])
+
+    monkeypatch.setattr(ai_chat.requests, 'post', fake_post)
+    ai_chat.stream_chat(
+        base_url='https://tokenapi.example.com',
+        api_key='sk-test',
+        model='deepseek/deepseek-v4-flash',
+        messages=[{'role': 'user', 'content': 'hi'}],
+        on_delta=lambda *_args: None,
+        reasoning_effort='off',
+    )
+
+    payload = captured['json']
+    assert payload['reasoning_effort'] == 'none'
+    assert 'thinking' not in payload
+
+
+def test_stream_chat_passes_reasoning_effort_only_when_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    payloads: list[dict[str, Any]] = []
+
+    def fake_post(_url: str, **kwargs: Any) -> FakeResponse:
+        payloads.append(kwargs['json'])
+        return FakeResponse(['data: [DONE]'])
+
+    monkeypatch.setattr(ai_chat.requests, 'post', fake_post)
+    for effort in (None, 'auto', 'high', 'off'):
+        ai_chat.stream_chat(
+            base_url='https://api.openai.com/v1',
+            api_key='sk-test',
+            model='gpt-5',
+            messages=[{'role': 'user', 'content': 'hi'}],
+            on_delta=lambda *_args: None,
+            reasoning_effort=effort,
+        )
+
+    assert 'reasoning_effort' not in payloads[0]
+    assert 'reasoning_effort' not in payloads[1]
+    assert payloads[2]['reasoning_effort'] == 'high'
+    assert 'thinking' not in payloads[2]
+    assert payloads[3]['reasoning_effort'] == 'none'
+    assert 'thinking' not in payloads[3]

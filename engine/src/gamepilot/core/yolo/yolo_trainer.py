@@ -2,7 +2,7 @@
 
 **在独立子进程里跑**（引擎 venv 是 Python 3.11，训练依赖在宿主的 ultralytics venv / 训练版组件里）。
 本模块只 import 标准库；`torch` / `ultralytics` 在 `run()` 里延迟 import，import 失败会以
-`{"type":"error"}` 行报告而不是直接崩掉，父进程（`core/training_jobs.py`）据此走 failed。
+`{"type":"error"}` 行报告而不是直接崩掉，父进程（`core/training/training_jobs.py`）据此走 failed。
 
 stdout 协议（每行一个 JSON 对象，UTF-8）：
 - `{"type": "progress", "epoch": n, "epochs": N, "metrics": {"mAP50": …, "mAP50_95": …, "precision": …, "recall": …}}`

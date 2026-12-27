@@ -6,7 +6,7 @@
  */
 import { devLog } from '@/lib/rpc';
 import { fetchFrame, setStreamFps } from '@/lib/rpc';
-import { PREVIEW_FPS } from '@/lib/device/stream-policy';
+import { FULL_PREVIEW, PREVIEW_FPS, type StreamPreview } from '@/lib/device/stream-policy';
 import { useDeviceStore } from '@/stores/device.store';
 
 import { sessionHandle, sessionHandleOrNull } from './access';
@@ -29,8 +29,8 @@ const framePullInFlight = new Map<string, symbol>();
 // accept bytes (or errors) returned by its previous transport session.
 let transportEpoch = 0;
 const deviceEpochs = new Map<string, number>();
-/** 每台设备当前应用的推流帧率（避免重复发同样的 RPC） */
-const streamPolicy = new Map<string, number>();
+/** 每台设备当前应用的推流策略（fps + 预览编码，避免重复发同样的 RPC） */
+const streamPolicy = new Map<string, string>();
 const reconnectingDevices = new Map<string, Promise<boolean>>();
 
 export function stopFramePolling(deviceId: string): void {
@@ -221,14 +221,20 @@ function startFramePolling(deviceId: string, fps = PREVIEW_FPS): void {
 }
 
 /** 应用推流策略：通知引擎 + 调整拉帧节奏 */
-export function applyStreamPolicy(deviceId: string, fps: number, pollFps = fps): void {
+export function applyStreamPolicy(
+  deviceId: string,
+  fps: number,
+  pollFps = fps,
+  preview: StreamPreview = FULL_PREVIEW,
+): void {
   startFramePolling(deviceId, pollFps);
   const session = sessionHandleOrNull();
-  if (!session || !session.getState().ready[deviceId] || streamPolicy.get(deviceId) === fps) {
+  const key = `${fps}:${preview.maxWidth}:${preview.quality}`;
+  if (!session || !session.getState().ready[deviceId] || streamPolicy.get(deviceId) === key) {
     return;
   }
-  streamPolicy.set(deviceId, fps);
-  void setStreamFps(deviceId, fps).catch((error: unknown) => {
+  streamPolicy.set(deviceId, key);
+  void setStreamFps(deviceId, fps, preview).catch((error: unknown) => {
     const msg = error instanceof Error ? error.message : String(error);
     devLog(`push: 设置推流帧率失败 ${msg}`);
     if (msg.includes('设备未连接')) {
