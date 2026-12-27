@@ -6,6 +6,7 @@ import { VoiceSettings } from '@/layout/settings/VoiceSettings';
 import { useAiModelsStore } from '@/stores/aiModels.store';
 import { useDualBrainStore } from '@/stores/dualBrain.store';
 import { useLiveVideoStore } from '@/stores/liveVideo.store';
+import { useVoiceHudStore } from '@/stores/voiceHud.store';
 import { useVoiceModelStore } from '@/stores/voiceModel.store';
 import { useVoiceStore } from '@/stores/voice.store';
 
@@ -23,6 +24,7 @@ beforeEach(() => {
   useDualBrainStore.getState().setEnabled(false);
   useAiModelsStore.setState({ models: [model], activeId: model.id });
   useVoiceStore.setState({ protocol: 'auto', model: '', baseUrl: '', apiKey: '', language: '' });
+  useVoiceHudStore.setState({ visible: false });
   useLiveVideoStore.setState({
     active: false,
     phase: 'idle',
@@ -86,6 +88,20 @@ describe('HTTP LLM 语音模型设置', () => {
     const active = live.profiles.find((item) => item.id === live.activeProfileId);
     expect(active?.label).toBe('OpenAI Realtime');
     expect(await screen.findByTestId('live-video-api-key')).toBeInTheDocument();
+  });
+
+  it('画面浮层按钮切换可见状态并记住偏好', async () => {
+    const user = userEvent.setup();
+    render(<VoiceSettings />);
+    const toggle = screen.getByTestId('voice-hud-toggle');
+    expect(toggle).toHaveTextContent('显示浮层');
+    await user.click(toggle);
+    expect(await screen.findByTestId('voice-hud-toggle')).toHaveTextContent('隐藏浮层');
+    expect(useVoiceHudStore.getState().visible).toBe(true);
+    expect(window.localStorage.getItem('gamepilot.voice-hud.v1')).toBe('1');
+    await user.click(screen.getByTestId('voice-hud-toggle'));
+    expect(await screen.findByTestId('voice-hud-toggle')).toHaveTextContent('显示浮层');
+    expect(useVoiceHudStore.getState().visible).toBe(false);
   });
 
   it('切回小钢炮恢复实时模型配置', async () => {

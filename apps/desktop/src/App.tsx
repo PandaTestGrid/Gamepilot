@@ -27,6 +27,7 @@ import { readPaneQuery } from '@/lib/window/windows';
 import { startUiInteractionSync } from '@/lib/window/ui-interaction-sync';
 import { startAiCursorSync } from '@/lib/window/ai-cursor-sync';
 import { startScreenMarkupSync } from '@/lib/window/screen-markup-sync';
+import { startVoiceHudBridge } from '@/lib/window/voice-hud-bridge';
 import { flushWorkflowSaves } from '@/lib/workflow/workflow-save-flush';
 import { workflowRootKey } from '@/lib/workflow/workflow-root';
 import { connectedDevices, useDeviceStore } from '@/stores/device.store';
@@ -63,10 +64,12 @@ export function App(): ReactNode {
     const stopInteraction = startUiInteractionSync();
     const stopCursor = startAiCursorSync(pane === 'screen');
     const stopMarkup = startScreenMarkupSync();
+    const stopVoiceHud = pane === null ? startVoiceHudBridge() : () => undefined;
     return () => {
       stopCursor();
       stopInteraction();
       stopMarkup();
+      stopVoiceHud();
     };
   }, [pane]);
   useEffect(() => { if (!pane) return publishExtensionDeviceContext(); }, [pane]);

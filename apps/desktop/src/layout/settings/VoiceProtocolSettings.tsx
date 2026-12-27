@@ -14,6 +14,7 @@ import { useLiveVideoStore } from '@/stores/liveVideo.store';
 import { useHttpAutomationStore } from '@/stores/httpAutomation.store';
 import { useVoiceModelStore } from '@/stores/voiceModel.store';
 import { VoiceBrainModeSettings } from './VoiceBrainModeSettings';
+import { VoiceHudToggle } from './VoiceHudToggle';
 import { LiveVoiceSettings } from './LiveVoiceSettings';
 import { SegmentedChoice } from './SegmentedChoice';
 
@@ -161,6 +162,7 @@ export function VoiceProtocolSettings(): ReactNode {
         <SegmentedChoice label="协议" value={selected} options={options.map((option) => ({ ...option, disabled: active || httpActive }))} onChange={selectProtocol} />
       </Row>
       <VoiceBrainModeSettings />
+      <VoiceHudToggle />
       {protocol === 'http' ? <HttpLlmFields /> : <LiveVoiceSettings />}
     </section>
   );

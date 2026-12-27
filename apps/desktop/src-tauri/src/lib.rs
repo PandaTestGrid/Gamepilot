@@ -12,6 +12,7 @@ mod engine;
 mod export;
 #[cfg(target_os = "macos")]
 mod menu;
+mod voice_hud;
 mod window;
 
 use engine::Bridge;
@@ -59,6 +60,8 @@ pub fn run() {
     window::annotation_project_dir,
             ai_cursor::ai_cursor_show,
             ai_cursor::ai_cursor_hide,
+            voice_hud::voice_hud_open,
+            voice_hud::voice_hud_close,
             export::reveal_path
         ])
         .plugin(

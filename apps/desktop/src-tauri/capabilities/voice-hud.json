@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "voice-hud-overlay",
+  "description": "Allows the always-on-top voice companion bar to be dragged by its header",
+  "windows": ["voice-hud"],
+  "permissions": ["core:window:allow-start-dragging"]
+}

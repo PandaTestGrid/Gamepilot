@@ -1,0 +1,213 @@
+import { describe, expect, it } from 'vitest';
+
+import { buildVoiceHudSnapshot, type VoiceHudSources } from './hud-state';
+
+function sources(overrides: Partial<VoiceHudSources> = {}): VoiceHudSources {
+  return {
+    live: {
+      active: false,
+      phase: 'idle',
+      activity: null,
+      feedback: null,
+      error: null,
+      userText: '',
+      assistantText: '',
+      transcript: [],
+    },
+    http: {
+      active: false,
+      phase: 'listening',
+      activity: null,
+      feedback: null,
+      liveText: '',
+      listening: false,
+      transcript: [],
+    },
+    chat: {
+      busy: false,
+      subtask: null,
+      messages: [],
+      tasks: { active: null, queue: [] },
+    },
+    voice: {
+      recording: false,
+      transcribing: false,
+      continuous: false,
+      liveText: '',
+    },
+    device: {
+      activeId: 'windows:1',
+      devices: [{ id: 'windows:1', uri: 'Windows:///?hwnd=1&post=global', kind: 'windows', status: 'connected' }],
+    },
+    ...overrides,
+  };
+}
+
+describe('语音画面浮层状态', () => {
+  it('实时直控：任务取用户目标，字幕取助手最新回复，并显示前台控制徽标', () => {
+    const snapshot = buildVoiceHudSnapshot(sources({
+      live: {
+        active: true,
+        phase: 'acting',
+        activity: '正在执行',
+        feedback: null,
+        error: null,
+        userText: '打开设置',
+        assistantText: '好的',
+        transcript: [
+          { role: 'user', text: '打开设置' },
+          { role: 'assistant', text: '好的' },
+          { role: 'user', text: '再点一下' },
+        ],
+      },
+    }));
+    expect(snapshot).toMatchObject({
+      mode: 'realtime',
+      active: true,
+      task: '再点一下',
+      status: '正在执行',
+      caption: '好的',
+      listening: false,
+      stop: 'stop',
+      canEnd: true,
+      device: 'Windows 前台控制',
+      notice: '',
+    });
+  });
+
+  it('实时待命时沿用最新用户文字并显示正在听', () => {
+    const snapshot = buildVoiceHudSnapshot(sources({
+      live: {
+        active: true,
+        phase: 'listening',
+        activity: null,
+        feedback: null,
+        error: null,
+        userText: '返回桌面',
+        assistantText: '',
+        transcript: [{ role: 'user', text: '返回桌面' }],
+      },
+    }));
+    expect(snapshot).toMatchObject({
+      mode: 'realtime',
+      task: '返回桌面',
+      status: '正在听',
+      caption: '',
+      listening: true,
+      stop: 'stop',
+    });
+  });
+
+  it('HTTP 单工暂停时提供“继续”，并带出暂停原因', () => {
+    const snapshot = buildVoiceHudSnapshot(sources({
+      http: {
+        active: true,
+        phase: 'paused',
+        activity: null,
+        feedback: '需要确认下一步',
+        liveText: '',
+        listening: false,
+        transcript: [
+          { role: 'user', text: '打开设置' },
+          { role: 'assistant', text: '已打开设置' },
+        ],
+      },
+    }));
+    expect(snapshot).toMatchObject({
+      mode: 'http',
+      active: true,
+      task: '打开设置',
+      status: '需要确认下一步',
+      caption: '已打开设置',
+      stop: 'resume',
+      canEnd: true,
+      device: 'Windows 前台控制',
+    });
+  });
+
+  it('HTTP 出错后即使会话已经停止也保留错误提示', () => {
+    const snapshot = buildVoiceHudSnapshot(sources({
+      http: {
+        active: false,
+        phase: 'error',
+        activity: null,
+        feedback: '未允许向 HTTP 模型发送画面',
+        liveText: '',
+        listening: false,
+        transcript: [],
+      },
+    }));
+    expect(snapshot).toMatchObject({
+      mode: 'idle',
+      active: false,
+      stop: 'none',
+      notice: '未允许向 HTTP 模型发送画面',
+    });
+  });
+
+  it('Agent 前台控制：显示当前任务、子任务状态与最新助手消息', () => {
+    const snapshot = buildVoiceHudSnapshot(sources({
+      chat: {
+        busy: true,
+        subtask: '正在查找设置入口',
+        messages: [
+          { role: 'user', text: '打开设置' },
+          { role: 'assistant', text: '正在处理' },
+          { role: 'assistant', text: '已找到设置入口' },
+        ],
+        tasks: { active: { text: '打开设置并关闭蓝牙', stopping: false }, queue: [] },
+      },
+      device: {
+        activeId: 'macos:2',
+        devices: [{ id: 'macos:2', uri: 'Mac:///?wid=2&post=global', kind: 'remote', status: 'connected' }],
+      },
+    }));
+    expect(snapshot).toMatchObject({
+      mode: 'agent',
+      active: true,
+      task: '打开设置并关闭蓝牙',
+      status: '正在查找设置入口',
+      caption: '已找到设置入口',
+      listening: false,
+      stop: 'stop',
+      canEnd: false,
+      device: 'macOS 前台控制',
+    });
+  });
+
+  it('Agent 语音聆听时用正在说的内容作为任务，并能停止录音', () => {
+    const snapshot = buildVoiceHudSnapshot(sources({
+      chat: {
+        busy: false,
+        subtask: null,
+        messages: [],
+        tasks: { active: null, queue: [] },
+      },
+      voice: { recording: true, transcribing: false, continuous: false, liveText: '帮我关掉这个窗口' },
+    }));
+    expect(snapshot).toMatchObject({
+      mode: 'agent',
+      active: true,
+      task: '帮我关掉这个窗口',
+      status: '正在听',
+      listening: true,
+      stop: 'stop',
+    });
+    expect(buildVoiceHudSnapshot(sources()).stop).toBe('none');
+  });
+
+  it('桌面徽标区分前后台控制，非桌宠设备不冒充前台', () => {
+    const desktop = (uri: string, id = 'windows:1') => ({
+      activeId: id,
+      devices: [{ id, uri, kind: 'windows', status: 'connected' }],
+    });
+    expect(buildVoiceHudSnapshot(sources({ device: desktop('Windows:///?hwnd=1&post=sync') })).device).toBe('Windows 后台控制');
+    expect(buildVoiceHudSnapshot(sources({ device: desktop('Windows:///?hwnd=1&post=global') })).device).toBe('Windows 前台控制');
+    expect(buildVoiceHudSnapshot(sources({ device: desktop('Windows:///?hwnd=1&post=hybrid') })).device).toBe('Windows 前台控制');
+    const mac = (post: string) => ({ activeId: 'macos:2', devices: [{ id: 'macos:2', uri: `Mac:///?wid=2${post}`, kind: 'remote', status: 'connected' }] });
+    expect(buildVoiceHudSnapshot(sources({ device: mac('') })).device).toBe('macOS 后台控制');
+    expect(buildVoiceHudSnapshot(sources({ device: mac('&post=global') })).device).toBe('macOS 前台控制');
+    const android = { activeId: 'android:1', devices: [{ id: 'android:1', uri: 'Android:///?serial=1', kind: 'android', status: 'connected' }] };
+    expect(buildVoiceHudSnapshot(sources({ device: android })).device).toBe('Android');
+  });
+});
