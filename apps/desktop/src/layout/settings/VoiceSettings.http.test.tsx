@@ -73,6 +73,21 @@ describe('HTTP LLM 语音模型设置', () => {
     expect(window.localStorage.getItem('gamepilot.dual-brain.v1')).toBe('0');
   });
 
+  it('选择 OpenAI Realtime 协议并填入默认地址与模型', async () => {
+    const user = userEvent.setup();
+    render(<VoiceSettings />);
+
+    await user.click(screen.getByTestId('voice-protocol-openai'));
+
+    expect(useVoiceModelStore.getState().protocol).toBe('realtime');
+    const live = useLiveVideoStore.getState();
+    expect(live.baseUrl).toBe('https://api.openai.com/v1');
+    expect(live.model).toBe('gpt-realtime');
+    const active = live.profiles.find((item) => item.id === live.activeProfileId);
+    expect(active?.label).toBe('OpenAI Realtime');
+    expect(await screen.findByTestId('live-video-api-key')).toBeInTheDocument();
+  });
+
   it('切回小钢炮恢复实时模型配置', async () => {
     const user = userEvent.setup();
     render(<VoiceSettings />);

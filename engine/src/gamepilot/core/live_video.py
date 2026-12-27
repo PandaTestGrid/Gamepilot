@@ -1,7 +1,7 @@
-"""Realtime audio+video sessions for ModelBest and Google Gemini Live.
+"""Realtime audio+video sessions for ModelBest, OpenAI Realtime and Google Gemini Live.
 
-ModelBest uses its FC Omni WebSocket envelope. Google Live is handled by the independent
-google_live adapter while the RPC, frontend captions and device tools stay shared.
+ModelBest uses its FC Omni WebSocket envelope. Google Live and OpenAI Realtime are handled
+by independent adapters while the RPC, frontend captions and device tools stay shared.
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ from .live_task_notice import format_task_notice
 
 if TYPE_CHECKING:
     from .google_live import GoogleLiveSession
+    from .openai_realtime import OpenAIRealtimeSession
 
 logger = logging.getLogger("gamepilot.live_video")
 
@@ -779,7 +780,7 @@ class LiveVideoHub:
         self._emit = emit
         self._max_sessions = max_sessions
         self._lock = threading.RLock()
-        self._sessions: dict[str, LiveVideoSession | GoogleLiveSession] = {}
+        self._sessions: dict[str, LiveVideoSession | GoogleLiveSession | OpenAIRealtimeSession] = {}
         self._last_used: dict[str, float] = {}
 
     def _discard(self, session_id: str) -> None:
@@ -793,14 +794,15 @@ class LiveVideoHub:
                 self._last_used[session_id] = time.monotonic()
 
     @staticmethod
-    def _stop_evicted(session: LiveVideoSession | GoogleLiveSession) -> None:
+    def _stop_evicted(session: LiveVideoSession | GoogleLiveSession | OpenAIRealtimeSession) -> None:
         with contextlib.suppress(Exception):
             session.stop(reason="replaced")
 
     def start(self, config: LiveVideoConfig) -> str:
         from .google_live import GoogleLiveSession, is_google_live
+        from .openai_realtime import OpenAIRealtimeSession, is_openai_realtime
 
-        evicted: list[LiveVideoSession | GoogleLiveSession] = []
+        evicted: list[LiveVideoSession | GoogleLiveSession | OpenAIRealtimeSession] = []
         with self._lock:
             # 不因为残留的旧会话拒绝新连接：回收最久没有活动的会话（例如窗口刷新后丢失了 sessionId 的孤儿会话）。
             while len(self._sessions) >= self._max_sessions and self._sessions:
@@ -808,7 +810,12 @@ class LiveVideoHub:
                 victim = self._sessions.pop(victim_id)
                 self._last_used.pop(victim_id, None)
                 evicted.append(victim)
-            session_type = GoogleLiveSession if is_google_live(config.base_url) else LiveVideoSession
+            if is_google_live(config.base_url):
+                session_type = GoogleLiveSession
+            elif is_openai_realtime(config.base_url, config.model):
+                session_type = OpenAIRealtimeSession
+            else:
+                session_type = LiveVideoSession
             logger.info("实时双工会话启动: model=%s dual_brain=%s", config.model, config.dual_brain)
             session = session_type(config, self._emit, on_terminal=self._discard)
             self._sessions[session.id] = session
@@ -830,7 +837,7 @@ class LiveVideoHub:
             raise
         return session.id
 
-    def _get(self, session_id: str) -> LiveVideoSession | GoogleLiveSession:
+    def _get(self, session_id: str) -> LiveVideoSession | GoogleLiveSession | OpenAIRealtimeSession:
         with self._lock:
             session = self._sessions.get(session_id)
         if session is None:

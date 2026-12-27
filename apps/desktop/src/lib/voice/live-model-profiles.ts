@@ -25,6 +25,15 @@ export const DEFAULT_LIVE_PROFILE: LiveModelProfile = {
   model: 'MiniCPM-o-5.5',
 };
 
+export const OPENAI_REALTIME_BASE_URL = 'https://api.openai.com/v1';
+export const OPENAI_REALTIME_DEFAULT_MODEL = 'gpt-realtime';
+export const OPENAI_REALTIME_MODELS = [
+  'gpt-realtime',
+  'gpt-realtime-mini',
+  'gpt-4o-realtime-preview',
+  'gpt-4o-mini-realtime-preview',
+] as const;
+
 function hostOf(baseUrl: string): string {
   try {
     return new URL(baseUrl.trim()).hostname.toLowerCase();
@@ -42,8 +51,14 @@ export function isGoogleLiveBase(baseUrl: string): boolean {
   return hostOf(baseUrl) === 'generativelanguage.googleapis.com';
 }
 
+export function isOpenAIRealtimeBase(baseUrl: string): boolean {
+  const host = hostOf(baseUrl);
+  return host === 'api.openai.com' || host.endsWith('.openai.com');
+}
+
 export function inferLiveProfileLabel(baseUrl: string, model: string): string {
   if (isGoogleLiveBase(baseUrl)) return 'Google Live';
+  if (isOpenAIRealtimeBase(baseUrl)) return 'OpenAI Realtime';
   if (isModelBestBase(baseUrl)) return '小钢炮';
   return model.trim() || '自定义';
 }

@@ -5,6 +5,8 @@ import {
   LIVE_CONFIG_STORAGE_KEY,
   LIVE_PROFILES_STORAGE_KEY,
   createLiveProfileId,
+  inferLiveProfileLabel,
+  isOpenAIRealtimeBase,
   loadLiveProfiles,
   saveLiveProfiles,
 } from './live-model-profiles';
@@ -73,5 +75,14 @@ describe('双工模型配置迁移', () => {
     expect(createLiveProfileId(profiles)).not.toBe('custom-1');
     expect(createLiveProfileId(profiles)).not.toBe(DEFAULT_LIVE_PROFILE.id);
     expect(target.values.has(LIVE_PROFILES_STORAGE_KEY)).toBe(true);
+  });
+
+  it('识别 OpenAI Realtime 地址并推断提供方标签', () => {
+    expect(isOpenAIRealtimeBase('https://api.openai.com/v1')).toBe(true);
+    expect(isOpenAIRealtimeBase('wss://api.openai.com/v1/realtime')).toBe(true);
+    expect(isOpenAIRealtimeBase('https://api.modelbest.cn')).toBe(false);
+    expect(inferLiveProfileLabel('https://api.openai.com/v1', 'gpt-realtime')).toBe('OpenAI Realtime');
+    expect(inferLiveProfileLabel('https://api.modelbest.cn', 'MiniCPM-o-5.5')).toBe('小钢炮');
+    expect(inferLiveProfileLabel('https://gw.example/v1', 'gpt-realtime')).toBe('gpt-realtime');
   });
 });

@@ -3,8 +3,11 @@ import { useState, type ReactNode } from 'react';
 
 import {
   DEFAULT_LIVE_PROFILE,
+  OPENAI_REALTIME_BASE_URL,
+  OPENAI_REALTIME_DEFAULT_MODEL,
   isGoogleLiveBase,
   isModelBestBase,
+  isOpenAIRealtimeBase,
 } from '@/lib/voice/live-model-profiles';
 import { useAiModelsStore } from '@/stores/aiModels.store';
 import { useLiveVideoStore } from '@/stores/liveVideo.store';
@@ -14,14 +17,15 @@ import { VoiceBrainModeSettings } from './VoiceBrainModeSettings';
 import { LiveVoiceSettings } from './LiveVoiceSettings';
 import { SegmentedChoice } from './SegmentedChoice';
 
-type ApiProtocol = 'http' | 'modelbest' | 'google' | 'custom';
+type ApiProtocol = 'http' | 'modelbest' | 'google' | 'openai' | 'custom';
 
 const GOOGLE_BASE_URL = 'https://generativelanguage.googleapis.com';
 const GOOGLE_DEFAULT_MODEL = 'gemini-live-1';
-const PROVIDER_LABELS = new Set([DEFAULT_LIVE_PROFILE.label, 'Google Live', '自定义']);
+const PROVIDER_LABELS = new Set([DEFAULT_LIVE_PROFILE.label, 'Google Live', 'OpenAI Realtime', '自定义']);
 
-function providerOf(baseUrl: string): 'modelbest' | 'google' | 'custom' {
+function providerOf(baseUrl: string): 'modelbest' | 'google' | 'openai' | 'custom' {
   if (isGoogleLiveBase(baseUrl)) return 'google';
+  if (isOpenAIRealtimeBase(baseUrl)) return 'openai';
   if (isModelBestBase(baseUrl)) return 'modelbest';
   return 'custom';
 }
@@ -114,6 +118,7 @@ export function VoiceProtocolSettings(): ReactNode {
   const provider = providerOf(liveBaseUrl);
   const options: Array<{ value: ApiProtocol; label: string; testId: string }> = [
     { value: 'http', label: 'HTTP LLM', testId: 'voice-protocol-http' },
+    { value: 'openai', label: 'OpenAI Realtime', testId: 'voice-protocol-openai' },
     { value: 'modelbest', label: '小钢炮', testId: 'voice-protocol-modelbest' },
     { value: 'google', label: 'Google Live', testId: 'voice-protocol-google' },
   ];
@@ -131,11 +136,13 @@ export function VoiceProtocolSettings(): ReactNode {
     if (next === 'custom') return;
     const target = next === 'google'
       ? { baseUrl: GOOGLE_BASE_URL, defaultModel: GOOGLE_DEFAULT_MODEL, label: 'Google Live' }
-      : {
-          baseUrl: DEFAULT_LIVE_PROFILE.baseUrl,
-          defaultModel: DEFAULT_LIVE_PROFILE.model,
-          label: DEFAULT_LIVE_PROFILE.label,
-        };
+      : next === 'openai'
+        ? { baseUrl: OPENAI_REALTIME_BASE_URL, defaultModel: OPENAI_REALTIME_DEFAULT_MODEL, label: 'OpenAI Realtime' }
+        : {
+            baseUrl: DEFAULT_LIVE_PROFILE.baseUrl,
+            defaultModel: DEFAULT_LIVE_PROFILE.model,
+            label: DEFAULT_LIVE_PROFILE.label,
+          };
     const live = useLiveVideoStore.getState();
     const current = live.profiles.find((item) => item.id === live.activeProfileId);
     const label = current?.label.trim() ?? '';
