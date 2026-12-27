@@ -81,6 +81,11 @@ describe('plain-text action grammar', () => {
     expect(() => parseScreenActionLine(line)).toThrow();
   });
 
+  it('ignores a leading timestamp prefix before the command verb', () => {
+    expect(parseScreenActionLine('[2026-12-27T17:09:30.179Z] say "我看到了"')).toMatchObject({ kind: 'say', text: '我看到了' });
+    expect(parseScreenActionLine('[2026-12-28 01:09:30] click 100 200')).toMatchObject({ kind: 'tool', verb: 'click' });
+  });
+
   it('does not accept multiple executable commands hidden in one line', () => {
     expect(() => parseScreenActionLine('click 100 200; click 300 400')).toThrow();
     expect(() => parseScreenActionLine('click 100 200\nclick 300 400')).toThrow();

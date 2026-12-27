@@ -9,6 +9,7 @@ import { useDeviceStore } from './device.store';
 import { useAiModelsStore } from './aiModels.store';
 import { useChatStore } from './chat.store';
 import { useDualBrainStore } from './dualBrain.store';
+import { isSpeaking, speakReply } from '@/lib/voice/tts';
 
 interface CaptionOptions {
   recognize: (samples: Float32Array, rate: number) => Promise<string>;
@@ -38,6 +39,7 @@ const mocks = vi.hoisted(() => {
     historyAppend: vi.fn(() => Promise.resolve({ appended: 1, lastId: 1 })), historyRecall: vi.fn(() => Promise.resolve({ events: [], frames: [], text: '' })),
     offEngine: vi.fn(),
     record: vi.fn(), micCancel: vi.fn(), captionStop: vi.fn(), observe: vi.fn(),
+    speakReply: vi.fn(() => true), stopSpeaking: vi.fn(), isSpeaking: vi.fn(() => false),
     beginSession: vi.fn(), endSession: vi.fn(), setThinking: vi.fn(), setResult: vi.fn(),
   };
 });
@@ -99,7 +101,10 @@ vi.mock('@/lib/voice/config', () => ({
 }));
 vi.mock('@/lib/voice/wav', () => ({ bytesToBase64: () => 'AUDIO', encodeWavPcm16: () => new Uint8Array([0, 1]) }));
 vi.mock('@/lib/voice/transcript', () => ({ cleanTranscript: (text: string) => text.trim() }));
-vi.mock('@/stores/voice.store', () => ({ useVoiceStore: { getState: () => ({}) } }));
+vi.mock('@/lib/voice/tts', () => ({
+  speakReply: mocks.speakReply, stopSpeaking: mocks.stopSpeaking, isSpeaking: mocks.isSpeaking,
+}));
+vi.mock('@/stores/voice.store', () => ({ useVoiceStore: { getState: () => ({ speakReplies: true, language: '' }) } }));
 vi.mock('@/stores/device.store', async () => {
   const { createStore } = await import('zustand/vanilla');
   return { useDeviceStore: createStore(() => ({ activeId: null as string | null, devices: [] as unknown[] })) };
@@ -463,6 +468,33 @@ describe('HTTP automation writer, microphone and stopping safety', () => {
     expect(mocks.stt).toHaveBeenCalledTimes(1);
     expect(mocks.micCancel).toHaveBeenCalledTimes(1);
     expect(mocks.captionStop).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not hear its own TTS: microphone frames and captions are ignored while speaking and during the echo tail', async () => {
+    await useHttpAutomationStore.getState().start(true);
+    const caption = mocks.captionOptions;
+    if (!caption) throw new Error('caption options missing');
+    vi.mocked(isSpeaking).mockReturnValue(true);
+    deps().report({ assistant: '你好，我在。' });
+    expect(speakReply).toHaveBeenCalledWith('你好，我在。', '');
+
+    mocks.recorderOptions?.onAudio?.(new Float32Array([0.1]), 16_000);
+    expect(mocks.observe).not.toHaveBeenCalled();
+    caption.onUpdate({ id: 'echo', text: '你好，我在。', final: true });
+    expect(mocks.submit).not.toHaveBeenCalled();
+    expect(useHttpAutomationStore.getState().liveText).toBe('');
+
+    // The echo tail right after playback ends is still dropped.
+    vi.mocked(isSpeaking).mockReturnValue(false);
+    caption.onUpdate({ id: 'echo-tail', text: '你好我在', final: true });
+    expect(mocks.submit).not.toHaveBeenCalled();
+
+    // After the short guard, normal user speech is delivered again.
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now + 1000);
+    caption.onUpdate({ id: 'user', text: '打开设置', final: true });
+    expect(mocks.submit).toHaveBeenCalledWith('打开设置');
+    vi.restoreAllMocks();
   });
 
   it('cancels a microphone opened after stop instead of leaking a late recording session', async () => {

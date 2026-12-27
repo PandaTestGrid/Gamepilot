@@ -339,12 +339,71 @@ describe('HTTP real scheduler + plain-line dialogue + shared memory', () => {
     expect(s.report.mock.calls.some(([update]) => update.feedback === '已完成')).toBe(false);
   });
 
+  it('accepts array-wrapped, extra-field, fenced/timestamped and null-plan reflections', async () => {
+    const s = integration();
+    scripted([
+      { mode: 'fast', content: 'click 100 200\n' },
+      { mode: 'fast', content: 'done "review"\n' },
+      { mode: 'reflect', content: '[2026-12-27T17:09:30.179Z] ```json\n[{"task_completed":false,"should_continue":true,"next_action_plan":"核对页面是否滚动","reason":"x"}]\n```\n' },
+      { mode: 'fast', content: 'done "ready"\n' },
+      { mode: 'reflect', content: '[{"task_completed":true,"should_continue":false,"next_action_plan":null,"extra":1}]' },
+    ]);
+    await s.runtime.submit('确认设置');
+    expect(s.report.mock.calls.some(([update]) => update.phase === 'error')).toBe(false);
+    expect(s.report.mock.calls.some(([update]) => update.feedback === '已完成')).toBe(true);
+    expect(s.execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('repeated scroll cycle reaches a tolerant reflection and continues with the slow plan', async () => {
+    const s = integration();
+    scripted([
+      { mode: 'fast', content: 'scroll 500 400 0 -500\n' },
+      { mode: 'fast', content: 'scroll 500 400 0 -500\n' },
+      { mode: 'reflect', content: '[{"task_completed":false,"should_continue":true,"next_action_plan":"尝试向下滚动","reason":"页面上方没有变化"}]' },
+      { mode: 'fast', content: 'scroll 500 400 0 500\n' },
+      { mode: 'fast', content: 'done "已完成滚动"\n' },
+      { mode: 'reflect', content: '[{"task_completed":true,"should_continue":false,"next_action_plan":null}]' },
+    ]);
+    await s.runtime.submit('帮我向上滑动屏幕');
+    expect(s.report.mock.calls.some(([update]) => update.phase === 'error')).toBe(false);
+    expect(s.report.mock.calls.some(([update]) => update.feedback === '已完成')).toBe(true);
+    expect(s.execute).toHaveBeenCalledTimes(3);
+    expect(s.slow).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses plain-text slow guidance as the next plan instead of failing as a non-object review', async () => {
+    const s = integration();
+    scripted([
+      { mode: 'fast', content: 'click 100 200\n' },
+      { mode: 'fast', content: 'done "review"\n' },
+      { mode: 'reflect', content: '当前页面没有变化，改为尝试滚动页面。' },
+      { mode: 'fast', content: 'done "ready"\n' },
+      { mode: 'reflect', content: complete },
+    ]);
+    await s.runtime.submit('确认设置');
+    expect(s.report.mock.calls.some(([update]) => update.phase === 'error')).toBe(false);
+    expect(s.report.mock.calls.some(([update]) => update.feedback === '已完成')).toBe(true);
+    expect(serialized(requests()[3]!.messages)).toContain('后续计划：当前页面没有变化，改为尝试滚动页面。');
+  });
+
+  it('parses timestamp-prefixed fast lines and neutralizes timestamped JSON without erroring', async () => {
+    const s = integration();
+    scripted([{ mode: 'fast', content: '[2026-12-27T17:09:30.179Z] say "我看到了"\n' }]);
+    await s.runtime.submit('看看屏幕');
+    expect(s.report.mock.calls.filter(([update]) => update.assistant === '我看到了')).toHaveLength(1);
+    expect(s.report.mock.calls.some(([update]) => update.phase === 'error')).toBe(false);
+
+    scripted([{ mode: 'fast', content: '[2026-12-27T17:09:31.000Z] [{"task_completed":false,"should_continue":true,"next_action_plan":"x"}]\n' }]);
+    await s.runtime.submit('再做一次');
+    expect(s.report.mock.calls.filter(([update]) => update.assistant === '我这边回复格式出了点问题，请再说一次。')).toHaveLength(1);
+    expect(s.report.mock.calls.some(([update]) => update.phase === 'error')).toBe(false);
+  });
+
   it.each([
-    { task_completed: true, should_continue: false, next_action_plan: '', extra: 'not allowed' },
     { task_completed: true, should_continue: true, next_action_plan: 'click 100 200' },
     { task_completed: false, should_continue: true },
     { task_completed: 'true', should_continue: false, next_action_plan: '' },
-  ])('reflection must contain exactly the three valid fields and not silently complete: %j', async (invalid) => {
+  ])('reflection rejects contradictory or non-contract values: %j', async (invalid) => {
     const s = integration();
     scripted([{ mode: 'fast', content: 'click 100 200\n' }, { mode: 'fast', content: 'done "review"\n' }, { mode: 'reflect', content: JSON.stringify(invalid) }]);
     await s.runtime.submit('确认设置');

@@ -19,14 +19,45 @@ function assertLive(signal: AbortSignal): void {
   if (signal.aborted) throw new DOMException('当前请求已停止', 'AbortError');
 }
 
+const TIMESTAMP_PREFIX = /^\[\d{4}-\d{2}-\d{2}[T ][^\]]+\]\s*/;
+const reviewObject = (value: unknown): Record<string, unknown> | null => (
+  value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
+);
+
+function extractReview(raw: string): Record<string, unknown> {
+  const text = raw.trim().replace(TIMESTAMP_PREFIX, '').trim();
+  const candidates: string[] = [];
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced?.[1]) candidates.push(fenced[1].trim());
+  candidates.push(text);
+  const first = text.indexOf('{');
+  const last = text.lastIndexOf('}');
+  if (first >= 0 && last > first) candidates.push(text.slice(first, last + 1));
+  for (const candidate of candidates) {
+    try {
+      const value: unknown = JSON.parse(candidate);
+      const object = Array.isArray(value)
+        ? [...(value as readonly unknown[])].reverse().map(reviewObject).find((item): item is Record<string, unknown> => item !== null)
+        : reviewObject(value);
+      if (object) return object;
+    } catch { /* try the next candidate */ }
+  }
+  throw new Error('验收结果不是对象');
+}
+
 function parseReview(raw: string): { complete: boolean; resume: boolean; plan: string } {
-  const value: unknown = JSON.parse(raw.trim().replace(/^```(?:json)?\s*|\s*```$/gi, ''));
-  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 3) throw new Error('验收结果不是对象');
-  const { task_completed: complete, should_continue: resume, next_action_plan: plan } = value as Record<string, unknown>;
-  if (typeof complete !== 'boolean' || typeof resume !== 'boolean' || typeof plan !== 'string' || (complete && resume) || (resume && !plan.trim())) {
+  const record = extractReview(raw);
+  // Extra metadata from the model is harmless; only the three contract fields matter.
+  const complete = record.task_completed;
+  const resume = record.should_continue;
+  const rawPlan = record.next_action_plan;
+  if (typeof complete !== 'boolean' || typeof resume !== 'boolean'
+    || (rawPlan !== undefined && rawPlan !== null && typeof rawPlan !== 'string')) {
     throw new Error('验收结果不完整或互相矛盾');
   }
-  return { complete, resume, plan: plan.trim() };
+  const plan = typeof rawPlan === 'string' ? rawPlan.trim() : '';
+  if ((complete && resume) || (resume && !plan)) throw new Error('验收结果不完整或互相矛盾');
+  return { complete, resume, plan };
 }
 
 const FORMAT_ERROR = /^不支持的 (?:动作格式|命令：)/;
@@ -34,7 +65,7 @@ const FORMAT_FALLBACK_SPEECH = '我这边回复格式出了点问题，请再说
 
 /** Recover a fast reply whose raw text was not a valid command line. */
 function recoverFastSpeech(raw: string): string | null {
-  let text = raw.trim();
+  let text = raw.trim().replace(/^\[\d{4}-\d{2}-\d{2}[T ][^\]]+\]\s*/gm, '');
   if (!text) return null;
   text = text.replace(/^```(?:json|say|text)?\s*/i, '').replace(/\s*```$/, '').trim();
   if (!text) return null;
@@ -131,7 +162,7 @@ export class ActionDialogue {
       source === 'partial' ? `用户尚未说完：${goal}。不明确就 noop，不得提交、输入或点击。` :
         source === 'watch' ? `监看事件（${this.watchArmed ? this.watchGoal : '无未完成的操作目标'}）：${input.note ?? ''}。只根据仍未兑现的用户要求处理，不重复已完成目标，其他情况 noop。` :
           `当前用户目标：${goal}。第 ${step} 轮。${input.note ?? ''}`,
-      '返回界面操作。pen/marker/circle/ellipse/label/clear 是零点击覆盖层标注（不改变界面），可连续输出多行，不算界面操作；其他界面动作一次一条。回答用 say，结束用 done。不要输出代码块。',
+      '返回界面操作。pen/marker/circle/ellipse/label/clear 是零点击覆盖层标注（不改变界面），可连续输出多行，不算界面操作；其他界面动作一次一条。回答用 say，结束用 done。只输出动作命令行；不要输出 JSON、数组、时间戳前缀、代码块、分析或计划文字。',
     ].join('\n');
     if (!temporary) {
       this.memory.appendUser(request, frames);
@@ -288,7 +319,17 @@ export class ActionDialogue {
         assertLive(signal);
       }
       const raw = reply.content ?? '';
-      const { complete, resume, plan } = parseReview(raw);
+      let parsed: { complete: boolean; resume: boolean; plan: string };
+      try {
+        parsed = parseReview(raw);
+      } catch (error) {
+        // A slow brain that answers in plain prose still gives a usable next-step hint;
+        // only malformed JSON-shaped replies are treated as contract errors.
+        const plain = raw.trim();
+        if (!plain || /[{[]/.test(plain)) throw error;
+        parsed = { complete: false, resume: true, plan: plain.slice(0, 800) };
+      }
+      const { complete, resume, plan } = parsed;
       this.memory.appendAssistant(raw);
       this.history?.append({ kind: 'reflect_assistant', text: raw });
       this.schedulePrefill();

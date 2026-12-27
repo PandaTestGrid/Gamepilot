@@ -8,7 +8,7 @@ import { SpeechDispatch } from '@/lib/ai/speech-dispatch';
 import { devicePlatform } from '@/lib/ai/live-device-tools';
 import { deviceCommand } from '@/lib/ai/device-command';
 import { useDryRunStore } from '@/stores/dryRun.store';
-import { speakReply, stopSpeaking } from '@/lib/voice/tts';
+import { isSpeaking, speakReply, stopSpeaking } from '@/lib/voice/tts';
 import { LiveTaskRunner, taskCommand } from '@/lib/ai/live-task-runner';
 import { ensureAutomationConsent } from '@/lib/ai/automation-consent';
 import { redactSecrets } from '@/lib/ai/redact';
@@ -58,6 +58,17 @@ let setup: AbortController | null = null;
 let startPending: Promise<void> | null = null;
 let attachMicrophone: (() => Promise<void>) | null = null;
 let detach: Array<() => void> = [];
+// HTTP simplex is half-duplex: while the AI speaks (and briefly after), the microphone must
+// not transcribe the speaker output as a new user instruction (echo / self-trigger loop).
+let echoGuardUntil = 0;
+
+function echoGuarded(): boolean {
+  if (isSpeaking()) {
+    echoGuardUntil = Date.now() + 350;
+    return true;
+  }
+  return Date.now() < echoGuardUntil;
+}
 
 function failure(error: unknown): string {
   return redactSecrets(error instanceof Error ? error.message : String(error), useAiModelsStore.getState().models.map((model) => model.apiKey));
@@ -68,7 +79,13 @@ function report(update: AutomationUpdate): void {
   useHttpAutomationStore.setState((state) => ({ ...patch,
     ...(assistant ? { transcript: [...state.transcript, { role: 'assistant' as const, text: assistant }] } : {}),
   }));
-  if (assistant && useVoiceStore.getState().speakReplies) speakReply(assistant, useVoiceStore.getState().language);
+  if (assistant) {
+    speech?.interrupt();
+    if (useVoiceStore.getState().speakReplies) {
+      echoGuardUntil = Date.now() + 350;
+      speakReply(assistant, useVoiceStore.getState().language);
+    }
+  }
   if (slow === 'thinking') useDualBrainStore.getState().setThinking();
   else if (slow) useDualBrainStore.getState().setResult(slow.decision, slow.nextStep || slow.reason);
 }
@@ -178,6 +195,7 @@ export const useHttpAutomationStore = create<HttpAutomationState>((set, get) => 
         report: (update) => { if (current()) report(update); },
         history: archive,
       });
+      echoGuardUntil = 0;
       set({ active: true, sessionId, phase: 'listening', feedback: null, activity: null, transcript: [] });
       useDualBrainStore.getState().beginSession(sessionId);
       speech = new SpeechDispatch(runtime, (text) => { if (current()) get().submit(text); });
@@ -218,12 +236,12 @@ export const useHttpAutomationStore = create<HttpAutomationState>((set, get) => 
             return cleanTranscript(result.text);
           },
           onUpdate: (caption) => {
-            if (!current()) return;
+            if (!current() || echoGuarded()) return;
             set({ liveText: caption.final ? '' : caption.text });
             speech?.update(caption, useVoiceStore.getState().early !== 'off');
           },
         });
-        const opened = await startVoiceRecording({ streamOnly: true, onAudio: (samples, rate) => { if (current()) captions?.observe(samples, rate); } });
+        const opened = await startVoiceRecording({ streamOnly: true, onAudio: (samples, rate) => { if (current() && !echoGuarded()) captions?.observe(samples, rate); } });
         if (!current()) { opened.cancel(); return; }
         mic = opened;
         set({ listening: true, analyser: opened.analyser });
@@ -251,10 +269,11 @@ export const useHttpAutomationStore = create<HttpAutomationState>((set, get) => 
     useDualBrainStore.getState().setResult('none', '');
     void runtime.submit(text).catch((error: unknown) => set({ feedback: failure(error), phase: 'error' }));
   },
-  pause: () => { speech?.interrupt(); stopSpeaking(); runtime?.pause(); },
+  pause: () => { speech?.interrupt(); stopSpeaking(); echoGuardUntil = 0; runtime?.pause(); },
   resume: () => { void runtime?.resume().catch((error: unknown) => set({ feedback: failure(error) })); },
   stop: async () => {
     generation++;
+    echoGuardUntil = 0;
     setup?.abort(); setup = null;
     attachMicrophone = null;
     openingMic = null;

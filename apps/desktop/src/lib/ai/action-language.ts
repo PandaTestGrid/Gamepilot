@@ -37,7 +37,7 @@ function stripComment(line: string): string {
 
 function clean(raw: string): string {
   if (raw.length > MAX_LINE || /[\r\n\0]/.test(raw)) throw new Error('动作必须是有界的单行命令');
-  let line = raw.trim().replace(/[“”„]/g, '"').replace(/[‘’]/g, "'");
+  let line = raw.trim().replace(/^\[\d{4}-\d{2}-\d{2}[T ][^\]]+\]\s*/, '').replace(/[“”„]/g, '"').replace(/[‘’]/g, "'");
   if (!line || line.startsWith('#') || /^```(?:\w+)?$/.test(line)) return '';
   line = line.replace(/^(?:[-*•>]\s+|\d+[.)]\s+)/, '').trim();
   line = stripComment(line).trim();
