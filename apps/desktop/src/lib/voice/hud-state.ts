@@ -56,7 +56,7 @@ export interface VoiceHudSnapshot {
   readonly notice: string;
   /** Overlay chrome preferences (captions, ink drawer, drawing mode, palette). */
   readonly settings: VoiceHudSettings;
-  /** Latest live dialogue utterance for the left-side conversation bubble. */
+  /** Latest live dialogue utterance: shown in the bubble when enabled, or in the bar input when the bubble is off. */
   readonly bubble: VoiceHudBubble | null;
   /** AI-drawn screen marks (pixel coords relative to the ink overlay). */
   readonly aiInk: readonly AiInkMark[];
@@ -256,7 +256,7 @@ export function buildVoiceHudSnapshot(
       device: desktopBadge(device),
       notice: clip(notice, 300),
       settings,
-      bubble: settings.bubbleEnabled ? bubble : null,
+      bubble,
       aiInk,
     };
   }
@@ -280,7 +280,7 @@ export function buildVoiceHudSnapshot(
       device: desktopBadge(device),
       notice: clip(notice, 300),
       settings,
-      bubble: settings.bubbleEnabled ? bubble : null,
+      bubble,
       aiInk,
     };
   }
@@ -310,7 +310,7 @@ export function buildVoiceHudSnapshot(
       device: desktopBadge(device),
       notice: clip(notice, 300),
       settings,
-      bubble: settings.bubbleEnabled ? bubble : null,
+      bubble,
       aiInk,
     };
   }

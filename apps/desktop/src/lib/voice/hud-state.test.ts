@@ -97,7 +97,7 @@ describe('语音画面浮层状态', () => {
     });
   });
 
-  it('关闭对话气泡时快照不再携带气泡内容，语音字幕仍保留', () => {
+  it('关闭对话气泡时快照仍保留最新对话供输入框显示，语音字幕仍保留', () => {
     const snapshot = buildVoiceHudSnapshot(
       sources({
         live: {
@@ -116,7 +116,7 @@ describe('语音画面浮层状态', () => {
       }),
       { ...DEFAULT_VOICE_HUD_SETTINGS, bubbleEnabled: false },
     );
-    expect(snapshot.bubble).toBeNull();
+    expect(snapshot.bubble).toEqual({ role: 'assistant', text: '好的' });
     expect(snapshot.caption).toBe('好的');
     expect(snapshot.settings.bubbleEnabled).toBe(false);
   });

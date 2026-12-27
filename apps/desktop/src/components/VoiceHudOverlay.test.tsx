@@ -145,6 +145,31 @@ describe('语音画面浮层', () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
+  it('关闭对话气泡后最新对话回退到输入框；打开气泡时输入框仍显示字幕/任务', () => {
+    render(<VoiceHudOverlay />);
+    const input = screen.getByTestId('voice-hud-input');
+    sendState({
+      task: '打开设置', caption: '好的', status: '正在听', stop: 'none', listening: true,
+      bubble: { role: 'user', text: '帮我打开设置' },
+      settings: { ...DEFAULT_VOICE_HUD_SETTINGS, bubbleEnabled: false },
+    });
+    expect(input).toHaveAttribute('placeholder', '帮我打开设置');
+    expect(screen.getByTestId('voice-hud-caption')).toHaveTextContent('帮我打开设置');
+
+    sendState({
+      bubble: { role: 'assistant', text: '已找到设置' },
+      settings: { ...DEFAULT_VOICE_HUD_SETTINGS, bubbleEnabled: false },
+    });
+    expect(input).toHaveAttribute('placeholder', '已找到设置');
+
+    sendState({
+      task: '打开设置', caption: '好的', status: '正在听', stop: 'none', listening: true,
+      bubble: { role: 'user', text: '帮我打开设置' },
+      settings: { ...DEFAULT_VOICE_HUD_SETTINGS, bubbleEnabled: true },
+    });
+    expect(input).toHaveAttribute('placeholder', '好的');
+  });
+
   it('Esc 关闭浮层；抽屉打开时 Esc 先收起抽屉', () => {
     render(<VoiceHudOverlay />);
     sendState();

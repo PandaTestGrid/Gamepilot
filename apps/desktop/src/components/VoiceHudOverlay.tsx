@@ -146,7 +146,10 @@ export function VoiceHudOverlay({
   };
 
   const errorText = (notice || snapshot.notice).trim();
-  const content = errorText || snapshot.caption || snapshot.task || (snapshot.active ? snapshot.status : '');
+  // With the dialogue bubble switched off, the latest utterance/reply moves into this
+  // same input row instead of disappearing; with the bubble on, captions/tasks stay here.
+  const dialogueText = snapshot.settings.bubbleEnabled ? '' : (snapshot.bubble?.text ?? '');
+  const content = errorText || dialogueText || snapshot.caption || snapshot.task || (snapshot.active ? snapshot.status : '');
   const placeholder = content || '输入指令，或直接说话…';
   const hiddenMessage = content || (snapshot.active ? snapshot.status : '等待语音指令');
   const badge = badgeOf(snapshot, errorText);

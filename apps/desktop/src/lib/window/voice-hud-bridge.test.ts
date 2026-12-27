@@ -337,10 +337,12 @@ describe('语音浮层主窗口桥', () => {
     }
   });
 
-  it('关闭对话气泡开关会隐藏气泡并记住偏好，重新打开按最新对话恢复', async () => {
-    const stop = startVoiceHudBridge();
+  it('关闭对话气泡开关会隐藏气泡并把最新对话留在快照给输入框；不自动消失，打开后恢复气泡', async () => {
+    const stop = startVoiceHudBridge({ bubbleTtlMs: { user: 300, assistant: 300 } });
     try {
       const overlay = new FakeChannel(VOICE_HUD_CHANNEL);
+      const latestState = (): { snapshot: { bubble: { role: string; text: string } | null; settings: { bubbleEnabled: boolean } } } =>
+        [...FakeChannel.posted].reverse().find((message) => (message as { kind?: string }).kind === 'state') as { snapshot: { bubble: { role: string; text: string } | null; settings: { bubbleEnabled: boolean } } };
       useVoiceHudStore.getState().setVisible(true);
       await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_hud_open', { drawer: false }));
       useLiveVideoStore.setState({
@@ -356,20 +358,23 @@ describe('语音浮层主窗口桥', () => {
       await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_bubble_hide'));
       await vi.waitFor(() => expect(FakeChannel.posted).toContainEqual({ kind: 'ack', id: 'bubble-off', ok: true }));
       await vi.waitFor(() => {
-        const latest = [...FakeChannel.posted].reverse().find((message) => (message as { kind?: string }).kind === 'state') as { snapshot: { bubble: unknown; settings: { bubbleEnabled: boolean } } };
-        expect(latest.snapshot.bubble).toBeNull();
-        expect(latest.snapshot.settings.bubbleEnabled).toBe(false);
+        expect(latestState().snapshot.bubble).toEqual({ role: 'user', text: '帮我打开设置' });
+        expect(latestState().snapshot.settings.bubbleEnabled).toBe(false);
       });
       expect(window.localStorage.getItem('gamepilot.voice-hud.bubble.v1')).toBe('0');
+
+      // While the bubble is off the dialogue stays in the snapshot (input fallback) and does not TTL away.
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      expect(mocks.invoke.mock.calls.filter(([command]) => command === 'voice_bubble_hide')).toHaveLength(1);
+      expect(latestState().snapshot.bubble).toEqual({ role: 'user', text: '帮我打开设置' });
       mocks.invoke.mockClear();
 
       overlay.postMessage({ kind: 'action', id: 'bubble-on', action: { type: 'toggle-bubble' } });
       await vi.waitFor(() => expect(useVoiceHudStore.getState().bubbleEnabled).toBe(true));
       await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_bubble_show'));
-      await vi.waitFor(() => {
-        const latest = [...FakeChannel.posted].reverse().find((message) => (message as { kind?: string }).kind === 'state') as { snapshot: { bubble: { text: string } | null } };
-        expect(latest.snapshot.bubble).toMatchObject({ role: 'user', text: '帮我打开设置' });
-      });
+      await vi.waitFor(() => expect(latestState().snapshot.bubble).toEqual({ role: 'user', text: '帮我打开设置' }));
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_bubble_hide'), { timeout: 1500 });
+      await vi.waitFor(() => expect(latestState().snapshot.bubble).toBeNull());
     } finally {
       stop();
     }

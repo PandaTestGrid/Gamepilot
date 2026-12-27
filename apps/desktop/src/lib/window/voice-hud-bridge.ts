@@ -190,10 +190,16 @@ export function startVoiceHudBridge(options: VoiceHudBridgeOptions = {}): () => 
   };
   const rawSnapshot = (): VoiceHudSnapshot => voiceHudSnapshot();
   const keyOf = (bubble: VoiceHudSnapshot['bubble']): string => (bubble ? `${bubble.role}:${bubble.text}` : '');
-  /** Hide an auto-dismissed bubble without changing the stores; a new utterance brings it back. */
+  /**
+   * Hide an auto-dismissed bubble without changing the stores; a new utterance brings it back.
+   * While the bubble switch is off the latest dialogue stays in the snapshot so the bar input
+   * can show it, and no auto-dismiss applies.
+   */
   const visibleSnapshot = (): VoiceHudSnapshot => {
     const snapshot = rawSnapshot();
-    if (snapshot.bubble && keyOf(snapshot.bubble) === dismissedBubbleKey) return { ...snapshot, bubble: null };
+    if (snapshot.settings.bubbleEnabled && snapshot.bubble && keyOf(snapshot.bubble) === dismissedBubbleKey) {
+      return { ...snapshot, bubble: null };
+    }
     return snapshot;
   };
 
@@ -225,7 +231,7 @@ export function startVoiceHudBridge(options: VoiceHudBridgeOptions = {}): () => 
   const applyBubble = async (): Promise<void> => {
     if (disposed) return;
     const state = useVoiceHudStore.getState();
-    const present = state.visible && visibleSnapshot().bubble !== null;
+    const present = state.visible && state.bubbleEnabled && visibleSnapshot().bubble !== null;
     const key = present ? '1' : '';
     if (key === bubbleApplied) return;
     bubbleApplied = key;
@@ -241,10 +247,12 @@ export function startVoiceHudBridge(options: VoiceHudBridgeOptions = {}): () => 
     const state = useVoiceHudStore.getState();
     const raw = rawSnapshot();
     const key = keyOf(raw.bubble);
-    if (!state.visible || !key) {
+    if (!state.visible || !state.bubbleEnabled || !key) {
       clearBubbleTimer();
       timedBubbleKey = '';
-      if (!key) dismissedBubbleKey = '';
+      // Turning the bubble switch off (or clearing the dialogue) also clears any dismissal,
+      // so re-enabling shows the current utterance and the bar input keeps showing it meanwhile.
+      if (!key || !state.bubbleEnabled) dismissedBubbleKey = '';
       return;
     }
     if (key === dismissedBubbleKey) {
