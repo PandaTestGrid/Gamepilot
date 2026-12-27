@@ -1,6 +1,7 @@
 /**
  * PC 本机窗口的「控制」连体按钮：左半开关画面控制（和移动端同一个 controlMode）；
- * 右半 ▾ 选控制方式：前台控制 SendInput / 后台控制 SendMessage / 桌面应用 UIA。
+ * 右半 ▾ 选控制方式：Windows 为前台控制 SendInput / 后台控制 SendMessage / 桌面应用 UIA；
+ * macOS 为前台控制 CGEventPost / 后台控制 CGEventPostToPid。
  * 换方式 = 按新 URI 重连这个窗口（和设备弹层「本机窗口」的输入方式同一套，立刻生效）。
  */
 import { Check, ChevronDown, MousePointerClick } from 'lucide-react';
@@ -12,10 +13,16 @@ import { cn } from '@/lib/utils';
 import { useSessionStore } from '@/stores/session.store';
 import { useUiStore } from '@/stores/ui.store';
 import {
+  isMacWindowUri,
+  macWindowPostModeFromUri,
   windowPostModeFromUri,
+  withMacWindowPostMode,
   withPostMode,
+  type MacWindowPostMode,
   type WindowPostMode,
 } from './window-post-mode';
+
+type ControlPostMode = WindowPostMode | MacWindowPostMode;
 
 const MODES: ReadonlyArray<{ readonly id: WindowPostMode; readonly label: string; readonly hint: string }> = [
   {
@@ -32,6 +39,23 @@ const MODES: ReadonlyArray<{ readonly id: WindowPostMode; readonly label: string
     id: 'desktop',
     label: '桌面应用',
     hint: '桌面应用优先用 UI Automation；没命中时临时激活窗口使用系统输入，完成后还原焦点',
+  },
+];
+
+const MAC_MODES: ReadonlyArray<{
+  readonly id: MacWindowPostMode;
+  readonly label: string;
+  readonly hint: string;
+}> = [
+  {
+    id: 'global',
+    label: '前台控制',
+    hint: '前台事件（CGEventPost）：会激活目标窗口并移动鼠标，结束后还原；最可靠',
+  },
+  {
+    id: 'pid',
+    label: '后台控制',
+    hint: '后台直投（CGEventPostToPid）：不移动鼠标、不抢焦点；部分 App 会忽略，点了没反应就换「前台控制」',
   },
 ];
 
@@ -52,7 +76,13 @@ export function PcControlSplitButton({
   const root = useRef<HTMLDivElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState({ top: 0, left: 0 });
-  const mode = windowPostModeFromUri(uri);
+  const mac = isMacWindowUri(uri);
+  const mode: ControlPostMode = mac ? macWindowPostModeFromUri(uri) : windowPostModeFromUri(uri);
+  const modes: ReadonlyArray<{
+    readonly id: ControlPostMode;
+    readonly label: string;
+    readonly hint: string;
+  }> = mac ? MAC_MODES : MODES;
 
   useDismissOnOutside(open, () => setOpen(false), [root, menu]);
 
@@ -73,10 +103,12 @@ export function PcControlSplitButton({
     return () => window.removeEventListener('resize', place);
   }, [open]);
 
-  const choose = (next: WindowPostMode): void => {
+  const choose = (next: ControlPostMode): void => {
     setOpen(false);
     if (next === mode || !connected) return;
-    const nextUri = withPostMode(uri, next);
+    const nextUri = mac
+      ? withMacWindowPostMode(uri, next as MacWindowPostMode)
+      : withPostMode(uri, next as WindowPostMode);
     // 先断开再连：post= 参数在建立会话时生效，旧会话不重连等于没改
     void disconnect(deviceId).then(() => connect(deviceId, nextUri));
   };
@@ -124,7 +156,7 @@ export function PcControlSplitButton({
               style={position}
               className="fixed z-[60] w-[132px] rounded-sm border border-line bg-panel p-1 shadow-lg"
             >
-              {MODES.map((option) => {
+              {modes.map((option) => {
                 const selected = option.id === mode;
                 return (
                   <button

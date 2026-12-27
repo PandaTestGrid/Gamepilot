@@ -1091,5 +1091,29 @@ describe('按设备类型展示头部工具：移动端有键位映射，PC 本�
     expect(screen.getByRole('button', { name: '控制' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByRole('button', { name: '控制方式' })).toBeInTheDocument();
     expect(useKeyboardMapStore.getState().editing).toBe(false);
+
+    act(() => {
+      useDeviceStore.setState({
+        activeId: 'macos:1',
+        gridView: false,
+        devices: [
+          {
+            id: 'macos:1',
+            name: 'DeepSeek Harness',
+            uri: 'Mac:///?window=1',
+            kind: 'windows',
+            status: 'connected',
+            resolution: [1200, 800],
+            fps: 8,
+          },
+        ],
+      });
+    });
+
+    expect(screen.getByTestId('pc-control-split-button')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '控制方式' }));
+    expect(screen.getByRole('menuitemradio', { name: '前台控制' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitemradio', { name: '后台控制' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitemradio', { name: '桌面应用' })).toBeNull();
   });
 });

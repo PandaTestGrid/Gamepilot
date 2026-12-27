@@ -8,6 +8,8 @@
  *   - Windows 输入方式三档：**前台 SendInput**（可靠，会激活窗口）/
  *     **后台同步 SendMessage**（不抢焦点，先试它；游戏只认真实输入时用前台）/
  *     **桌面应用**（`strategy=uia`：优先 UIA 语义操作，不移动鼠标，没命中回退后台消息）；
+ *   - macOS 输入方式两档：**后台 `post=pid`**（CGEventPostToPid，不抢鼠标/焦点，部分 App 会忽略）/
+ *     **前台 `post=global`**（激活窗口并移动鼠标，结束后还原；点了没反应就换它）；
  *     `post=hybrid` / `cursor=1` 等进阶组合仍可手写 URI 使用，只是界面不再堆按钮；
  *   - 没有「屏幕录制」权限（macOS）时直接说明"抓到的是空白"并给出系统设置路径；
  *   - 手输句柄仍然保留（窗口列表有时抓不到某些 App / 窗口），win32 接受 `0x` 十六进制。
@@ -17,9 +19,16 @@ import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react
 
 import { windowList, windowPick, type WindowInfo, type WindowListResult } from '@/lib/rpc';
 import { cn } from '@/lib/utils';
-import { windowPostModeFromUri, withPostMode, type WindowPostMode } from './window-post-mode';
+import {
+  macWindowPostModeFromUri,
+  windowPostModeFromUri,
+  withMacWindowPostMode,
+  withPostMode,
+  type MacWindowPostMode,
+  type WindowPostMode,
+} from './window-post-mode';
 
-export { withPostMode, type WindowPostMode } from './window-post-mode';
+export { withMacWindowPostMode, withPostMode, type MacWindowPostMode, type WindowPostMode } from './window-post-mode';
 
 /** 输入方式的读写都在 `window-post-mode.ts`（设备弹层的输入方式与画面栏「控制」菜单共用）。 */
 export interface WindowListProps {
@@ -62,6 +71,7 @@ export function manualWindowTarget(
   platform: string,
   handle: number,
   mode: WindowPostMode,
+  macMode: MacWindowPostMode = 'pid',
 ): { deviceId: string; uri: string } {
   if (platform === 'win32') {
     return {
@@ -69,7 +79,10 @@ export function manualWindowTarget(
       uri: withPostMode(`Windows:///?hwnd=${handle}`, mode),
     };
   }
-  return { deviceId: `macos:${handle}`, uri: `Mac:///?window=${handle}` };
+  return {
+    deviceId: `macos:${handle}`,
+    uri: withMacWindowPostMode(`Mac:///?window=${handle}`, macMode),
+  };
 }
 
 /** 结果里的 `note` 优先；缺省时按平台给一句人话（权限 / 不可用 / 窗口数）。 */
@@ -107,12 +120,17 @@ export function WindowList({
   const [query, setQuery] = useState('');
   const [handle, setHandle] = useState('');
   const [pendingMode, setPostMode] = useState<WindowPostMode>('desktop');
+  const [pendingMacMode, setPendingMacMode] = useState<MacWindowPostMode>('pid');
   const boundUri =
     activeDeviceId?.startsWith('windows:') && connected.has(activeDeviceId) ? activeWindowUri : undefined;
   const postMode = boundUri ? windowPostModeFromUri(boundUri) : pendingMode;
+  const boundMacUri =
+    activeDeviceId?.startsWith('macos:') && connected.has(activeDeviceId) ? activeWindowUri : undefined;
+  const macMode = boundMacUri ? macWindowPostModeFromUri(boundMacUri) : pendingMacMode;
   const [picking, setPicking] = useState(false);
 
   const isWindows = platform === 'win32';
+  const isMac = platform === 'darwin';
   const canConnect = platform === 'win32' || platform === 'darwin';
   const manualHandle = parseHandleInput(handle);
 
@@ -173,14 +191,21 @@ export function WindowList({
 
   /** 行点击：已绑定 = 切过去；未绑定 = 用窗口自带的 deviceId/uri 绑定并连接。 */
   const connectRow = (item: WindowInfo): void => {
-    onConnect(item.deviceId, isWindows ? withPostMode(item.uri, postMode) : item.uri);
+    onConnect(
+      item.deviceId,
+      isWindows
+        ? withPostMode(item.uri, postMode)
+        : isMac
+          ? withMacWindowPostMode(item.uri, macMode)
+          : item.uri,
+    );
   };
 
   const connectManual = (): void => {
     if (manualHandle === null || !canConnect) {
       return;
     }
-    const target = manualWindowTarget(platform, manualHandle, postMode);
+    const target = manualWindowTarget(platform, manualHandle, postMode, macMode);
     onConnect(target.deviceId, target.uri);
   };
 
@@ -200,6 +225,14 @@ export function WindowList({
     }
   };
 
+  const selectMacMode = (mode: MacWindowPostMode): void => {
+    setPendingMacMode(mode);
+    if (!isMac || !activeDeviceId || !connected.has(activeDeviceId) || !activeWindowUri) {
+      return;
+    }
+    onReconnect?.(activeDeviceId, withMacWindowPostMode(activeWindowUri, mode));
+  };
+
   /** 在屏幕上直接点一个窗口：引擎轮询全局左键，命中后返回窗口 → 直接连接。 */
   const pickOnScreen = (): void => {
     if (picking || !canConnect) {
@@ -211,7 +244,14 @@ export function WindowList({
       .then((result) => {
         const picked = result.window;
         if (picked) {
-          onConnect(picked.deviceId, isWindows ? withPostMode(picked.uri, postMode) : picked.uri);
+          onConnect(
+            picked.deviceId,
+            isWindows
+              ? withPostMode(picked.uri, postMode)
+              : isMac
+                ? withMacWindowPostMode(picked.uri, macMode)
+                : picked.uri,
+          );
         }
         setNote(result.note);
       })
@@ -357,44 +397,75 @@ export function WindowList({
             连接
           </button>
           <span className="flex-1" />
-          {isWindows && (
+          {(isWindows || isMac) && (
             <div role="group" aria-label="输入方式" className="flex shrink-0 items-center gap-0.5">
-              <button
-                type="button"
-                aria-pressed={postMode === 'global'}
-                onClick={() => selectMode('global')}
-                title="前台输入（SendInput）：最可靠，但会激活目标窗口、抢鼠标/焦点"
-                className={cn(
-                  'h-5 rounded-sm px-1.5 text-badge',
-                  postMode === 'global' ? 'bg-active text-fg' : 'text-dim hover:bg-raised',
-                )}
-              >
-                前台
-              </button>
-              <button
-                type="button"
-                aria-pressed={postMode === 'sync'}
-                onClick={() => selectMode('sync')}
-                title="后台同步消息（SendMessage）：不激活窗口、不抢焦点；游戏没反应就换「前台」"
-                className={cn(
-                  'h-5 rounded-sm px-1.5 text-badge',
-                  postMode === 'sync' ? 'bg-active text-fg' : 'text-dim hover:bg-raised',
-                )}
-              >
-                后台
-              </button>
-              <button
-                type="button"
-                aria-pressed={postMode === 'desktop'}
-                onClick={() => selectMode('desktop')}
-                title="桌面应用优先用 UI Automation；没命中时临时激活窗口使用系统输入，完成后还原焦点"
-                className={cn(
-                  'h-5 rounded-sm px-1.5 text-badge',
-                  postMode === 'desktop' ? 'bg-active text-fg' : 'text-dim hover:bg-raised',
-                )}
-              >
-                桌面应用
-              </button>
+              {isMac ? (
+                <>
+                  <button
+                    type="button"
+                    aria-pressed={macMode === 'global'}
+                    onClick={() => selectMacMode('global')}
+                    title="前台控制（CGEventPost）：会激活目标窗口并移动鼠标，结束后还原；点了没反应就换它"
+                    className={cn(
+                      'h-5 rounded-sm px-1.5 text-badge',
+                      macMode === 'global' ? 'bg-active text-fg' : 'text-dim hover:bg-raised',
+                    )}
+                  >
+                    前台
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={macMode === 'pid'}
+                    onClick={() => selectMacMode('pid')}
+                    title="后台控制（CGEventPostToPid）：不移动鼠标、不抢焦点；部分 App 会忽略"
+                    className={cn(
+                      'h-5 rounded-sm px-1.5 text-badge',
+                      macMode === 'pid' ? 'bg-active text-fg' : 'text-dim hover:bg-raised',
+                    )}
+                  >
+                    后台
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    aria-pressed={postMode === 'global'}
+                    onClick={() => selectMode('global')}
+                    title="前台输入（SendInput）：最可靠，但会激活目标窗口、抢鼠标/焦点"
+                    className={cn(
+                      'h-5 rounded-sm px-1.5 text-badge',
+                      postMode === 'global' ? 'bg-active text-fg' : 'text-dim hover:bg-raised',
+                    )}
+                  >
+                    前台
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={postMode === 'sync'}
+                    onClick={() => selectMode('sync')}
+                    title="后台同步消息（SendMessage）：不激活窗口、不抢焦点；游戏没反应就换「前台」"
+                    className={cn(
+                      'h-5 rounded-sm px-1.5 text-badge',
+                      postMode === 'sync' ? 'bg-active text-fg' : 'text-dim hover:bg-raised',
+                    )}
+                  >
+                    后台
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={postMode === 'desktop'}
+                    onClick={() => selectMode('desktop')}
+                    title="桌面应用优先用 UI Automation；没命中时临时激活窗口使用系统输入，完成后还原焦点"
+                    className={cn(
+                      'h-5 rounded-sm px-1.5 text-badge',
+                      postMode === 'desktop' ? 'bg-active text-fg' : 'text-dim hover:bg-raised',
+                    )}
+                  >
+                    桌面应用
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>
@@ -406,7 +477,11 @@ export function WindowList({
                 : postMode === 'desktop'
                   ? '桌面应用：优先 UI Automation；没命中时临时激活窗口输入并还原焦点'
                   : '后台同步：不激活窗口、不抢焦点；游戏没反应就换「前台」'
-              : '抓的是这个窗口的画面；句柄会随窗口重开而变，重新挑一个即可'}
+              : isMac
+                ? macMode === 'global'
+                  ? '前台：会激活目标窗口并移动鼠标，结束后还原'
+                  : '后台：不移动鼠标、不抢焦点；点不动就换「前台」'
+                : '抓的是这个窗口的画面；句柄会随窗口重开而变，重新挑一个即可'}
           </span>
         </div>
       </div>

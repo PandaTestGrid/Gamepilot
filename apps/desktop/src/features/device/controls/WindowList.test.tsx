@@ -272,3 +272,48 @@ describe('本机窗口选择器', () => {
     );
   });
 });
+
+describe('macOS 输入方式', () => {
+  beforeEach(() => {
+    vi.mocked(windowList).mockReset();
+    vi.mocked(windowPick).mockReset();
+  });
+
+  it('macOS：只有前台 / 后台两档；切前台后连接 URI 带 post=global', async () => {
+    const user = userEvent.setup();
+    const { connect } = setup(DARWIN_RESULT);
+
+    expect(await screen.findByText('Safari')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '后台' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByRole('button', { name: '桌面应用' })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '前台' }));
+    await user.click(screen.getByText('Safari').closest('button') as HTMLButtonElement);
+    expect(connect).toHaveBeenCalledWith('macos:89', 'Mac:///?window=89&post=global');
+  });
+
+  it('已绑定的 macOS 窗口切前台 = 就地重连，并按实际 URI 显示当前档位', async () => {
+    const user = userEvent.setup();
+    vi.mocked(windowList).mockResolvedValue(DARWIN_RESULT);
+    const onReconnect = vi.fn();
+    const view = (uri: string) => (
+      <WindowList
+        connected={new Set(['macos:89'])}
+        activeDeviceId="macos:89"
+        activeWindowUri={uri}
+        onConnect={vi.fn()}
+        onReconnect={onReconnect}
+        onActivate={vi.fn()}
+      />
+    );
+    const first = render(view('Mac:///?window=89'));
+    await user.click(await screen.findByRole('button', { name: '前台' }));
+    expect(onReconnect).toHaveBeenCalledWith('macos:89', 'Mac:///?window=89&post=global');
+    first.unmount();
+
+    render(view('Mac:///?window=89&post=global'));
+    expect(await screen.findByRole('button', { name: '前台', pressed: true })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '后台' }));
+    expect(onReconnect).toHaveBeenLastCalledWith('macos:89', 'Mac:///?window=89');
+  });
+});

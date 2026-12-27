@@ -72,3 +72,27 @@ describe('PC 本机窗口的「控制」连体按钮', () => {
     expect(connect).not.toHaveBeenCalled();
   });
 });
+describe('macOS 本机窗口的控制方式', () => {
+  it('菜单只有前台控制 / 后台控制，默认 pid 勾选后台；选前台按 Mac URI 重连', async () => {
+    render(<PcControlSplitButton deviceId="macos:89" uri="Mac:///?window=89" connected />);
+    fireEvent.click(screen.getByRole('button', { name: '控制方式' }));
+    const menu = screen.getByRole('menu', { name: '控制方式' });
+    const options = within(menu).getAllByRole('menuitemradio');
+    expect(options.map((item) => item.textContent?.trim())).toEqual(['前台控制', '后台控制']);
+    expect(within(menu).getByRole('menuitemradio', { name: '后台控制' })).toHaveAttribute('aria-checked', 'true');
+
+    fireEvent.click(within(menu).getByRole('menuitemradio', { name: '前台控制' }));
+    await waitFor(() =>
+      expect(connect).toHaveBeenCalledWith('macos:89', 'Mac:///?window=89&post=global'),
+    );
+    expect(disconnect).toHaveBeenCalledWith('macos:89');
+  });
+
+  it('前台切回后台去掉 post 参数', async () => {
+    render(<PcControlSplitButton deviceId="macos:89" uri="Mac:///?window=89&post=global" connected />);
+    fireEvent.click(screen.getByRole('button', { name: '控制方式' }));
+    expect(screen.getByRole('menuitemradio', { name: '前台控制' })).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(screen.getByRole('menuitemradio', { name: '后台控制' }));
+    await waitFor(() => expect(connect).toHaveBeenCalledWith('macos:89', 'Mac:///?window=89'));
+  });
+});

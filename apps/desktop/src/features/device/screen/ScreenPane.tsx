@@ -24,7 +24,7 @@ import { EmulatorDisplayTabs } from '@/features/device/controls/EmulatorDisplayT
 import { GridSplitButton } from '@/features/device/controls/GridSplitButton';
 import { MappingSplitButton } from '@/features/device/controls/MappingSplitButton';
 import { PcControlSplitButton } from '@/features/device/controls/PcControlSplitButton';
-import { isWindowsWindowUri } from '@/features/device/controls/window-post-mode';
+import { isMacWindowUri, isWindowsWindowUri } from '@/features/device/controls/window-post-mode';
 import { supportsKeyboardMapping } from '@/lib/device/device-kinds';
 import { gridColumnsFor } from '@/features/device/controls/grid-columns';
 import { navKeysFor, powerKeyFor } from '@/features/device/controls/nav-keys';
@@ -178,8 +178,9 @@ export function ScreenPane({
   const navigationActions = !bottomPane && device && navKeysFor(device.kind).length > 0 && (
     <ScreenToolGroup label="设备导航" floating={viewportTools}><DeviceControls deviceId={device.id} deviceName={device.name} kind={device.kind} variant="inline" /></ScreenToolGroup>
   );
-  // PC 本机窗口（Windows）：控制按钮带「前台控制 / 后台控制 / 桌面应用」选项，按所选投递方式重连；移动端仍是单个开关。
-  const hasPcControlModes = device?.kind === 'windows' && isWindowsWindowUri(device.uri);
+  // PC 本机窗口（Windows / macOS）：控制按钮带输入方式选项，按所选投递方式重连；移动端仍是单个开关。
+  const hasPcControlModes =
+    device?.kind === 'windows' && (isWindowsWindowUri(device.uri) || isMacWindowUri(device.uri));
   const controlActions = (
     <ScreenToolGroup label="画面控制" floating={viewportTools}>
       {hasPcControlModes && device ? (
