@@ -38,6 +38,8 @@ export interface VoiceRecorderOptions {
   /** 连续语音：说完静音超过 silenceEndMs 时回调一次（自动结束这一句） */
   readonly onSilenceEnd?: () => void;
   readonly silenceEndMs?: number;
+  /** 实时字幕：送入已重采样到 16 kHz 的音频块，不额外占用第二路麦克风 */
+  readonly onAudio?: (samples: Float32Array, sampleRate: number) => void;
 }
 
 type AudioContextCtor = typeof AudioContext;
@@ -116,6 +118,11 @@ export async function startVoiceRecording(options: VoiceRecorderOptions = {}): P
   processor.onaudioprocess = (event) => {
     const data = new Float32Array(event.inputBuffer.getChannelData(0));
     chunks.push(data);
+    if (options.onAudio) {
+      queueMicrotask(() => {
+        options.onAudio?.(resampleLinear(data, sourceRate, VOICE_SAMPLE_RATE), VOICE_SAMPLE_RATE);
+      });
+    }
     const frame = detector.push(frameDbfs(data), (data.length / sourceRate) * 1000);
     if (frame.pause) {
       queueMicrotask(() => options.onPause?.());

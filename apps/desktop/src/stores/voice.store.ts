@@ -6,6 +6,7 @@
  */
 import { create } from 'zustand';
 
+import { permissionAutoConfirms } from '@/lib/ai/agent-tool-permissions';
 import { ensureEgressConsent } from '@/lib/ai/egress-consent';
 import { recordTiming } from '@/lib/ai/latency';
 import { redactSecrets } from '@/lib/ai/redact';
@@ -21,6 +22,7 @@ import {
 } from '@/lib/voice/config';
 import { startVoiceRecording, type VoiceRecorder } from '@/lib/voice/recorder';
 import { cleanTranscript } from '@/lib/voice/transcript';
+import { startVoiceLiveCaptions, type VoiceLiveCaptionFeed } from '@/lib/voice/voice-live-captions';
 import { isSpeaking, speakReply, stopSpeaking } from '@/lib/voice/tts';
 import { useAiModelsStore } from '@/stores/aiModels.store';
 import { useChatStore } from '@/stores/chat.store';
@@ -77,6 +79,7 @@ interface VoiceState extends VoiceSettings {
   readonly transcribing: boolean;
   readonly continuous: boolean;
   readonly analyser: AnalyserNode | null;
+  readonly liveText: string;
   readonly setSettings: (patch: Partial<VoiceSettings>) => void;
   readonly startRecording: (options?: { readonly continuous?: boolean }) => Promise<void>;
   readonly stopRecordingAndSend: () => Promise<void>;
@@ -91,6 +94,7 @@ let session = 0;
 let starting = false;
 let maxTimer: ReturnType<typeof setTimeout> | null = null;
 let early: { promise: Promise<string> } | null = null;
+let liveCaptions: VoiceLiveCaptionFeed | null = null;
 let confirmAbort: AbortController | null = null;
 let continuousTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -139,6 +143,7 @@ export const useVoiceStore = create<VoiceState>()((set, get) => ({
   transcribing: false,
   continuous: false,
   analyser: null,
+  liveText: '',
 
   setSettings: (patch) => {
     const next = normalizeLocalSettings({
@@ -189,12 +194,27 @@ export const useVoiceStore = create<VoiceState>()((set, get) => ({
     const mine = ++session;
     starting = true;
     early = null;
+    liveCaptions?.stop();
+    liveCaptions = null;
+    set({ liveText: '' });
+    let captions: VoiceLiveCaptionFeed | null = null;
     try {
       const earlyEnabled =
         get().early === 'on' ||
         (get().early === 'auto' &&
           (resolved.config.protocol === 'local' || isLoopbackUrl(resolved.config.baseUrl)));
+      const liveAllowed =
+        resolved.config.protocol === 'local' ||
+        isLoopbackUrl(resolved.config.baseUrl) ||
+        permissionAutoConfirms(useChatStore.getState().permission);
+      captions = liveAllowed
+        ? startVoiceLiveCaptions(resolved.config, (text) => {
+            if (session === mine) set({ liveText: text });
+          })
+        : null;
+      liveCaptions = captions;
       const next = await startVoiceRecording({
+        ...(captions ? { onAudio: (samples, rate) => captions?.observe(samples, rate) } : {}),
         ...(earlyEnabled
           ? {
               onPause: () => {
@@ -234,6 +254,8 @@ export const useVoiceStore = create<VoiceState>()((set, get) => ({
       });
       if (session !== mine) {
         next.cancel();
+        captions?.stop();
+        if (liveCaptions === captions) liveCaptions = null;
         return;
       }
       recorder = next;
@@ -243,8 +265,11 @@ export const useVoiceStore = create<VoiceState>()((set, get) => ({
         void get().stopRecordingAndSend();
       }, MAX_RECORDING_MS);
     } catch (error) {
+      captions?.stop();
+      if (liveCaptions === captions) liveCaptions = null;
       if (session === mine) {
         toast(error instanceof Error ? error.message : String(error));
+        set({ liveText: '' });
         if (continuous) {
           set({ continuous: false });
         }
@@ -261,10 +286,15 @@ export const useVoiceStore = create<VoiceState>()((set, get) => ({
       // 开始录音还没完成就松键：作废这次启动（避免麦克风一直开着）。
       if (!get().recording && !get().transcribing) {
         session += 1;
+        liveCaptions?.stop();
+        liveCaptions = null;
+        set({ liveText: '' });
       }
       return;
     }
     recorder = null;
+    liveCaptions?.stop();
+    liveCaptions = null;
     const mine = ++session;
     set({ recording: false, transcribing: true, analyser: null });
     try {
@@ -389,7 +419,7 @@ export const useVoiceStore = create<VoiceState>()((set, get) => ({
       }
     } finally {
       if (session === mine) {
-        set({ transcribing: false });
+        set({ transcribing: false, liveText: '' });
         if (get().continuous) {
           scheduleContinuousResume();
         }
@@ -404,10 +434,12 @@ export const useVoiceStore = create<VoiceState>()((set, get) => ({
     confirmAbort?.abort();
     confirmAbort = null;
     early = null;
+    liveCaptions?.stop();
+    liveCaptions = null;
     const active = recorder;
     recorder = null;
     active?.cancel();
-    set({ recording: false, transcribing: false, analyser: null });
+    set({ recording: false, transcribing: false, analyser: null, liveText: '' });
   },
 
   toggleRecording: () => {
@@ -425,7 +457,7 @@ export const useVoiceStore = create<VoiceState>()((set, get) => ({
 
   toggleContinuous: () => {
     if (get().continuous) {
-      set({ continuous: false });
+      set({ continuous: false, liveText: '' });
       clearContinuousTimer();
       if (get().recording || get().transcribing) {
         get().cancelRecording();

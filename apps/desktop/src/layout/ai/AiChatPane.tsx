@@ -79,6 +79,7 @@ export function AiChatPane(): ReactNode {
   const setReasoningEffort = useAiModelsStore((state) => state.setReasoningEffort);
   const recording = useVoiceStore((state) => state.recording);
   const transcribing = useVoiceStore((state) => state.transcribing);
+  const liveText = useVoiceStore((state) => state.liveText);
   const finishListening = useVoiceStore((state) => state.stopRecordingAndSend);
   const dryRun = useDryRunStore((state) => state.enabled);
   const toggleDryRun = useDryRunStore((state) => state.toggle);
@@ -101,6 +102,8 @@ export function AiChatPane(): ReactNode {
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const addMenuRef = useRef<HTMLDivElement>(null);
   const voiceConversationActive = recording || transcribing || continuous;
+  const voiceListening = recording || transcribing;
+  const composerValue = voiceListening ? liveText : draft;
   const slash = useMemo(() => matchSlashToken(draft), [draft]);
   const slashCommands = useSlashCommands(pluginMode, dryRun);
   const slashMatches = useMemo(
@@ -462,10 +465,19 @@ export function AiChatPane(): ReactNode {
                 <textarea
                   ref={inputRef}
                   data-testid="ai-chat-input"
-                  value={draft}
+                  value={composerValue}
+                  readOnly={voiceListening}
                   onPaste={handlePaste}
                   rows={2}
-                  placeholder={pluginMode ? '描述要创建的插件…' : '发消息或创建任务，/ 调用指令'}
+                  placeholder={
+                    recording
+                      ? '正在听你说话…'
+                      : transcribing
+                        ? '识别中…'
+                        : pluginMode
+                          ? '描述要创建的插件…'
+                          : '发消息或创建任务，/ 调用指令'
+                  }
                   spellCheck={false}
                   aria-autocomplete="list"
                   aria-controls={menuOpen ? ADD_MENU_ID : undefined}
@@ -476,6 +488,7 @@ export function AiChatPane(): ReactNode {
                     if (addMenuOpen) setAddMenuOpen(false);
                   }}
                   onKeyDown={(event) => {
+                    if (voiceListening) return;
                     if (menuOpen && !addMenuOpen && !event.nativeEvent.isComposing) {
                       if (event.key === 'ArrowDown') {
                         event.preventDefault();
