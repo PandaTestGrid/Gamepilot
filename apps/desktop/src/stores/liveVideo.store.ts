@@ -24,6 +24,8 @@ import {
   type LiveTranscriptEntry,
 } from '@/lib/ai/live-transcript';
 import { setAiCursorOwner } from '@/lib/window/ai-cursor';
+import { compositeMarkupJpeg } from '@/lib/device/screen-markup';
+import { useScreenMarkupStore } from '@/stores/screenMarkup.store';
 import { useDryRunStore } from '@/stores/dryRun.store';
 import {
   base64ToPcmBytes,
@@ -200,6 +202,17 @@ async function currentFrameBase64(deviceId: string): Promise<string> {
     throw new Error(`读取当前设备画面失败：${messageOf(error)}`, { cause: error });
   }
   if (!image) throw new Error('当前设备没有画面帧');
+  if (!image.startsWith(JPEG_PREFIX) || image.length === JPEG_PREFIX.length) {
+    throw new Error('当前设备没有 JPEG 画面帧');
+  }
+  const strokes = useScreenMarkupStore.getState().strokes[deviceId] ?? [];
+  if (strokes.length) {
+    try {
+      image = await compositeMarkupJpeg(image, strokes);
+    } catch (error) {
+      devLog(`画面上标注合成失败：${messageOf(error)}`);
+    }
+  }
   if (!image.startsWith(JPEG_PREFIX) || image.length === JPEG_PREFIX.length) {
     throw new Error('当前设备没有 JPEG 画面帧');
   }

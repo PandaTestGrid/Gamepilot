@@ -30,6 +30,7 @@ import { gridColumnsFor } from '@/features/device/controls/grid-columns';
 import { navKeysFor, powerKeyFor } from '@/features/device/controls/nav-keys';
 import { RecordingHud } from '@/layout/recording/RecordingHud';
 import { RecordTools } from '@/features/device/record/RecordTools';
+import { ScreenMarkupTools } from './ScreenMarkupTools';
 import { DeviceTabs } from '@/layout/shell/DeviceTabs';
 import { SCREEN_LAYOUT } from '@/layout/shell/layout-specs';
 import { useLayoutGroup } from '@/layout/shell/useLayoutGroup';
@@ -290,8 +291,13 @@ export function ScreenPane({
       <RecordTools deviceId={activeId} />
     </ScreenToolGroup>
   ) : null;
+  const markupActions = device && !gridView ? (
+    <ScreenToolGroup label="画面标注" floating={viewportTools}>
+      <ScreenMarkupTools deviceId={device.id} />
+    </ScreenToolGroup>
+  ) : null;
   // 导航键从面板头挪到画面下方（手机底部那排键）；只有嵌入视口浮动工具时才留在顶部工具组里。
-  const primaryActions = <>{viewportTools ? navigationActions : null}{controlActions}{layoutActions}{recordActions}</>;
+  const primaryActions = <>{viewportTools ? navigationActions : null}{controlActions}{layoutActions}{recordActions}{markupActions}</>;
   const hasDeviceControls = !viewportTools && !bottomPane && Boolean(device) && navKeysFor(device!.kind).length > 0;
   // 单画面：导航键并入画面下方的帧信息栏（小号按钮）；多开：每块瓦片自己的脚栏里各带一份。
   const footerControls = hasDeviceControls ? (

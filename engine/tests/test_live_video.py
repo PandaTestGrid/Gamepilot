@@ -247,6 +247,7 @@ def test_default_prompt_sends_single_step_operations_to_duplex_tools() -> None:
     ios = _default_prompt("ios")
     assert "当前设备是 iOS 设备" in ios
     assert "ios_key" in ios
+    assert "圈注" in ios
 
 
 def test_invalid_tap_is_visible_without_dispatching_input() -> None:

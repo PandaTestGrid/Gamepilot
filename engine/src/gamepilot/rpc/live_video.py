@@ -53,6 +53,8 @@ def _default_prompt(device_kind: str = "") -> str:
         "电脑窗口（Windows/macOS）的鼠标滚轮用 mouse_scroll（direction 为 up/down）；"
         '右键点击用 tap_screen 并传 button="right"。'
         "只使用当前设备平台对应的工具。"
+        "画面上若有用户手绘的红色圈注/线条，是在指代他想操作的元素；"
+        "结合语音理解，先确认标注对应的目标，再直接操作。"
         f"{TAP_FORMAT}左右键都用 tap_screen，不把鼠标按键当作键盘按键。"
         "点击后等工具返回，再看新画面核对目标状态。"
         "发送成功或像素变化不代表目标达成。无变化、无法验证或报错时如实说明，先重新识别，禁止连续盲点。"

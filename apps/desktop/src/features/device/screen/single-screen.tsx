@@ -40,6 +40,7 @@ import { deviceControlHint } from '@/features/device/controls/device-control-hin
 import { CaptureRoiOverlay } from './CaptureRoiOverlay';
 import { DryRunOverlay } from './DryRunOverlay';
 import { AiScreenCursor } from './AiScreenCursor';
+import { ScreenMarkupOverlay } from './ScreenMarkupOverlay';
 import { useScreenPortalHostRef } from './screen-portal-host';
 
 const EMPTY_FLOW_STEPS: readonly FlowStep[] = [];
@@ -437,6 +438,7 @@ export function SingleScreen({
           {!capturePaused && <DetectionOverlay detections={detections} imageBox={imageBox} />}
           <DryRunOverlay deviceId={deviceId} imageBox={imageBox} />
           <AiScreenCursor deviceId={deviceId} imageBox={imageBox} />
+          <ScreenMarkupOverlay deviceId={deviceId} imageBox={imageBox} />
           {/* 录制态 / 框选小地图：十字准星 + 归一化坐标读数 */}
           {(recordMode !== 'off' || roiPickActive || Boolean(remoteRequest)) && pointer && (
             <>

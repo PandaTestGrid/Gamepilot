@@ -26,6 +26,7 @@ import { useDismissCaptureOnBlur } from '@/lib/hooks/use-dismiss-capture';
 import { readPaneQuery } from '@/lib/window/windows';
 import { startUiInteractionSync } from '@/lib/window/ui-interaction-sync';
 import { startAiCursorSync } from '@/lib/window/ai-cursor-sync';
+import { startScreenMarkupSync } from '@/lib/window/screen-markup-sync';
 import { flushWorkflowSaves } from '@/lib/workflow/workflow-save-flush';
 import { workflowRootKey } from '@/lib/workflow/workflow-root';
 import { connectedDevices, useDeviceStore } from '@/stores/device.store';
@@ -61,9 +62,11 @@ export function App(): ReactNode {
     }
     const stopInteraction = startUiInteractionSync();
     const stopCursor = startAiCursorSync(pane === 'screen');
+    const stopMarkup = startScreenMarkupSync();
     return () => {
       stopCursor();
       stopInteraction();
+      stopMarkup();
     };
   }, [pane]);
   useEffect(() => { if (!pane) return publishExtensionDeviceContext(); }, [pane]);
