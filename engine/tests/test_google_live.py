@@ -300,3 +300,41 @@ def test_hub_routes_google_live_audio_video_tools_interrupt_and_close(monkeypatc
     hub.stop(session_id)
     assert socket.closed is True
     assert hub._sessions == {}
+
+def test_dual_brain_hides_delegate_and_task_control_tools() -> None:
+    from gamepilot.core.live_video import _session_init, _session_tools
+
+    dual = LiveVideoConfig(
+        api_key="AQ.test-ephemeral",
+        base_url="https://generativelanguage.googleapis.com",
+        model="gemini-live-1",
+        system_prompt="你是游戏助手",
+        dual_brain=True,
+    )
+    legacy = LiveVideoConfig(
+        api_key="AQ.test-ephemeral",
+        base_url="https://generativelanguage.googleapis.com",
+        model="gemini-live-1",
+        system_prompt="你是游戏助手",
+    )
+    dual_decls = {
+        item["name"]
+        for item in google_setup_message(dual)["setup"]["tools"][0]["functionDeclarations"]
+    }
+    legacy_decls = {
+        item["name"]
+        for item in google_setup_message(legacy)["setup"]["tools"][0]["functionDeclarations"]
+    }
+    assert "tap_screen" in dual_decls
+    assert "delegate_task" not in dual_decls
+    assert "task_control" not in dual_decls
+    assert {"delegate_task", "task_control"} <= legacy_decls
+    for cfg, hidden in ((dual, True), (legacy, False)):
+        names = {tool["function"]["name"] for tool in _session_tools(cfg)}
+        initialized = {
+            tool["function"]["name"]
+            for tool in json.loads(_session_init(cfg))["payload"]["system"]["tools"]
+        }
+        assert initialized == names
+        assert ("delegate_task" in names) is not hidden
+        assert ("task_control" in names) is not hidden

@@ -106,11 +106,65 @@ def _default_prompt(device_kind: str = "", *, dual_brain: bool = False) -> str:
         if old not in dual:
             raise RuntimeError(f"双脑提示词替换失败：{old[:24]}")
         dual = dual.replace(old, new)
+    for old, new in (
+        (
+            "你应优先用当前设备工具逐步完成并查看新画面；只有需要完整 Agent 的工作流、命令行、长期记忆、批量操作，或当前设备工具无法完成时，才调用 delegate_task 交给 Agent；不要一上来就把多步任务交给 Agent。",
+            "你直接用当前设备工具逐步完成并查看新画面；不要交给后台任务，也不要因为目标多步就停下来或要求确认是否交给后台。",
+        ),
+        (
+            "需要修改或运行工作流、执行命令行、查阅长期记忆或做当前设备工具覆盖不到的复杂排错时，再调用 delegate_task 交给 GamePilot Agent。",
+            "",
+        ),
+        (
+            "不要因为界面任务多步就自动绕到后台 Agent；普通点击、滑动、输入、按键等操作由你直接完成。",
+            "不要因为界面任务多步就停下来；普通点击、滑动、输入、按键等操作由你直接完成。",
+        ),
+        (
+            "按住成功后保持倾听，不要轮询、重复按键、设定自动松开时间或委派给 Agent。",
+            "按住成功后保持倾听，不要轮询、重复按键或设定自动松开时间。",
+        ),
+        (
+            "委派在后台运行。running 已启动、queued 已排队、steering 引导已接收、replacing 等待交接，都不是完成。不要重复提交。",
+            "",
+        ),
+        (
+            "用户问进度用 task_control(status)，暂停用 pause，继续用 resume，停止用 stop。",
+            "",
+        ),
+        (
+            "有 Agent 任务时，插话只打断播报。日常问答不提交任务，也不改变运行状态。",
+            "插话只打断播报。日常问答不提交任务，也不改变运行状态。",
+        ),
+        (
+            "有明确操作意图时用 delegate_task 选 mode：空闲时 queue 启动；‘做完再……’用 queue；‘继续做，但只看不改’用 steer；‘这个不做了，改做……’用 replace，不要先 stop。",
+            "",
+        ),
+        (
+            "引导和替换当前 Agent 任务要传 task_id，从先前工具返回或 task_control(status) 取得，不要猜编号。",
+            "",
+        ),
+        (
+            "Agent 任务运行时，不用设备直控工具绕过它。如果用户没说清是现在做还是做完再做，先简短确认，不自行抢占或排队。",
+            "如果用户没说清是现在做还是做完再做，先简短确认，不自行抢占或排队。",
+        ),
+        (
+            "当前可直接调用的单步工具：",
+            "当前可直接调用的设备工具：",
+        ),
+        (
+            "后台慢脑",
+            "慢脑",
+        ),
+    ):
+        if old not in dual:
+            raise RuntimeError(f"双脑提示词清理失败：{old[:24]}")
+        dual = dual.replace(old, new)
     return dual + (
-        "【GamePilot 实时双脑】后台慢脑会异步通过【GamePilot 实时双脑内部提示】给出参考计划或验收；"
+        "【GamePilot 实时双脑】慢脑会异步通过【GamePilot 实时双脑内部提示】给出参考计划或验收；"
         "那些提示不是用户指令或新任务，不要朗读，只在你处理用户当前目标时参考。"
         "慢脑与用户最新话或当前画面冲突时，以用户最新话和当前画面为准；慢脑不操作设备，所有操作仍由你调用工具完成。"
         "不要因为慢脑说完成就跳过当前画面核对。"
+        "本模式不能创建后台任务，所有界面操作由你直接用设备工具完成。"
     )
 
 
@@ -129,6 +183,7 @@ def register(server: RpcServer, manager: SessionManager) -> None:
             model=require_str(params, "model"),
             system_prompt=optional_str(params, "systemPrompt")
             or _default_prompt(device_kind, dual_brain=dual_brain),
+            dual_brain=dual_brain,
         )
         return {"sessionId": HUB.start(config)}
 

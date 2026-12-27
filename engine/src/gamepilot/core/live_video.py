@@ -208,6 +208,20 @@ class LiveVideoConfig:
     base_url: str
     model: str
     system_prompt: str
+    dual_brain: bool = False
+
+
+_DUAL_BRAIN_HIDDEN_TOOLS = frozenset({"delegate_task", "task_control"})
+
+
+def _session_tools(config: LiveVideoConfig) -> list[dict[str, Any]]:
+    """Dual-brain fast brain acts directly; it cannot start or control background Agent tasks."""
+    if not config.dual_brain:
+        return _REALTIME_TOOLS
+    return [
+        tool for tool in _REALTIME_TOOLS
+        if tool.get("function", {}).get("name") not in _DUAL_BRAIN_HIDDEN_TOOLS
+    ]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -364,7 +378,7 @@ def _session_init(config: LiveVideoConfig) -> str:
                 "generate_audio": True,
                 "system": {
                     "segments": [{"kind": "text", "text": config.system_prompt}],
-                    "tools": _REALTIME_TOOLS,
+                    "tools": _session_tools(config),
                 },
                 "config": {"decoding_policy": "constrained_decoding"},
             },
@@ -779,6 +793,7 @@ class LiveVideoHub:
                 self._last_used.pop(victim_id, None)
                 evicted.append(victim)
             session_type = GoogleLiveSession if is_google_live(config.base_url) else LiveVideoSession
+            logger.info("实时双工会话启动: model=%s dual_brain=%s", config.model, config.dual_brain)
             session = session_type(config, self._emit, on_terminal=self._discard)
             self._sessions[session.id] = session
             self._last_used[session.id] = time.monotonic()

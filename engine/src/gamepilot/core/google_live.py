@@ -139,7 +139,7 @@ def google_function_declarations(tools: list[dict[str, Any]]) -> list[dict[str, 
 
 def google_setup_message(config: LiveVideoConfig) -> dict[str, Any]:
     # Imported lazily: live_video dispatches to this adapter and owns the shared provider-neutral tools.
-    from .live_video import _REALTIME_TOOLS
+    from .live_video import _session_tools
 
     model = config.model.strip()
     if not model.startswith("models/"):
@@ -159,7 +159,7 @@ def google_setup_message(config: LiveVideoConfig) -> dict[str, Any]:
                 # Real barge-in is confirmed by local speech recognition, never raw microphone energy.
                 "activityHandling": "NO_INTERRUPTION",
             },
-            "tools": [{"functionDeclarations": google_function_declarations(_REALTIME_TOOLS)}],
+            "tools": [{"functionDeclarations": google_function_declarations(_session_tools(config))}],
         }
     }
 

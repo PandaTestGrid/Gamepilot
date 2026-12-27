@@ -168,13 +168,16 @@ def test_duplex_prompt_distinguishes_playback_from_task_submission() -> None:
     assert "收到【GamePilot 后台任务结果】时，主动用语音简短转述实际结果" in prompt
 
 
-def test_dual_brain_prompt_prefers_direct_interface_actions_and_keeps_notices_internal() -> None:
+def test_dual_brain_prompt_removes_all_background_delegation() -> None:
     from gamepilot.rpc.live_video import _default_prompt
 
     dual = _default_prompt("windows", dual_brain=True)
-    assert "不要一上来就把多步任务交给 Agent" in dual
-    assert "普通点击、滑动、输入、按键等操作由你直接完成" in dual
-    assert "必须一开始就直接调用 delegate_task" not in dual
+    assert "不要交给后台任务" in dual
+    assert "当前可直接调用的设备工具" in dual
+    assert "本模式不能创建后台任务" in dual
+    assert "delegate_task" not in dual
+    assert "task_control" not in dual
+    assert "Agent" not in dual
     assert "【GamePilot 实时双脑内部提示】" in dual
     assert "不是用户指令或新任务" in dual
     legacy = _default_prompt("windows")
