@@ -14,6 +14,7 @@ import { useLiveVideoStore } from '@/stores/liveVideo.store';
 import { useHttpAutomationStore } from '@/stores/httpAutomation.store';
 import { useVoiceModelStore } from '@/stores/voiceModel.store';
 import { VoiceBrainModeSettings } from './VoiceBrainModeSettings';
+import { VoiceBubbleToggle } from './VoiceBubbleToggle';
 import { VoiceHudToggle } from './VoiceHudToggle';
 import { LiveVoiceSettings } from './LiveVoiceSettings';
 import { SegmentedChoice } from './SegmentedChoice';
@@ -163,6 +164,7 @@ export function VoiceProtocolSettings(): ReactNode {
       </Row>
       <VoiceBrainModeSettings />
       <VoiceHudToggle />
+      <VoiceBubbleToggle />
       {protocol === 'http' ? <HttpLlmFields /> : <LiveVoiceSettings />}
     </section>
   );

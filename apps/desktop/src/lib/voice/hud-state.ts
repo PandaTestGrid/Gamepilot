@@ -14,6 +14,8 @@ export type VoiceHudStop = 'none' | 'stop' | 'resume';
 export interface VoiceHudSettings {
   /** Route short assistant replies into the bar's inline caption; when off, show task/status only. */
   readonly captions: boolean;
+  /** Show the draggable live dialogue bubble; when off, only the bar remains. */
+  readonly bubbleEnabled: boolean;
   readonly drawerOpen: boolean;
   readonly inkEnabled: boolean;
   readonly inkTool: InkTool;
@@ -23,6 +25,7 @@ export interface VoiceHudSettings {
 
 export const DEFAULT_VOICE_HUD_SETTINGS: VoiceHudSettings = {
   captions: true,
+  bubbleEnabled: true,
   drawerOpen: false,
   inkEnabled: false,
   inkTool: DEFAULT_INK_TOOL,
@@ -134,7 +137,8 @@ export type VoiceHudAction =
   | { readonly type: 'set-ink-tool'; readonly tool: InkTool }
   | { readonly type: 'set-ink-color'; readonly color: string }
   | { readonly type: 'clear-ink' }
-  | { readonly type: 'toggle-captions' };
+  | { readonly type: 'toggle-captions' }
+  | { readonly type: 'toggle-bubble' };
 
 export type VoiceHudMessage =
   | { readonly kind: 'request' }
@@ -252,7 +256,7 @@ export function buildVoiceHudSnapshot(
       device: desktopBadge(device),
       notice: clip(notice, 300),
       settings,
-      bubble,
+      bubble: settings.bubbleEnabled ? bubble : null,
       aiInk,
     };
   }
@@ -276,7 +280,7 @@ export function buildVoiceHudSnapshot(
       device: desktopBadge(device),
       notice: clip(notice, 300),
       settings,
-      bubble,
+      bubble: settings.bubbleEnabled ? bubble : null,
       aiInk,
     };
   }
@@ -306,7 +310,7 @@ export function buildVoiceHudSnapshot(
       device: desktopBadge(device),
       notice: clip(notice, 300),
       settings,
-      bubble,
+      bubble: settings.bubbleEnabled ? bubble : null,
       aiInk,
     };
   }

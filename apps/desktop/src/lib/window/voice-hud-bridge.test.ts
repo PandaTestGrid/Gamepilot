@@ -76,7 +76,7 @@ function resetStores(): void {
     cancelRecording: vi.fn(),
   } as never);
   useVoiceHudStore.setState({
-    visible: false, captions: true, drawerOpen: false, inkEnabled: false,
+    visible: false, captions: true, bubbleEnabled: true, drawerOpen: false, inkEnabled: false,
     inkTool: 'pen', inkColor: 'red', hasInk: false,
   });
   useAiInkStore.getState().clear();
@@ -332,6 +332,44 @@ describe('语音浮层主窗口桥', () => {
       } as never);
       await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_bubble_show'));
       await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_bubble_hide'), { timeout: 1500 });
+    } finally {
+      stop();
+    }
+  });
+
+  it('关闭对话气泡开关会隐藏气泡并记住偏好，重新打开按最新对话恢复', async () => {
+    const stop = startVoiceHudBridge();
+    try {
+      const overlay = new FakeChannel(VOICE_HUD_CHANNEL);
+      useVoiceHudStore.getState().setVisible(true);
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_hud_open', { drawer: false }));
+      useLiveVideoStore.setState({
+        active: true, phase: 'listening', activity: null, feedback: null, error: null,
+        userText: '帮我打开设置', assistantText: '',
+        transcript: [{ id: 'u1', role: 'user', text: '帮我打开设置', final: true }],
+      } as never);
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_bubble_show'));
+      mocks.invoke.mockClear();
+
+      overlay.postMessage({ kind: 'action', id: 'bubble-off', action: { type: 'toggle-bubble' } });
+      await vi.waitFor(() => expect(useVoiceHudStore.getState().bubbleEnabled).toBe(false));
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_bubble_hide'));
+      await vi.waitFor(() => expect(FakeChannel.posted).toContainEqual({ kind: 'ack', id: 'bubble-off', ok: true }));
+      await vi.waitFor(() => {
+        const latest = [...FakeChannel.posted].reverse().find((message) => (message as { kind?: string }).kind === 'state') as { snapshot: { bubble: unknown; settings: { bubbleEnabled: boolean } } };
+        expect(latest.snapshot.bubble).toBeNull();
+        expect(latest.snapshot.settings.bubbleEnabled).toBe(false);
+      });
+      expect(window.localStorage.getItem('gamepilot.voice-hud.bubble.v1')).toBe('0');
+      mocks.invoke.mockClear();
+
+      overlay.postMessage({ kind: 'action', id: 'bubble-on', action: { type: 'toggle-bubble' } });
+      await vi.waitFor(() => expect(useVoiceHudStore.getState().bubbleEnabled).toBe(true));
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_bubble_show'));
+      await vi.waitFor(() => {
+        const latest = [...FakeChannel.posted].reverse().find((message) => (message as { kind?: string }).kind === 'state') as { snapshot: { bubble: { text: string } | null } };
+        expect(latest.snapshot.bubble).toMatchObject({ role: 'user', text: '帮我打开设置' });
+      });
     } finally {
       stop();
     }

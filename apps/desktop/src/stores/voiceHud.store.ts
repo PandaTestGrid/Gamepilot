@@ -11,6 +11,7 @@ import {
 
 const VISIBLE_KEY = 'gamepilot.voice-hud.v1';
 const CAPTIONS_KEY = 'gamepilot.voice-hud.captions.v1';
+const BUBBLE_KEY = 'gamepilot.voice-hud.bubble.v1';
 const TOOL_KEY = 'gamepilot.voice-hud.ink-tool.v1';
 const COLOR_KEY = 'gamepilot.voice-hud.ink-color.v1';
 
@@ -45,6 +46,7 @@ const initialColor = loadString(COLOR_KEY, DEFAULT_INK_COLOR);
 interface VoiceHudState {
   readonly visible: boolean;
   readonly captions: boolean;
+  readonly bubbleEnabled: boolean;
   readonly drawerOpen: boolean;
   readonly inkEnabled: boolean;
   readonly inkTool: InkTool;
@@ -52,6 +54,7 @@ interface VoiceHudState {
   readonly hasInk: boolean;
   readonly setVisible: (visible: boolean) => void;
   readonly setCaptions: (captions: boolean) => void;
+  readonly setBubbleEnabled: (enabled: boolean) => void;
   readonly setDrawerOpen: (open: boolean) => void;
   readonly setInkEnabled: (enabled: boolean) => void;
   readonly setInkTool: (tool: InkTool) => void;
@@ -62,6 +65,7 @@ interface VoiceHudState {
 export const useVoiceHudStore = create<VoiceHudState>((set) => ({
   visible: typeof window === 'undefined' ? false : loadFlag(VISIBLE_KEY, false),
   captions: typeof window === 'undefined' ? true : loadFlag(CAPTIONS_KEY, true),
+  bubbleEnabled: typeof window === 'undefined' ? true : loadFlag(BUBBLE_KEY, true),
   drawerOpen: false,
   inkEnabled: false,
   inkTool: isInkTool(initialTool) ? initialTool : DEFAULT_INK_TOOL,
@@ -78,6 +82,10 @@ export const useVoiceHudStore = create<VoiceHudState>((set) => ({
   setCaptions: (captions) => {
     save(CAPTIONS_KEY, captions ? '1' : '0');
     set({ captions });
+  },
+  setBubbleEnabled: (bubbleEnabled) => {
+    save(BUBBLE_KEY, bubbleEnabled ? '1' : '0');
+    set({ bubbleEnabled });
   },
   setDrawerOpen: (drawerOpen) => set({ drawerOpen }),
   setInkEnabled: (inkEnabled) => set({ inkEnabled }),

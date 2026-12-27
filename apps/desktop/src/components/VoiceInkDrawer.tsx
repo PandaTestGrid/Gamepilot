@@ -115,6 +115,12 @@ export function VoiceInkDrawer({
           testId="voice-hud-captions-toggle"
           onClick={() => onAction({ type: 'toggle-captions' })}
         />
+        <Switch
+          checked={settings.bubbleEnabled}
+          label="对话气泡"
+          testId="voice-hud-bubble-toggle"
+          onClick={() => onAction({ type: 'toggle-bubble' })}
+        />
         <span className="flex-1" />
         <button
           type="button"

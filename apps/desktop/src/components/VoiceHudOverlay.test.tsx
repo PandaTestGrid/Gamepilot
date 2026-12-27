@@ -195,18 +195,21 @@ describe('语音画面浮层', () => {
     expect(screen.getByTestId('voice-hud-tool-marker')).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('voice-hud-color-blue')).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('voice-hud-clear-ink')).toBeEnabled();
+    expect(screen.getByTestId('voice-hud-bubble-toggle')).toHaveAttribute('aria-checked', 'true');
 
     FakeChannel.posted = [];
     fireEvent.click(screen.getByTestId('voice-hud-draw-toggle'));
     fireEvent.click(screen.getByTestId('voice-hud-tool-pen'));
     fireEvent.click(screen.getByTestId('voice-hud-color-green'));
     fireEvent.click(screen.getByTestId('voice-hud-captions-toggle'));
+    fireEvent.click(screen.getByTestId('voice-hud-bubble-toggle'));
     fireEvent.click(screen.getByTestId('voice-hud-clear-ink'));
     expect(actions()).toEqual([
       { type: 'toggle-draw' },
       { type: 'set-ink-tool', tool: 'pen' },
       { type: 'set-ink-color', color: 'green' },
       { type: 'toggle-captions' },
+      { type: 'toggle-bubble' },
       { type: 'clear-ink' },
     ]);
   });

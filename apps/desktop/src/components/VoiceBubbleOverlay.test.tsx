@@ -1,6 +1,12 @@
 import { act, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const mocks = vi.hoisted(() => ({
+  invoke: vi.fn<(command: string, args?: unknown) => Promise<unknown>>(() => Promise.resolve(undefined)),
+}));
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }));
+
 import { VoiceBubbleOverlay } from '@/components/VoiceBubbleOverlay';
 import {
   DEFAULT_VOICE_HUD_SETTINGS,
@@ -55,12 +61,18 @@ let remote: FakeChannel;
 
 beforeEach(() => {
   vi.stubGlobal('BroadcastChannel', FakeChannel);
+  vi.stubGlobal('__TAURI_INTERNALS__', {});
+  mocks.invoke.mockReset().mockResolvedValue(undefined);
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+    width: 180, height: 32, top: 0, left: 0, right: 180, bottom: 32, x: 0, y: 0, toJSON: () => ({}),
+  });
   FakeChannel.all = [];
   FakeChannel.posted = [];
   remote = new FakeChannel(VOICE_HUD_CHANNEL);
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   FakeChannel.all = [];
   FakeChannel.posted = [];
@@ -73,10 +85,14 @@ function sendBubble(bubble: VoiceHudBubble | null): void {
 }
 
 describe('实时对话气泡', () => {
-  it('左侧气泡显示用户最新语音；更新为助手回复时切换说话者', () => {
+  it('气泡可拖动、按内容宽度收缩窗口，并显示用户/助手最新一句', async () => {
     render(<VoiceBubbleOverlay />);
     expect(FakeChannel.posted.some((message) => (message as { kind?: string }).kind === 'request')).toBe(true);
     sendBubble({ role: 'user', text: 'hello hello，帮我画出我的手机在哪。' });
+    const root = screen.getByTestId('voice-bubble-root');
+    expect(root).toHaveAttribute('data-tauri-drag-region', 'deep');
+    expect(root).toHaveClass('pointer-events-auto', 'cursor-move', 'justify-center');
+    await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_bubble_resize', { width: 180 }));
     const bubble = screen.getByTestId('voice-bubble');
     expect(bubble).toHaveAttribute('data-role', 'user');
     expect(bubble).toHaveAttribute('aria-label', '实时对话，我：hello hello，帮我画出我的手机在哪。');

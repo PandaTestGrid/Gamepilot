@@ -1,7 +1,8 @@
-/** Left-side live dialogue bubble: shows the latest user utterance or assistant reply. */
+/** Draggable live dialogue bubble: shows the latest user utterance or assistant reply. */
 import { AudioLines, Sparkles } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 
+import { resizeVoiceBubbleWindow } from '@/lib/window/voice-bubble';
 import {
   VOICE_HUD_CHANNEL,
   isVoiceHudMessage,
@@ -12,6 +13,8 @@ import {
 export function VoiceBubbleOverlay(): ReactNode {
   const [bubble, setBubble] = useState<VoiceHudBubble | null>(null);
   const channel = useRef<BroadcastChannel | null>(null);
+  const pillRef = useRef<HTMLDivElement>(null);
+  const lastWidth = useRef(0);
 
   useEffect(() => {
     document.documentElement.style.background = 'transparent';
@@ -34,18 +37,43 @@ export function VoiceBubbleOverlay(): ReactNode {
     };
   }, []);
 
+  // Keep the native window exactly as wide as the pill; far fewer invisible pixels then
+  // intercept clicks near the bottom-center of the target window.
+  const bubbleKey = bubble ? `${bubble.role}:${bubble.text}` : '';
+  useEffect(() => {
+    if (!bubbleKey) return undefined;
+    const node = pillRef.current;
+    if (!node) return undefined;
+    const apply = (): void => {
+      const width = Math.ceil(node.getBoundingClientRect().width);
+      if (width <= 0 || width === lastWidth.current) return;
+      lastWidth.current = width;
+      void resizeVoiceBubbleWindow(width).catch(() => undefined);
+    };
+    apply();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(apply);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [bubbleKey]);
+
   if (!bubble) return null;
   const speaker = bubble.role === 'user' ? '我' : '助手';
   return (
-    <div className="pointer-events-none fixed inset-0 flex items-center select-none" data-testid="voice-bubble-root">
+    <div
+      data-testid="voice-bubble-root"
+      data-tauri-drag-region="deep"
+      className="pointer-events-auto fixed inset-0 flex cursor-move items-center justify-center overflow-hidden select-none"
+    >
       <div
+        ref={pillRef}
         data-testid="voice-bubble"
         data-role={bubble.role}
         role="status"
         aria-live="polite"
         aria-label={`实时对话，${speaker}：${bubble.text}`}
         title={`${speaker}：${bubble.text}`}
-        className="inline-flex h-8 min-w-0 max-w-full items-center gap-1.5 overflow-hidden rounded-full border border-line bg-panel pl-1.5 pr-2.5 text-fg"
+        className="inline-flex h-8 min-w-0 max-w-[300px] items-center gap-1.5 overflow-hidden rounded-full border border-line bg-panel pl-1.5 pr-2.5 text-fg"
       >
         <span
           className={`grid size-[18px] shrink-0 place-items-center rounded-full border bg-canvas text-brand ${

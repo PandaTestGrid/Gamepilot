@@ -84,6 +84,7 @@ fn ensure_hud_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     .always_on_top(true)
     .skip_taskbar(true)
     .focused(false)
+    .accept_first_mouse(true)
     .transparent(true)
     .visible(false)
     .build()

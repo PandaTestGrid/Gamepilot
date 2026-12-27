@@ -47,6 +47,7 @@ export function voiceHudSnapshot(): VoiceHudSnapshot {
     },
     {
       captions: chrome.captions,
+      bubbleEnabled: chrome.bubbleEnabled,
       drawerOpen: chrome.drawerOpen,
       inkEnabled: chrome.inkEnabled,
       inkTool: chrome.inkTool,
@@ -146,6 +147,11 @@ export async function handleVoiceHudAction(
     case 'toggle-captions': {
       const state = useVoiceHudStore.getState();
       state.setCaptions(!state.captions);
+      return { ok: true };
+    }
+    case 'toggle-bubble': {
+      const state = useVoiceHudStore.getState();
+      state.setBubbleEnabled(!state.bubbleEnabled);
       return { ok: true };
     }
   }

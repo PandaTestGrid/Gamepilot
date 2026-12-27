@@ -97,6 +97,30 @@ describe('语音画面浮层状态', () => {
     });
   });
 
+  it('关闭对话气泡时快照不再携带气泡内容，语音字幕仍保留', () => {
+    const snapshot = buildVoiceHudSnapshot(
+      sources({
+        live: {
+          active: true,
+          phase: 'speaking',
+          activity: null,
+          feedback: null,
+          error: null,
+          userText: '打开设置',
+          assistantText: '好的',
+          transcript: [
+            { role: 'user', text: '打开设置' },
+            { role: 'assistant', text: '好的' },
+          ],
+        },
+      }),
+      { ...DEFAULT_VOICE_HUD_SETTINGS, bubbleEnabled: false },
+    );
+    expect(snapshot.bubble).toBeNull();
+    expect(snapshot.caption).toBe('好的');
+    expect(snapshot.settings.bubbleEnabled).toBe(false);
+  });
+
   it('关闭回复转字幕时不再向浮层输出助手字幕，任务与设置仍保留', () => {
     const snapshot = buildVoiceHudSnapshot(
       sources({

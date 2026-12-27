@@ -24,7 +24,7 @@ beforeEach(() => {
   useDualBrainStore.getState().setEnabled(false);
   useAiModelsStore.setState({ models: [model], activeId: model.id });
   useVoiceStore.setState({ protocol: 'auto', model: '', baseUrl: '', apiKey: '', language: '' });
-  useVoiceHudStore.setState({ visible: false });
+  useVoiceHudStore.setState({ visible: false, bubbleEnabled: true });
   useLiveVideoStore.setState({
     active: false,
     phase: 'idle',
@@ -88,6 +88,19 @@ describe('HTTP LLM 语音模型设置', () => {
     const active = live.profiles.find((item) => item.id === live.activeProfileId);
     expect(active?.label).toBe('OpenAI Realtime');
     expect(await screen.findByTestId('live-video-api-key')).toBeInTheDocument();
+  });
+
+  it('对话气泡按钮切换气泡显示并记住偏好', async () => {
+    const user = userEvent.setup();
+    render(<VoiceSettings />);
+    const toggle = screen.getByTestId('voice-bubble-toggle');
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    expect(toggle).toHaveTextContent('隐藏气泡');
+    await user.click(toggle);
+    expect(useVoiceHudStore.getState().bubbleEnabled).toBe(false);
+    expect(window.localStorage.getItem('gamepilot.voice-hud.bubble.v1')).toBe('0');
+    expect(screen.getByTestId('voice-bubble-toggle')).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByTestId('voice-bubble-toggle')).toHaveTextContent('显示气泡');
   });
 
   it('画面浮层按钮切换可见状态并记住偏好', async () => {

@@ -66,6 +66,7 @@ pub fn run() {
             voice_hud::voice_ink_show,
             voice_hud::voice_ink_hide,
             voice_bubble::voice_bubble_show,
+            voice_bubble::voice_bubble_resize,
             voice_bubble::voice_bubble_hide,
             export::reveal_path
         ])
