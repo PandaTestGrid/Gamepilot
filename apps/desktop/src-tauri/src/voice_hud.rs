@@ -7,8 +7,8 @@ use tauri::{
 };
 
 const HUD_WINDOW: &str = "voice-hud";
-const HUD_WIDTH: f64 = 760.0;
-const HUD_HEIGHT: f64 = 208.0;
+const HUD_WIDTH: f64 = 680.0;
+const HUD_HEIGHT: f64 = 72.0;
 const TOP_MARGIN: f64 = 24.0;
 
 fn ensure_window(app: &AppHandle) -> Result<WebviewWindow, String> {

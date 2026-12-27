@@ -1,11 +1,12 @@
-/** Always-on-top companion bar: task, inline instruction, stop/end and latest caption. */
+/** Compact always-on-top companion bar: status, inline instruction and live message. */
 import {
   ArrowUp,
   AudioLines,
-  GripVertical,
   LoaderCircle,
   Maximize2,
   Mic,
+  MicOff,
+  PhoneOff,
   Play,
   Square,
   X,
@@ -33,8 +34,35 @@ const EMPTY: VoiceHudSnapshot = {
   notice: '',
 };
 
+type BadgeTone = 'idle' | 'listening' | 'busy' | 'paused' | 'error';
+
+const toneText: Record<BadgeTone, string> = {
+  idle: 'border-line text-dim',
+  listening: 'border-brand/50 text-brand',
+  busy: 'border-line text-fg',
+  paused: 'border-line text-dim',
+  error: 'border-failed/50 text-failed',
+};
+
 const ghostButton =
-  'grid size-6 shrink-0 place-items-center rounded-sm border border-line text-dim hover:bg-raised hover:text-fg';
+  'grid size-8 shrink-0 place-items-center rounded-full text-dim hover:bg-raised hover:text-fg focus-visible:outline focus-visible:outline-1 focus-visible:outline-brand';
+
+function badgeOf(snapshot: VoiceHudSnapshot, errorText: string): { readonly label: string; readonly tone: BadgeTone } {
+  if (errorText) return { label: '出错', tone: 'error' };
+  if (snapshot.stop === 'resume') return { label: '已暂停', tone: 'paused' };
+  if (!snapshot.active) return { label: '待命', tone: 'idle' };
+  if (snapshot.listening) return { label: '正在听', tone: 'listening' };
+  if (snapshot.status.includes('播报')) return { label: '播报中', tone: 'listening' };
+  if (snapshot.status.includes('停止')) return { label: '正在停止', tone: 'busy' };
+  return { label: '执行中', tone: 'busy' };
+}
+
+function badgeIcon(tone: BadgeTone): ReactNode {
+  if (tone === 'error' || tone === 'paused') return <MicOff className="size-3.5" aria-hidden="true" />;
+  if (tone === 'listening') return <AudioLines className="size-3.5" aria-hidden="true" />;
+  if (tone === 'busy') return <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />;
+  return <Mic className="size-3.5" aria-hidden="true" />;
+}
 
 export function VoiceHudOverlay(): ReactNode {
   const [snapshot, setSnapshot] = useState<VoiceHudSnapshot>(EMPTY);
@@ -88,124 +116,111 @@ export function VoiceHudOverlay(): ReactNode {
     post({ type: 'submit', text });
   };
 
-  const errorText = notice || snapshot.notice;
-  const task = snapshot.task || (snapshot.active ? '正在处理…' : '语音待命');
-  const caption = errorText || snapshot.caption || (snapshot.active ? snapshot.status : '等待语音指令');
-  const captionTone = errorText ? 'text-failed' : snapshot.caption ? 'text-fg' : 'text-dim';
-  const busy = snapshot.active && snapshot.stop !== 'resume';
+  const errorText = (notice || snapshot.notice).trim();
+  const content = errorText || snapshot.caption || snapshot.task || (snapshot.active ? snapshot.status : '');
+  const placeholder = content || '输入指令，或直接说话…';
+  const hiddenMessage = content || (snapshot.active ? snapshot.status : '等待语音指令');
+  const badge = badgeOf(snapshot, errorText);
+  const badgeLabel = [snapshot.device, badge.label].filter(Boolean).join(' · ');
   const stopLabel = snapshot.stop === 'resume' ? '继续' : '停止';
+  const statusTitle = [snapshot.device, snapshot.status].filter(Boolean).join(' · ');
 
   return (
-    <div className="fixed inset-0 flex p-2" data-testid="voice-hud-root">
+    <div className="fixed inset-0 flex items-center p-2" data-testid="voice-hud-root">
       <section
         role="region"
         aria-label="语音画面浮层"
         data-testid="voice-hud"
-        className="flex h-full min-h-0 w-full flex-col overflow-hidden rounded-md border border-line bg-panel text-fg"
+        className="flex h-full w-full items-center gap-1.5 overflow-hidden rounded-full border border-line bg-panel px-2 text-fg"
       >
-        <header className="flex h-8 shrink-0 items-center gap-1 border-b border-line px-2">
-          <div data-tauri-drag-region className="flex min-w-0 flex-1 cursor-move items-center gap-1.5 self-stretch">
-            <GripVertical className="size-3.5 shrink-0 text-faint" aria-hidden="true" />
-            <span className="text-[10px] font-semibold tracking-wide text-brand">当前任务</span>
-            {snapshot.device ? (
-              <span className="truncate rounded-sm border border-line px-1 py-px text-[10px] text-dim">{snapshot.device}</span>
-            ) : null}
-          </div>
-          <button type="button" data-testid="voice-hud-focus" aria-label="打开主窗口" title="打开主窗口" className={ghostButton} onClick={() => post({ type: 'focus' })}>
-            <Maximize2 className="size-3" />
-          </button>
-          <button type="button" data-testid="voice-hud-close" aria-label="隐藏浮层" title="隐藏浮层" className={ghostButton} onClick={() => post({ type: 'close' })}>
-            <X className="size-3" />
-          </button>
-        </header>
-
-        <div className="flex min-h-0 flex-1 flex-col gap-1.5 px-2 py-1.5">
-          <div className="flex min-w-0 shrink-0 items-center gap-2">
-            <span className="grid size-6 shrink-0 place-items-center rounded-sm border border-line bg-raised">
-              {snapshot.listening ? (
-                <AudioLines className="size-3.5 text-brand" />
-              ) : busy ? (
-                <LoaderCircle className="size-3.5 animate-spin text-brand" />
-              ) : (
-                <Mic className={`size-3.5 ${snapshot.active ? 'text-dim' : 'text-faint'}`} />
-              )}
-            </span>
-            <div className="min-w-0 flex-1">
-              <p data-testid="voice-hud-task" className="truncate text-body font-medium text-fg" title={snapshot.task || undefined}>
-                {task}
-              </p>
-              <p data-testid="voice-hud-status" className="truncate text-[11px] text-dim">
-                {snapshot.status}
-              </p>
-            </div>
-            {snapshot.stop !== 'none' ? (
-              <button
-                type="button"
-                data-testid="voice-hud-stop"
-                onClick={() => post({ type: 'stop' })}
-                className={`flex h-6 shrink-0 items-center gap-1 rounded-sm border px-2 text-badge ${
-                  snapshot.stop === 'resume'
-                    ? 'border-brand/50 text-brand hover:bg-brand/10'
-                    : 'border-failed/50 text-failed hover:bg-failed/10'
-                }`}
-              >
-                {snapshot.stop === 'resume' ? <Play className="size-3" /> : <Square className="size-3" />}
-                {stopLabel}
-              </button>
-            ) : null}
-            {snapshot.canEnd ? (
-              <button
-                type="button"
-                data-testid="voice-hud-end"
-                onClick={() => post({ type: 'end' })}
-                className="h-6 shrink-0 rounded-sm border border-line px-2 text-badge text-dim hover:bg-raised hover:text-fg"
-              >
-                结束
-              </button>
-            ) : null}
-          </div>
-
-          <div className="flex h-8 min-w-0 shrink-0 items-center gap-2 rounded-sm border border-line bg-canvas px-2 focus-within:border-brand/70">
-            <AudioLines className={`size-3.5 shrink-0 ${snapshot.listening ? 'text-brand' : 'text-faint'}`} aria-hidden="true" />
-            <input
-              data-testid="voice-hud-input"
-              aria-label="浮层指令"
-              value={draft}
-              placeholder="输入指令…"
-              spellCheck={false}
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                  event.preventDefault();
-                  submit();
-                }
-              }}
-              className="min-w-0 flex-1 bg-transparent text-body text-fg outline-none placeholder:text-faint"
-            />
-            <button
-              type="button"
-              data-testid="voice-hud-send"
-              aria-label="发送指令"
-              title="发送指令"
-              disabled={!draft.trim()}
-              onClick={submit}
-              className="grid size-6 shrink-0 place-items-center rounded-sm text-brand hover:bg-raised disabled:cursor-default disabled:text-faint disabled:hover:bg-transparent"
-            >
-              <ArrowUp className="size-4" />
-            </button>
-          </div>
-
-          <div className="flex min-h-0 flex-1 items-start gap-1.5 overflow-hidden pt-0.5">
-            <span className={`mt-1 size-2 shrink-0 rounded-full ${errorText ? 'bg-failed' : snapshot.active || snapshot.caption ? 'bg-brand' : 'bg-faint'}`} aria-hidden="true" />
-            <p
-              data-testid="voice-hud-caption"
-              aria-live="polite"
-              className={`min-w-0 flex-1 whitespace-pre-wrap break-words text-body leading-5 line-clamp-2 ${captionTone}`}
-            >
-              {caption}
-            </p>
-          </div>
+        <div
+          data-tauri-drag-region
+          data-testid="voice-hud-status"
+          title={`${statusTitle}${snapshot.device ? '（拖动移动浮层）' : ''}`}
+          className={`flex h-10 min-w-0 max-w-[200px] shrink-0 cursor-move items-center gap-1.5 rounded-full border bg-canvas pl-1 pr-2.5 ${toneText[badge.tone]}`}
+        >
+          <span className="grid size-7 shrink-0 place-items-center rounded-full border border-line/70 bg-raised">
+            {badgeIcon(badge.tone)}
+          </span>
+          <span className="truncate text-[11px] font-semibold tracking-wide">{badgeLabel}</span>
         </div>
+
+        <div className="flex min-w-0 flex-1 items-center gap-1 pl-1">
+          <input
+            data-testid="voice-hud-input"
+            aria-label="浮层指令"
+            value={draft}
+            placeholder={placeholder}
+            title={content || undefined}
+            spellCheck={false}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                submit();
+              }
+            }}
+            className={`min-w-0 flex-1 bg-transparent text-body text-fg outline-none ${
+              errorText ? 'placeholder:text-failed' : content ? 'placeholder:text-fg' : 'placeholder:text-dim'
+            }`}
+          />
+          <button
+            type="button"
+            data-testid="voice-hud-send"
+            aria-label="发送指令"
+            title="发送指令"
+            disabled={!draft.trim()}
+            onClick={submit}
+            className="grid size-8 shrink-0 place-items-center rounded-full text-brand hover:bg-raised disabled:cursor-default disabled:text-faint disabled:hover:bg-transparent"
+          >
+            <ArrowUp className="size-4" />
+          </button>
+        </div>
+
+        <span aria-hidden="true" className="mx-0.5 h-6 w-px shrink-0 bg-line" />
+
+        {snapshot.stop !== 'none' ? (
+          <button
+            type="button"
+            data-testid="voice-hud-stop"
+            aria-label={stopLabel}
+            title={snapshot.stop === 'resume' ? '继续任务' : '停止当前任务'}
+            onClick={() => post({ type: 'stop' })}
+            className={`grid size-8 shrink-0 place-items-center rounded-full border ${
+              snapshot.stop === 'resume'
+                ? 'border-brand/50 text-brand hover:bg-brand/10'
+                : 'border-failed/50 bg-failed/10 text-failed hover:bg-failed/20'
+            }`}
+          >
+            {snapshot.stop === 'resume' ? <Play className="size-3.5" /> : <Square className="size-3.5" />}
+          </button>
+        ) : null}
+        {snapshot.canEnd ? (
+          <button
+            type="button"
+            data-testid="voice-hud-end"
+            aria-label="结束会话"
+            title="结束语音会话"
+            onClick={() => post({ type: 'end' })}
+            className={ghostButton}
+          >
+            <PhoneOff className="size-3.5" />
+          </button>
+        ) : null}
+        <button type="button" data-testid="voice-hud-focus" aria-label="打开主窗口" title="打开主窗口" onClick={() => post({ type: 'focus' })} className={ghostButton}>
+          <Maximize2 className="size-3.5" />
+        </button>
+        <button type="button" data-testid="voice-hud-close" aria-label="隐藏浮层" title="隐藏浮层" onClick={() => post({ type: 'close' })} className={ghostButton}>
+          <X className="size-3.5" />
+        </button>
+
+        <span
+          data-testid="voice-hud-caption"
+          aria-live="polite"
+          className={`sr-only ${errorText ? 'text-failed' : ''}`}
+        >
+          {hiddenMessage}
+        </span>
       </section>
     </div>
   );
