@@ -320,6 +320,9 @@ METHOD_LIVE_VIDEO_BRAIN_NOTICE = "live.video.brain_notice"
 METHOD_LIVE_VIDEO_INSTRUCTION = "live.video.instruction"
 METHOD_LIVE_VIDEO_FRAME = "live.video.frame"
 METHOD_LIVE_VIDEO_CONTINUE = "live.video.continue"
+# 单工自动化的持久时间轴与画面回看（只由前端直控会话读写）
+METHOD_AUTOMATION_HISTORY_APPEND = "automation.history.append"
+METHOD_AUTOMATION_HISTORY_RECALL = "automation.history.recall"
 #: 游戏操作模型（GameScaling 等「帧 → 动作」策略模型）单次预测
 METHOD_ACTION_PREDICT = "action.predict"
 #: 引擎侧后台动作任务（设备锁 + 预算 + 可停止）

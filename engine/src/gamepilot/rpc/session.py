@@ -51,6 +51,7 @@ from . import (
     android_virtual_display,
     annotation_projects,
     assist,
+    automation_history,
     classifiers,
     dataset,
     depth,
@@ -527,6 +528,7 @@ def register(server: RpcServer) -> SessionManager:
     run.register(server, manager)
     ai.register(server, manager)
     live_video.register(server, manager)
+    automation_history.register(server, manager)
     action_model.register(server, manager)
     agent.register(server, manager)
     inference.register(server, manager)

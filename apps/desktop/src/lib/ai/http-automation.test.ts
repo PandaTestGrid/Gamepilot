@@ -21,9 +21,10 @@ async function action(input: Parameters<HttpAutomationDependencies['fast']>[0]):
 }
 
 describe('HTTP 单工快慢脑直接动作闭环', () => {
-  it('快脑 done 必须等待慢脑验收而非自动完成', async () => {
+  it('动作后的 done 必须等待慢脑验收而非自动完成', async () => {
     const check = deferred<typeof verified>();
     const s = setup({ slow: (input) => input.trigger === 'verify' ? check.promise : Promise.resolve({ decision: 'none', taskCompleted: false, nextStep: '', reason: '' }) });
+    s.fast.mockImplementationOnce(action).mockResolvedValueOnce({ kind: 'done', text: '' });
     const work = s.runtime.submit('打开设置');
     await vi.waitFor(() => expect(s.report).toHaveBeenCalledWith({ phase: 'thinking', activity: '慢脑验收中', slow: 'thinking' }));
     expect(s.report.mock.calls.some(([value]) => value.assistant === '画面确认完成')).toBe(false);
@@ -43,14 +44,18 @@ describe('HTTP 单工快慢脑直接动作闭环', () => {
     expect(s.cancelActions.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 
-  it('无设备动作的普通问答可以直接回答', async () => {
+  it('无设备动作的纯 say/done 直接回答，不额外调用慢脑', async () => {
     const s = setup();
-    s.fast.mockResolvedValue({ kind: 'answer', text: '你好' });
+    s.fast.mockResolvedValueOnce({ kind: 'answer', text: '你好' }).mockResolvedValueOnce({ kind: 'done', text: '已完成设置' });
     await s.runtime.submit('你好');
     expect(s.execute).not.toHaveBeenCalled();
-    expect(s.slow).toHaveBeenCalledTimes(1);
-    expect(s.report).toHaveBeenCalledWith({ phase: 'listening', activity: null, assistant: '画面确认完成' });
+    expect(s.slow).not.toHaveBeenCalled();
+    expect(s.report).toHaveBeenCalledWith({ phase: 'listening', activity: null });
     expect(s.cancelActions).toHaveBeenCalled();
+    await s.runtime.submit('改好了吗');
+    expect(s.slow).not.toHaveBeenCalled();
+    expect(s.report).toHaveBeenCalledWith({ phase: 'listening', activity: null, assistant: '已完成设置' });
+    expect(s.cancelActions.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 
   it('动作回执后的时间/帧号屏障传给下一次截图和慢脑', async () => {
@@ -97,6 +102,7 @@ describe('HTTP 单工快慢脑直接动作闭环', () => {
 
   it('慢脑认为需要确认时暂停，不虚报完成', async () => {
     const s = setup({ slow: () => Promise.resolve({ decision: 'none', taskCompleted: false, nextStep: '', reason: '需要用户确认' }) });
+    s.fast.mockResolvedValue({ kind: 'noop', text: '' });
     await s.runtime.submit('改设置');
     expect(s.report).toHaveBeenCalledWith({ phase: 'paused', activity: null, feedback: '需要用户确认' });
   });
@@ -116,5 +122,30 @@ describe('HTTP 单工快慢脑直接动作闭环', () => {
     expect(s.fast).not.toHaveBeenCalled();
     expect(s.execute).not.toHaveBeenCalled();
     expect(s.report).toHaveBeenCalledWith({ phase: 'paused', activity: null, feedback: '本轮操作预算已用完，尚未确认完成' });
+  });
+
+  it('passes live partial speech into the next fast and slow prompts while a device action is running', async () => {
+    const gesture = deferred<{ content: string; after: AutomationFrame }>();
+    const notes: string[] = [];
+    const execute = vi.fn(() => gesture.promise);
+    const s = setup({ execute });
+    s.fast.mockImplementationOnce(async (input) => {
+      notes.push(input.note ?? '');
+      return { kind: 'action', tool: 'tap_screen', content: await input.execute('tap_screen', '{}') };
+    }).mockImplementationOnce((input) => {
+      notes.push(input.note ?? '');
+      return Promise.resolve({ kind: 'done', text: '' });
+    });
+    s.slow.mockImplementation((input) => {
+      notes.push(input.note ?? '');
+      return Promise.resolve({ decision: 'complete', taskCompleted: true, nextStep: '', reason: 'ok' });
+    });
+    const work = s.runtime.submit('打开设置');
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
+    expect(await s.runtime.partial('我改主意了，先看蓝牙')).toBe(false);
+    gesture.resolve({ content: '{"status":"ok"}', after: frame(5, 20) });
+    await work;
+    expect(notes[1]).toContain('用户正在说话（未定稿）：我改主意了，先看蓝牙');
+    expect(notes[2]).toContain('用户正在说话（未定稿）：我改主意了，先看蓝牙');
   });
 });

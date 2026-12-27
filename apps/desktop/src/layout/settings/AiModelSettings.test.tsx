@@ -63,4 +63,21 @@ describe('AI 模型设置', () => {
     expect(useAiAgentStore.getState().maxToolTurns).toBe(8);
     expect(screen.getByTestId('ai-max-tool-turns')).toHaveValue(8);
   });
+
+  it('按模型保存直控上下文窗口，非法值拒绝且不创建模型', async () => {
+    const user = userEvent.setup();
+    render(<AiModelSettings />);
+    await user.type(screen.getByTestId('ai-model-label'), '长窗口模型');
+    await user.type(screen.getByTestId('ai-model-base-url'), 'https://gateway.example/v1');
+    await user.type(screen.getByTestId('ai-model-context-window'), '128000');
+    await user.click(screen.getByTestId('ai-model-save'));
+    expect(useAiModelsStore.getState().models[0]?.contextWindow).toBe(128000);
+
+    await user.type(screen.getByTestId('ai-model-label'), '非法窗口');
+    await user.type(screen.getByTestId('ai-model-base-url'), 'https://gateway.example/v1');
+    await user.type(screen.getByTestId('ai-model-context-window'), '1024');
+    await user.click(screen.getByTestId('ai-model-save'));
+    expect(screen.getByText(/上下文窗口需为/)).toBeInTheDocument();
+    expect(useAiModelsStore.getState().models).toHaveLength(1);
+  });
 });

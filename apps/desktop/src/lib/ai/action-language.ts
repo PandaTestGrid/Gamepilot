@@ -188,7 +188,7 @@ export function isScreenActionAllowedOnPartial(action: ScreenAction, partialText
   if (action.kind !== 'tool' || isIncompleteSpeech(partialText) || DESTRUCTIVE_PARTIAL.test(partialText)) return false;
   if (action.tool === 'open_app' || action.tool === 'open_url') return OPEN_INTENT.test(partialText);
   if (action.tool === 'scroll_screen') return /(?:滑|滚动|翻|scroll|swipe)/i.test(partialText);
-  return action.tool === 'tap_screen' && action.verb === 'click' && options.allowClick === true;
+  return action.tool === 'tap_screen' && (action.verb === 'click' || action.verb === 'double_click') && options.allowClick === true;
 }
 
 /** Small source-aligned keyword preparation; returned logical capabilities still require runtime permission/target checks. */

@@ -7,6 +7,8 @@ export interface ScreenWatchOptions {
   readonly capture: (signal: AbortSignal) => Promise<AutomationFrame>;
   /** True if the probe emitted a response/action. False means no change of interest. */
   readonly onProbe: (frame: AutomationFrame, ratio: number) => Promise<boolean>;
+  /** Best-effort persistent archive for motion seen while thinking or during idle fallback. */
+  readonly onArchive?: (frame: AutomationFrame, ratio: number) => void;
   readonly sample?: (frame: AutomationFrame) => Promise<Uint8Array>;
 }
 
@@ -161,7 +163,10 @@ export class ScreenWatch {
       if (!old || old.tiles === tiles) return;
       const ratio = screenChangeRatio(old.tiles, tiles);
       if (mode === 'idle') this.observeIdle(frame, ratio, signal);
-      else if (ratio >= (mode === 'thinking' ? 0.015 : 0.012)) this.remember(frame);
+      else if (ratio >= (mode === 'thinking' ? 0.015 : 0.012)) {
+        const added = this.remember(frame);
+        if (added && mode === 'thinking') this.archive(frame, ratio);
+      }
     } catch {
       // Capture/decode is best effort; a dropped frame must not abort an explicit user request.
     } finally {
@@ -170,11 +175,20 @@ export class ScreenWatch {
     }
   }
 
-  private remember(frame: AutomationFrame): void {
-    if (this.frames.at(-1)?.dataUrl === frame.dataUrl) return;
+  private remember(frame: AutomationFrame): boolean {
+    if (this.frames.at(-1)?.dataUrl === frame.dataUrl) return false;
     this.frames.push(frame);
     if (this.frames.length > HISTORY) this.frames.shift();
     for (const wake of this.sleepers) wake('motion');
+    return true;
+  }
+
+  private archive(frame: AutomationFrame, ratio: number): void {
+    try {
+      this.options.onArchive?.(frame, ratio);
+    } catch {
+      // Archiving is a side path; a storage failure must not disturb screen observation.
+    }
   }
 
   private observeIdle(frame: AutomationFrame, ratio: number, signal: AbortSignal): void {
@@ -183,7 +197,7 @@ export class ScreenWatch {
     if (this.idleCount >= 6) {
       if (ratio >= 0.18 && now - this.lastArchive >= 5000) {
         this.lastArchive = now;
-        this.remember(frame);
+        if (this.remember(frame)) this.archive(frame, ratio);
       }
       return;
     }

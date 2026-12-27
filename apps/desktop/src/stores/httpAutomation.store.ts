@@ -2,6 +2,7 @@
 import { create } from 'zustand';
 import { HttpAutomation, abortableDelay, type AutomationFrame, type AutomationPhase, type AutomationUpdate } from '@/lib/ai/http-automation';
 import { ActionDialogue } from '@/lib/ai/action-dialogue';
+import { HistoryArchive } from '@/lib/ai/history-archive';
 import { ScreenWatch } from '@/lib/ai/screen-watch';
 import { SpeechDispatch } from '@/lib/ai/speech-dispatch';
 import { devicePlatform } from '@/lib/ai/live-device-tools';
@@ -48,6 +49,7 @@ let speech: SpeechDispatch | null = null;
 let watch: ScreenWatch | null = null;
 let openingMic: Promise<void> | null = null;
 let runner: LiveTaskRunner | null = null;
+let history: HistoryArchive | null = null;
 let mic: VoiceRecorder | null = null;
 let captions: LiveInputTranscript | null = null;
 let generation = 0;
@@ -126,9 +128,14 @@ export const useHttpAutomationStore = create<HttpAutomationState>((set, get) => 
         return { dataUrl, index: frame.index, ts: frame.ts };
       };
       const platform = devicePlatform(device.devices.find((item) => item.id === deviceId));
-      const dialogue = new ActionDialogue(model, platform);
+      const archive = new HistoryArchive(sessionId);
+      history = archive;
+      const dialogue = new ActionDialogue(model, platform, {
+        history: archive, contextTokens: model.contextWindow, prefill: true, prefillSignal: signal,
+      });
       const observer = new ScreenWatch({
         capture,
+        onArchive: (frame, ratio) => { archive.append({ kind: 'frame', text: `画面变化 ${(ratio * 100).toFixed(1)}%`, frames: [frame] }); },
         mode: () => {
           if (!current() || get().phase === 'paused' || get().phase === 'error') return 'paused';
           if (speech?.speaking) return 'speaking';
@@ -166,6 +173,7 @@ export const useHttpAutomationStore = create<HttpAutomationState>((set, get) => 
         },
         cancelActions: () => writer.stopAndDrain(''),
         report: (update) => { if (current()) report(update); },
+        history: archive,
       });
       set({ active: true, sessionId, phase: 'listening', feedback: null, activity: null, transcript: [] });
       useDualBrainStore.getState().beginSession(sessionId);
@@ -250,6 +258,7 @@ export const useHttpAutomationStore = create<HttpAutomationState>((set, get) => 
     speech = null;
     watch?.stop(); watch = null;
     stopSpeaking();
+    const endingHistory = history; history = null;
     captions?.stop(); captions = null;
     mic?.cancel(); mic = null;
     for (const dispose of detach) dispose();
@@ -259,6 +268,7 @@ export const useHttpAutomationStore = create<HttpAutomationState>((set, get) => 
     useDualBrainStore.getState().endSession(get().sessionId);
     set({ active: false, phase: 'listening', sessionId: null, analyser: null, listening: false, liveText: '', activity: null });
     await ending?.close();
+    await endingHistory?.close().catch(() => undefined);
   },
 }));
 

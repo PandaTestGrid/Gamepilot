@@ -22,9 +22,20 @@ interface FormState {
   baseUrl: string;
   apiKey: string;
   model: string;
+  contextWindow: string;
 }
 
-const EMPTY_FORM: FormState = { label: '', baseUrl: '', apiKey: '', model: '' };
+const EMPTY_FORM: FormState = { label: '', baseUrl: '', apiKey: '', model: '', contextWindow: '' };
+const MIN_CONTEXT_WINDOW = 8192;
+const MAX_CONTEXT_WINDOW = 1_000_000;
+
+function parseContextWindow(raw: string): number | undefined | null {
+  const value = raw.trim();
+  if (!value) return undefined;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < MIN_CONTEXT_WINDOW || parsed > MAX_CONTEXT_WINDOW) return null;
+  return parsed;
+}
 
 const inputCls =
   'h-6 w-full rounded-sm border border-line bg-canvas px-1.5 text-badge text-fg focus:border-brand focus:outline-none';
@@ -74,11 +85,16 @@ export function AiModelSettings(): ReactNode {
       setError('Base URL 不能为空');
       return;
     }
+    const contextWindow = parseContextWindow(form.contextWindow);
+    if (contextWindow === null) {
+      setError(`上下文窗口需为 ${MIN_CONTEXT_WINDOW}–${MAX_CONTEXT_WINDOW} 的整数`);
+      return;
+    }
     setError('');
     if (editingId) {
-      update(editingId, { label, baseUrl, apiKey: form.apiKey.trim(), model: form.model.trim() });
+      update(editingId, { label, baseUrl, apiKey: form.apiKey.trim(), model: form.model.trim(), contextWindow });
     } else {
-      add({ label, baseUrl, apiKey: form.apiKey.trim(), model: form.model.trim() });
+      add({ label, baseUrl, apiKey: form.apiKey.trim(), model: form.model.trim(), contextWindow });
     }
     setEditingId(null);
     setForm(EMPTY_FORM);
@@ -91,7 +107,7 @@ export function AiModelSettings(): ReactNode {
       return;
     }
     setEditingId(id);
-    setForm({ label: item.label, baseUrl: item.baseUrl, apiKey: item.apiKey, model: item.model });
+    setForm({ label: item.label, baseUrl: item.baseUrl, apiKey: item.apiKey, model: item.model, contextWindow: item.contextWindow ? String(item.contextWindow) : '' });
     setError('');
   };
 
@@ -206,6 +222,18 @@ export function AiModelSettings(): ReactNode {
             value={form.baseUrl}
             placeholder="https://api.openai.com/v1"
             onChange={(event) => patch({ baseUrl: event.target.value })}
+            className={inputCls}
+          />
+        </Field>
+        <Field label="上下文窗口" hint={`留空默认 ${32768}`}>
+          <input
+            data-testid="ai-model-context-window"
+            type="number"
+            min={MIN_CONTEXT_WINDOW}
+            max={MAX_CONTEXT_WINDOW}
+            value={form.contextWindow}
+            placeholder="32768"
+            onChange={(event) => patch({ contextWindow: event.target.value })}
             className={inputCls}
           />
         </Field>

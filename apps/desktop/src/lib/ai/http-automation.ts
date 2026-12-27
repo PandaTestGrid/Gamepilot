@@ -1,6 +1,7 @@
 /** Device-independent HTTP scheduler. The next fast burst starts only after a verification decision. */
 import type { DualBrainDecision, DualBrainTimelineEntry } from './dual-brain-prompt';
 import type { ScreenWatch } from './screen-watch';
+import type { HistoryRecorder } from './history-archive';
 
 export interface AutomationFrame { readonly dataUrl: string; readonly index: number; readonly ts: number }
 export type AutomationPhase = 'listening' | 'thinking' | 'acting' | 'paused' | 'error';
@@ -32,6 +33,7 @@ export interface HttpAutomationDependencies {
   readonly cancelActions: () => Promise<void>;
   readonly report: (update: AutomationUpdate) => void;
   readonly watch?: Pick<ScreenWatch, 'actionFinished' | 'userInput' | 'drain' | 'wait'>;
+  readonly history?: HistoryRecorder;
   readonly maxActions?: number;
   readonly burstSteps?: number;
 }
@@ -63,6 +65,7 @@ export class HttpAutomation {
   private paused = false;
   private source?: FastInput['source'];
   private speech = '';
+  private liveSpeech = '';
   private previousPrep = '';
   private waitingForSpeech?: () => void;
   constructor(private readonly deps: HttpAutomationDependencies) {}
@@ -80,6 +83,7 @@ export class HttpAutomation {
     if (this.closed) return Promise.reject(new Error('自动化会话已关闭'));
     this.paused = false;
     this.speech = '';
+    this.liveSpeech = '';
     this.goal = text.trim();
     this.add('user', this.goal);
     this.deps.watch?.userInput();
@@ -90,17 +94,19 @@ export class HttpAutomation {
     if (this.source === 'partial' && this.speech !== text && this.current) this.cancel();
     if (!this.speech) this.previousPrep = '';
     this.speech = text || '…';
+    this.liveSpeech = text;
     this.deps.watch?.userInput();
     if (this.source === 'watch') this.cancel();
   }
   speechEnded(): void {
     if (this.source === 'partial' && this.current) this.cancel();
     this.speech = '';
+    this.liveSpeech = '';
     this.waitingForSpeech?.();
   }
   async partial(text: string): Promise<boolean> {
     if (this.closed || this.paused || !text.trim()) return false;
-    if (this.current) { this.add('system', `语音片段（未定稿）：${text}`); return false; }
+    if (this.current) { this.liveSpeech = text; this.add('system', `语音片段（未定稿）：${text}`); return false; }
     return this.launch(text, 'partial');
   }
   async observe(frame: AutomationFrame, ratio: number): Promise<boolean> {
@@ -165,6 +171,9 @@ export class HttpAutomation {
     }
     this.guard(signal);
   }
+  private speechHint(): string {
+    return this.liveSpeech ? `用户正在说话（未定稿）：${this.liveSpeech}。` : '';
+  }
   private async run(goal: string, signal: AbortSignal, source: NonNullable<FastInput['source']>, initial?: AutomationFrame, note = ''): Promise<boolean> {
     const max = this.deps.maxActions ?? 36;
     const burst = this.deps.burstSteps ?? 12;
@@ -190,7 +199,7 @@ export class HttpAutomation {
       if (trigger === 'request') this.deps.report({ phase: 'thinking', activity: '判断下一步', feedback: null });
       let signature = '';
       const result = await this.deps.fast({
-        goal, frame, frames, step, note, source: trigger, timeline: [...this.timeline], signal, say,
+        goal, frame, frames, step, note: [this.speechHint(), note].filter(Boolean).join(' '), source: trigger, timeline: [...this.timeline], signal, say,
         execute: async (tool, json) => {
           await this.speechGate(signal);
           if (signature) throw new Error('同一画面不能连续操作');
@@ -199,12 +208,14 @@ export class HttpAutomation {
           if (trigger === 'watch' && !goal) throw new Error('没有用户目标，不能操作设备');
           this.add('tool_call', signature);
           this.deps.report({ phase: 'acting', activity: tool });
+          this.deps.history?.append({ kind: 'action', text: signature });
           const pending = this.deps.execute(tool, json, signal);
           this.writer = pending;
           const { content, after } = await pending;
           this.guard(signal);
           this.after = after;
           this.deps.watch?.actionFinished();
+          this.deps.history?.append({ kind: 'action_result', text: `${tool} ${content}`.slice(0, 2000), ...(after.dataUrl ? { frames: [after] } : {}) });
           this.add('tool_result', `${tool} ${content}`);
           this.guard(signal);
           if (trigger === 'partial') this.previousPrep = signature;
@@ -248,12 +259,24 @@ export class HttpAutomation {
       } else if (result.kind !== 'wait') {
         note = `${result.kind}: ${result.text}`;
       }
+      // Smart reflection policy: a pure non-GUI say/done is a direct answer, not a task to verify.
+      if (actions === 0 && (result.kind === 'answer' || result.kind === 'done')) {
+        await this.deps.cancelActions();
+        this.guard(signal);
+        if (result.kind === 'done') {
+          const reply = !spoken && result.text ? result.text : '';
+          this.deps.report({ phase: 'listening', activity: null, ...(reply ? { assistant: reply } : { feedback: '已完成' }) });
+        } else {
+          this.deps.report({ phase: 'listening', activity: null });
+        }
+        return true;
+      }
       await this.speechGate(signal);
       this.deps.report({ phase: 'thinking', activity: '慢脑验收中', slow: 'thinking' });
       const motion = this.deps.watch?.drain() ?? [];
       const latest = motion.at(-1);
       if (latest && latest.ts > frame.ts) frame = latest;
-      const review = await this.deps.slow({ goal, frame, timeline: [...this.timeline], step, note, trigger: 'verify', signal });
+      const review = await this.deps.slow({ goal, frame, timeline: [...this.timeline], step, note: [this.speechHint(), note].filter(Boolean).join(' '), trigger: 'verify', signal });
       this.guard(signal);
       this.add('slow', review.nextStep || review.reason);
       this.deps.report({ slow: review });

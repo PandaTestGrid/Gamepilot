@@ -20,9 +20,10 @@ function fixture(initial: ScreenWatchMode, changed = 500) {
   const capture = vi.fn<(signal: AbortSignal) => Promise<AutomationFrame>>(() => Promise.resolve(frame(++seq)));
   const sample = vi.fn((image: AutomationFrame) => Promise.resolve(tiles(image.index % 2 ? 0 : changed)));
   const onProbe = vi.fn<(image: AutomationFrame, ratio: number) => Promise<boolean>>(() => Promise.resolve(false));
-  const watch = new ScreenWatch({ capture, sample, onProbe, mode: () => mode });
+  const onArchive = vi.fn<(image: AutomationFrame, ratio: number) => void>();
+  const watch = new ScreenWatch({ capture, sample, onProbe, onArchive, mode: () => mode });
   watches.push(watch);
-  return { watch, capture, sample, onProbe, setMode: (next: ScreenWatchMode) => { mode = next; } };
+  return { watch, capture, sample, onProbe, onArchive, setMode: (next: ScreenWatchMode) => { mode = next; } };
 }
 
 beforeEach(() => { vi.useFakeTimers(); });
@@ -187,5 +188,26 @@ describe('watch scheduling and interruption', () => {
     s.onProbe.mockRejectedValueOnce(new Error('unavailable'));
     s.watch.start(); await advance(3600);
     expect(s.onProbe.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('archives thought-time motion frames and significant idle fallback frames', async () => {
+    const thinking = fixture('thinking', 500);
+    thinking.watch.start();
+    await advance(300);
+    expect(thinking.onArchive).toHaveBeenCalledTimes(1);
+    expect(thinking.onArchive.mock.calls[0]?.[0].index).toBe(2);
+    expect(thinking.onArchive.mock.calls[0]?.[1]).toBeGreaterThan(0.015);
+
+    const idle = fixture('idle');
+    idle.watch.start();
+    await advance(2000);
+    expect(idle.onProbe).toHaveBeenCalledTimes(3);
+    await advance(5000);
+    expect(idle.onProbe).toHaveBeenCalledTimes(3);
+    await advance(16_000);
+    expect(idle.onProbe).toHaveBeenCalledTimes(6);
+    // After six noops only a large local change is archived, without an LLM probe.
+    expect(idle.onArchive.mock.calls.length).toBeGreaterThan(0);
+    expect(idle.onProbe).toHaveBeenCalledTimes(6);
   });
 });

@@ -99,14 +99,14 @@ def _parse_delta(payload: dict[str, Any]) -> tuple[str, str]:
     return content, reasoning
 
 
-_AUTOMATION_LIMITS = {"fast": 768, "reflect": 6144, "rescue": 512}
+_AUTOMATION_LIMITS = {"fast": 768, "reflect": 6144, "rescue": 512, "prefill": 1}
 
 
 def check_automation_mode(value: object) -> str | None:
     if value is None:
         return None
     if not isinstance(value, str) or value not in _AUTOMATION_LIMITS:
-        raise ValueError("automationMode 必须为 fast、reflect 或 rescue")
+        raise ValueError("automationMode 必须为 fast、reflect、rescue 或 prefill")
     return value
 
 
@@ -116,7 +116,7 @@ def _automation_options(payload: dict[str, Any], base_url: str, mode: str) -> No
     payload["stream"] = mode == "fast"
     if mode == "fast":
         payload["stream_options"] = {"include_usage": True}
-    else:
+    elif mode in ("reflect", "rescue"):
         payload["response_format"] = {"type": "json_object"}
     deepseek = urlsplit(base_url).hostname == "api.deepseek.com"
     if deepseek:
@@ -162,7 +162,7 @@ def _automation_response(
         return _automation_result("", "cancelled") if stopped() else _automation_result(content, finish, data.get("usage"))
 
     if mode != "fast":
-        raise RuntimeError("复核要求非流式 JSON，服务返回了 SSE")
+        raise RuntimeError("该自动化模式要求非流式回复，服务返回了 SSE")
     chunks: list[str] = []
     finish = None
     usage = None

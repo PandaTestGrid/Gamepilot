@@ -35,6 +35,7 @@ const mocks = vi.hoisted(() => {
     delay: vi.fn<(ms: number, signal: AbortSignal) => Promise<void>>(),
     frame: vi.fn<(deviceId: string, index?: number, ts?: number) => Promise<{ image: string; index: number; ts: number }>>(),
     fast: vi.fn(), chat: vi.fn(), stt: vi.fn(), legacyFrame: vi.fn(),
+    historyAppend: vi.fn(() => Promise.resolve({ appended: 1, lastId: 1 })), historyRecall: vi.fn(() => Promise.resolve({ events: [], frames: [], text: '' })),
     offEngine: vi.fn(),
     record: vi.fn(), micCancel: vi.fn(), captionStop: vi.fn(), observe: vi.fn(),
     beginSession: vi.fn(), endSession: vi.fn(), setThinking: vi.fn(), setResult: vi.fn(),
@@ -69,6 +70,8 @@ vi.mock('@/lib/ai/ai-chat-once', () => ({ chatOnce: mocks.chat }));
 vi.mock('@/lib/ai/egress-consent', () => ({ ensureEgressConsent: mocks.consent }));
 vi.mock('@/lib/rpc', () => ({
   liveVideoFrame: mocks.frame,
+  automationHistoryAppend: mocks.historyAppend,
+  automationHistoryRecall: mocks.historyRecall,
   fetchFrameDataUrl: mocks.legacyFrame,
   aiStt: mocks.stt,
   onEngineNotification: (handler: (message: Notification) => void) => {
@@ -495,5 +498,18 @@ describe('HTTP automation writer, microphone and stopping safety', () => {
     expect(useHttpAutomationStore.getState().transcript).toEqual([{ role: 'user', text: '打开设置' }]);
     expect(mocks.pause).toHaveBeenCalledTimes(1);
     expect(mocks.resume).toHaveBeenCalledTimes(1);
+  });
+
+  it('queues persistent timeline events off the hot path and flushes them on stop', async () => {
+    await useHttpAutomationStore.getState().start(false);
+    const deps = mocks.deps;
+    expect(deps?.history).toBeDefined();
+    deps?.history?.append({ kind: 'frame', text: '画面变化', frames: [{ dataUrl: 'data:image/jpeg;base64,AA==', index: 1, ts: 1 }] });
+    await flush();
+    expect(mocks.historyAppend).toHaveBeenCalledTimes(1);
+    const [session, events] = mocks.historyAppend.mock.calls[0] as unknown as [string, unknown[]];
+    expect(session).toMatch(/^http-/);
+    expect(events[0]).toMatchObject({ kind: 'frame' });
+    await useHttpAutomationStore.getState().stop();
   });
 });

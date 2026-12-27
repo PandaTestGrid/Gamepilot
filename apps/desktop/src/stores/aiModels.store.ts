@@ -20,6 +20,8 @@ export interface AiModelConfig {
   readonly model: string;
   /** 推理等级；缺省 = 跟随服务端 */
   readonly reasoningEffort?: ReasoningEffort;
+  /** 直控记忆窗口（token）；缺省 = 保守的 32768 */
+  readonly contextWindow?: number;
 }
 
 interface AiModelsState {

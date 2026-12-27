@@ -5,8 +5,16 @@ import { ActionLineParser, isScreenActionAllowedOnPartial, parseScreenActionLine
 import type { FastInput, FastOutcome, ReviewInput } from './http-automation';
 import type { DualBrainDecision } from './dual-brain-prompt';
 import type { DevicePlatform } from './live-device-tools';
+import type { HistoryRecorder } from './history-archive';
+import type { AutomationHistoryFrame } from '@/lib/rpc';
 
 interface Model { baseUrl: string; apiKey: string; model: string }
+export interface ActionDialogueOptions {
+  readonly history?: HistoryRecorder;
+  readonly contextTokens?: number;
+  readonly prefillSignal?: AbortSignal;
+  readonly prefill?: boolean;
+}
 function assertLive(signal: AbortSignal): void {
   if (signal.aborted) throw new DOMException('当前请求已停止', 'AbortError');
 }
@@ -24,26 +32,75 @@ function parseReview(raw: string): { complete: boolean; resume: boolean; plan: s
 export class ActionDialogue {
   private readonly memory: VisionMemory;
   private readonly endpoint: Model;
+  private readonly history?: HistoryRecorder;
+  private readonly prefillSignal?: AbortSignal;
+  private readonly prefillEnabled: boolean;
+  private prefillEpoch = -1;
+  private prefilling = false;
+  private prefillController?: AbortController;
   private lastAlert = '';
   private watchGoal = '';
   private watchArmed = false;
-  constructor(model: Model, platform: DevicePlatform) {
+  constructor(model: Model, platform: DevicePlatform, options: ActionDialogueOptions = {}) {
     this.endpoint = { baseUrl: model.baseUrl, apiKey: model.apiKey, model: model.model };
-    this.memory = new VisionMemory({ reserveOutputTokens: 6144, maxArchivedTurns: 60, systemPrompt: [
-      VISION_SHARED_SYSTEM_PROMPT, `目标设备：${platform}。只在这个设备上操作。`,
-      '列表滚动使用 scroll X Y DX DY，向下浏览时 DY 为正。双击使用 double_click X Y。',
-      platform === 'android' ? '打开已安装应用可用 open_app "应用名称"。' : '启动应用请从设备上实际可见的入口进入。',
-      '语音片段只允许可逆准备。监看时仅在用户交代的条件出现后响应，无关变化只输出 noop。观察条件尚未满足时先告诉用户已开始关注，然后结束本轮，等画面变化。',
-      '需要核对本次会话较早的信息时，复核计划可单独填写 recall_history last 5m、recall_history turns 1-3 或 recall_history seq 2-6。其他计划写成给下一轮的具体步骤。',
-    ].join('\n') });
+    this.history = options.history;
+    this.prefillSignal = options.prefillSignal;
+    this.prefillEnabled = options.prefill === true;
+    const contextTokens = options.contextTokens && Number.isFinite(options.contextTokens) && options.contextTokens >= 8192
+      ? Math.floor(options.contextTokens)
+      : undefined;
+    this.memory = new VisionMemory({
+      ...(contextTokens ? { maxTokens: contextTokens } : {}),
+      reserveOutputTokens: 6144, maxArchivedTurns: 60, systemPrompt: [
+        VISION_SHARED_SYSTEM_PROMPT, `目标设备：${platform}。只在这个设备上操作。`,
+        '列表滚动使用 scroll X Y DX DY，向下浏览时 DY 为正。双击使用 double_click X Y。',
+        platform === 'android' ? '打开已安装应用可用 open_app "应用名称"。' : '启动应用请从设备上实际可见的入口进入。',
+        '语音片段只允许可逆准备。监看时仅在用户交代的条件出现后响应，无关变化只输出 noop。观察条件尚未满足时先告诉用户已开始关注，然后结束本轮，等画面变化。',
+        '需要核对本次会话较早的信息时，复核计划可单独填写 recall_history last 5m、recall_history turns 1-3 或 recall_history seq 2-6。其他计划写成给下一轮的具体步骤。',
+      ].join('\n'),
+    });
+  }
+
+  private schedulePrefill(): void {
+    if (!this.prefillEnabled || this.prefilling || this.prefillSignal?.aborted) return;
+    const stats = this.memory.stats();
+    if (!stats.needsPrefill || stats.prefixEpoch === this.prefillEpoch) return;
+    const epoch = stats.prefixEpoch;
+    const messages = this.memory.messages();
+    this.prefillEpoch = epoch;
+    this.prefilling = true;
+    const controller = new AbortController();
+    this.prefillController = controller;
+    const onStop = (): void => controller.abort();
+    this.prefillSignal?.addEventListener('abort', onStop, { once: true });
+    void (async () => {
+      try {
+        if (this.prefillSignal?.aborted) return;
+        await chatOnce({ ...this.endpoint, messages, automationMode: 'prefill' }, { signal: controller.signal, timeoutMs: 60_000 });
+        const now = this.memory.stats();
+        if (now.prefixEpoch === epoch && now.needsPrefill) this.memory.markPrefilled();
+      } catch {
+        // Cache warm-up is best effort. A stale/absent prefix must not affect the active goal.
+      } finally {
+        this.prefillSignal?.removeEventListener('abort', onStop);
+        if (this.prefillController === controller) this.prefillController = undefined;
+        this.prefilling = false;
+        if (this.memory.stats().needsPrefill && this.memory.stats().prefixEpoch !== this.prefillEpoch) this.schedulePrefill();
+      }
+    })();
+  }
+
+  private fastLog(goal: string, note?: string): string {
+    return `目标：${goal}${note ? `；${note}` : ''}`;
   }
 
   async fast(input: FastInput): Promise<FastOutcome> {
     const { signal, goal, source, step = 1 } = input;
     if (source === 'request' && step === 1) {
+      this.prefillController?.abort();
       this.lastAlert = '';
       this.watchGoal = goal;
-      this.watchArmed = /监|观察|等|当|如果|一旦|看到|出现|持续|一直|帮我玩|自动|watch|when|until|monitor/i.test(goal);
+      this.watchArmed = /监|观察|盯|留意|注意|等|当|如果|一旦|看到|出现|持续|一直|帮我玩|自动|完成后|好了|结束|提醒|通知|告诉我|watch|when|until|monitor|notify|after/i.test(goal);
     }
     const temporary = source === 'partial' || source === 'watch';
     const frames = input.frames ?? [input.frame];
@@ -53,7 +110,10 @@ export class ActionDialogue {
           `当前用户目标：${goal}。第 ${step} 轮。${input.note ?? ''}`,
       '返回一条界面操作。回答用 say，结束用 done。不要输出代码块。',
     ].join('\n');
-    if (!temporary) this.memory.appendUser(request, frames);
+    if (!temporary) {
+      this.memory.appendUser(request, frames);
+      this.history?.append({ kind: 'fast_user', text: this.fastLog(goal, input.note), frames });
+    }
     if (this.memory.stats().overBudget) throw new Error('当前上下文超过视觉模型的输入预算');
     const messages = temporary ? this.memory.ephemeralUser(request, frames) : this.memory.messages();
     const parser = new ActionLineParser();
@@ -65,7 +125,7 @@ export class ActionDialogue {
     const consume = (action: ScreenAction): void => {
       assertLive(signal);
       if (terminal) return;
-      if (source === 'partial' && !isScreenActionAllowedOnPartial(action, goal)) return;
+      if (source === 'partial' && !isScreenActionAllowedOnPartial(action, goal, { allowClick: true })) return;
       if (action.kind === 'say') {
         if (source === 'watch' && action.text === this.lastAlert) { terminal = true; return; }
         if (source === 'watch') this.lastAlert = action.text;
@@ -100,24 +160,62 @@ export class ActionDialogue {
       if (!terminal) for (const action of parser.flush()) consume(action);
       const outcome = await (result ?? Promise.resolve<FastOutcome>(spoken ? { kind: 'answer', text: spoken } : { kind: 'noop', text: '' }));
       assertLive(signal);
+      const raw = accepted.join('\n') || 'noop';
       if (!temporary || spoken || outcome.kind === 'action') {
-        if (temporary) this.memory.appendUser(request, frames);
-        this.memory.appendAssistant(accepted.join('\n') || 'noop');
+        if (temporary) {
+          this.memory.appendUser(request, frames);
+          this.history?.append({ kind: source === 'partial' ? 'partial_user' : 'watch_user', text: this.fastLog(goal, input.note), frames });
+          this.history?.append({ kind: 'fast_assistant', text: raw });
+        } else {
+          this.history?.append({ kind: 'fast_assistant', text: raw });
+        }
+        this.memory.appendAssistant(raw);
+        this.schedulePrefill();
       }
       return outcome;
     } catch (error) {
       // Preserve an action already dispatched, even if the provider disconnects before stream framing ends.
       if (result) await result.catch(() => undefined);
       assertLive(signal);
-      if (!temporary) this.memory.appendAssistant(`${accepted.join('\n')}\n# 本轮输出异常`);
+      if (!temporary) {
+        this.memory.appendAssistant(`${accepted.join('\n')}\n# 本轮输出异常`);
+        this.history?.append({ kind: 'fast_assistant', text: `${accepted.join('\n') || 'noop'}\n# 本轮输出异常` });
+        this.schedulePrefill();
+      }
       throw error;
     }
+  }
+
+  private async recall(query: string, signal: AbortSignal): Promise<{ frames: readonly AutomationHistoryFrame[]; text: string }> {
+    if (this.history) {
+      try {
+        const recalled = await this.history.recall(query);
+        assertLive(signal);
+        return recalled;
+      } catch {
+        // Older engines or an unavailable history directory fall back to the resident window.
+      }
+    }
+    assertLive(signal);
+    const recalled = this.memory.recall(query);
+    return {
+      frames: recalled.frames.map((item) => ({
+        dataUrl: item.dataUrl,
+        index: item.index ?? -1,
+        ts: item.ts ?? 0,
+        ...(item.width !== undefined ? { width: item.width } : {}),
+        ...(item.height !== undefined ? { height: item.height } : {}),
+      })),
+      text: recalled.text,
+    };
   }
 
   async review(input: ReviewInput): Promise<DualBrainDecision> {
     const { goal, signal, frame, note, step } = input;
     const evidence = input.timeline.slice(input.timeline.findLastIndex((entry) => entry.kind === 'user') + 1).filter((entry) => entry.kind === 'tool_result').slice(-12).map(({ at, text }) => `${at} ${text.slice(0, 400)}`);
+    const reviewLog = `目标：${goal}；轮次：${step ?? 1}${note ? `；${note}` : ''}`;
     this.memory.appendUser(`[MODE: LOW_THINK_REFLECT]\n目标：${goal}\n轮次：${step ?? 1}\n${note ?? ''}\n设备反馈：${evidence.join('\n')}\n核对所有要求，返回约定的三个 JSON 字段。`, [frame]);
+    this.history?.append({ kind: 'reflect_user', text: reviewLog, frames: [frame] });
     for (let round = 0; round <= 12; round++) {
       assertLive(signal);
       if (this.memory.stats().overBudget) throw new Error('无法在保留关键画面的情况下继续复核');
@@ -131,9 +229,13 @@ export class ActionDialogue {
       const raw = reply.content ?? '';
       const { complete, resume, plan } = parseReview(raw);
       this.memory.appendAssistant(raw);
+      this.history?.append({ kind: 'reflect_assistant', text: raw });
+      this.schedulePrefill();
       if (resume && /^recall_history\s/.test(plan)) {
-        const recall = this.memory.recall(plan);
-        this.memory.appendUser(`[MODE: LOW_THINK_REFLECT]\n目标：${goal}\n以下仅为本次会话的历史证据：\n${recall.text}`, recall.frames);
+        const recalled = await this.recall(plan, signal);
+        const recallText = `[MODE: LOW_THINK_REFLECT]\n目标：${goal}\n以下仅为本次会话的历史证据：\n${recalled.text}`;
+        this.memory.appendUser(recallText, recalled.frames);
+        this.history?.append({ kind: 'reflect_user', text: `历史回看 ${plan}\n${recalled.text}`, frames: recalled.frames });
         continue;
       }
       if (complete) {

@@ -69,6 +69,9 @@ export const REQUIRED_ENGINE_METHODS: readonly string[] = [
   'live.video.frame',
   'live.video.instruction',
   'live.video.continue',
+  // 单工直控的持久时间轴与画面回看（旧引擎会回退到内存窗口）
+  'automation.history.append',
+  'automation.history.recall',
   'ai.models',
   // 语音转文字（设置 → 语音；音频随请求传入，不落盘）
   'ai.stt',

@@ -2,7 +2,7 @@
 
 **Goal:** Support HTTP simplex vision models and realtime duplex voice models under one direct-device fast/slow automation contract, without replacing either existing legacy mode.
 
-**Architecture:** Keep the selected protocol independent from the persisted fast/slow opt-in. Both routes consume a latest user goal, annotated device frames and action-result timeline, use a single LiveTaskRunner device writer, and treat slow-brain results only as plans or verification. HTTP fast turns stream one validated JSONL command with thinking off; realtime keeps provider tools. Neither automation route calls submitTask/delegate_task. Legacy Agent remains available with the opt-in disabled.
+**Architecture:** Two independent direct-control loops share the device writer and fresh-frame contract. HTTP simplex uses one configured vision model for fast no-thinking streamed command lines, low-thinking JSON reflection and background prefix prefill, with a shared append-only multimodal window and a persistent on-disk timeline for slow recall. Realtime duplex uses its own provider bridge: native tools (or provider action lines), direct execution, fresh post-action frames and self-continuation; it never calls the HTTP slow brain or creates Agent tasks. Reflection is smart: pure non-GUI say/done answers directly, while GUI work, noop/escalate, errors, loops and budget stops are verified. Legacy Agent remains available only as an explicit mode.
 
 **Tech Stack:** React/Zustand, TypeScript engine RPC, Python realtime adapters, Vitest/pytest.
 
@@ -42,11 +42,14 @@
 - Verify existing development app without restarting an active call, submitting game actions or exposing secrets. Explicitly distinguish unit tests from physical microphone/model end-to-end verification.
 
 ## Decisions / trade-offs
-- Keep two transports, not a mandatory migration to HTTP; same execution contract need not mean identical wire timing.
-- HTTP uses the active configured vision model for both fast and slow with different reasoning settings. Realtime uses configured voice fast model and active HTTP slow model.
+- Keep two transports, not a mandatory migration to HTTP; same execution contract need not mean identical wire timing. Realtime has no HTTP slow brain; HTTP has no Agent delegation.
+- HTTP uses the active configured vision model for fast, reflect, rescue and prefill with different decoding settings. Realtime uses the configured realtime provider model and continues itself.
 - Existing provider audio unit timing is preserved; Google independent frame feedback is available, ModelBest takes the next unit. Do not claim parity in measured performance.
 - No broad workspace refactor, no source copied into the Tauri shell, no changes to unrelated Agent permissions/docking work.
-- Partial ASR preprocessing is supported, but final intent/explicit safe controls are required before device writes.
+- Partial ASR may prepare reversible actions (open/scroll/say; click/double_click only for a resolved target and non-destructive text); input, submit and delete remain final-speech only. Live partial speech is injected into the next fast/slow prompt while an action runs.
+- Slow-brain local shell execution is intentionally not ported. Slow recall is read-only over the resident window and the persistent timeline; `run_bash` pauses and asks the user.
+- Persistent timeline is append-only (`events.jsonl` + `history.txt` + `frames/`), bounded by frame retention, and strictly read-only recall; archive write failure degrades to the memory window without affecting device control.
+- Fast actions stay one GUI action per model request (the prompt requires one); multi-command lines are not executed blind from one generation. A missing post-action frame stops instead of acting on stale pixels.
 - Completion, cancellation, permissions and fresh-frame evidence are acceptance criteria, not optional UX decoration.
 
 ## Required checks
@@ -57,5 +60,16 @@
 
 Expected: relevant tests pass, HTTP automation invokes zero Agent submissions, both adapters preserve the same goal and device-control ownership, legacy tests remain green. External gateway availability and physical microphone testing must be reported separately.
 
+## Phase 2: MiniSkydive parity follow-up
+
+Added after comparing the two control loops with the reference source:
+
+- Persistent single-mode timeline: engine `automation.history.append` / `automation.history.recall` with append-only `events.jsonl`, `history.txt`, JPEG/PNG `frames/`, bounded frame retention and strict session-id/range validation. Frontend `HistoryArchive` queues writes off the hot path, degrades silently, and feeds `ActionDialogue` slow recall with resident-memory fallback.
+- Fast logging records fast user/assistant turns, actions/results (with post-action frames), reflections and recalls. Significant screen changes observed while thinking or during idle fallback are archived without an LLM probe.
+- Smart reflection: pure non-GUI say/done answers directly; GUI actions, noop/escalate, errors, cycles, 12-step bursts and wait limits still invoke slow verification.
+- Partial speech may prepare a reversible click/double-click on a clear target; running partial speech is included in the next fast/slow prompt.
+- Context window is configurable per model (8K–1M; default 32768). Compaction marks the prefix for a background `automationMode: "prefill"` warm-up; failure is ignored and never delays the active goal.
+- Checked reference details: the reference's active-watch list is declared but not populated in the sampled version; GamePilot keeps its regex-armed watch plus last-alert dedup instead of porting an empty cleanup shell. Realtime remains native provider tool-calling (not the reference's text-action-line bridge); provider matrix remains ModelBest + Google Live. No OpenAI Realtime adapter is added in this phase.
+
 ## Status
-Implementation complete. Both protocol routes are wired; isolated staged snapshot typecheck and 213 scoped frontend tests pass, 50 realtime/frame engine tests pass, and changed source lint passes. The existing application shows the protocol-independent fast/slow setting. No physical microphone/model/game-action end-to-end test was performed and no active engine session was restarted. Unrelated dirty edits were excluded from the staged snapshot.
+Implementation complete for the two direct-control loops plus the Phase 2 follow-up. Scoped frontend and engine tests, typecheck/lint are run against an isolated staged snapshot; persistent timeline, prefill, smart reflection, partial speech, watch archive and model context window are covered by simulated tests. No physical microphone, remote model or real game-action end-to-end verification was performed; the running engine must be restarted to load the new RPC symbols (`automation.history.*`, prefill mode). Unrelated dirty edits are excluded from the staged snapshot.

@@ -1,14 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AiChatEventPayload, AiChatMessageParam } from '@/lib/rpc';
 import type { chatOnce } from './ai-chat-once';
-import { ActionDialogue } from './action-dialogue';
+import { ActionDialogue, type ActionDialogueOptions } from './action-dialogue';
+import type { HistoryRecorder } from './history-archive';
+import type { AutomationHistoryEventInput } from '@/lib/rpc';
 import { HttpAutomation, type AutomationFrame, type HttpAutomationDependencies, type ReviewInput } from './http-automation';
 
 const mocks = vi.hoisted(() => ({ chat: vi.fn<typeof chatOnce>() }));
 vi.mock('./ai-chat-once', () => ({ chatOnce: mocks.chat }));
 
 type Request = Parameters<typeof chatOnce>[0] & { readonly automationMode?: string };
-type Mode = 'fast' | 'reflect' | 'rescue';
+type Mode = 'fast' | 'reflect' | 'rescue' | 'prefill';
 interface Script { readonly mode: Mode; readonly content: string; readonly chunks?: readonly string[]; readonly pending?: Promise<AiChatEventPayload> }
 const model = { baseUrl: 'https://vision.example/v1', apiKey: 'fixture-key', model: 'fixture-vision' };
 const complete = JSON.stringify({ task_completed: true, should_continue: false, next_action_plan: '' });
@@ -33,8 +35,8 @@ function scripted(scripts: readonly Script[], events: string[] = []) {
   return queue;
 }
 
-function integration(overrides: Partial<HttpAutomationDependencies> = {}) {
-  const dialogue = new ActionDialogue(model, 'android');
+function integration(overrides: Partial<HttpAutomationDependencies> = {}, dialogueOptions: ActionDialogueOptions = {}) {
+  const dialogue = new ActionDialogue(model, 'android', dialogueOptions);
   const events: string[] = [];
   let index = 0;
   const capture = vi.fn<HttpAutomationDependencies['capture']>((signal, after) => {
@@ -112,21 +114,33 @@ describe('HTTP real scheduler + plain-line dialogue + shared memory', () => {
     expect(requests().map((request) => request.automationMode)).toEqual(['fast', 'fast', 'reflect']);
   });
 
-  it('streaming say is nonterminal, allowing the same generation to finish with done and invoke verification', async () => {
+  it('streaming say is nonterminal and a following done still waits for verification after a GUI action', async () => {
     const s = integration();
     scripted([
+      { mode: 'fast', content: 'click 100 200\n' },
       { mode: 'fast', content: 'say "已找到设置"\ndone "ready"\n', chunks: ['say "已找', '到设置"\n', 'done "ready"\n'] },
       { mode: 'reflect', content: complete },
     ]);
     await s.runtime.submit('请找到设置');
-    expect(s.execute).not.toHaveBeenCalled();
+    expect(s.execute).toHaveBeenCalledTimes(1);
     expect(s.slow).toHaveBeenCalledTimes(1);
     expect(s.report.mock.calls.filter(([update]) => update.assistant === '已找到设置')).toHaveLength(1);
-    expect(serialized(requests()[1]!.messages)).toContain('say \\"已找到设置\\"');
-    expect(serialized(requests()[1]!.messages)).toContain('done \\"ready\\"');
+    expect(serialized(requests()[2]!.messages)).toContain('say \\"已找到设置\\"');
+    expect(serialized(requests()[2]!.messages)).toContain('done \\"ready\\"');
   });
 
-  it.each(['type "秘密消息"', 'press enter', 'hotkey ctrl+s', 'click 500 500', 'done "completed"'])('partial speech rejects irreversible or unconfirmed output without reflection: %s', async (line) => {
+  it('a pure say/done answer skips verification, while noop still goes to the slow brain', async () => {
+    const s = integration();
+    scripted([{ mode: 'fast', content: 'say "你好"\ndone "answered"\n' }]);
+    await s.runtime.submit('你好');
+    expect(s.slow).not.toHaveBeenCalled();
+    expect(s.report.mock.calls.filter(([update]) => update.assistant === '你好')).toHaveLength(1);
+    scripted([{ mode: 'fast', content: 'noop\n' }, { mode: 'reflect', content: complete }]);
+    await s.runtime.submit('帮我看看');
+    expect(s.slow).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['type "秘密消息"', 'press enter', 'hotkey ctrl+s', 'done "completed"'])('partial speech rejects irreversible or unconfirmed output without reflection: %s', async (line) => {
     const s = integration();
     scripted([{ mode: 'fast', content: `${line}\n` }]);
     expect(await s.runtime.partial('帮我打开微信')).toBe(false);
@@ -134,6 +148,15 @@ describe('HTTP real scheduler + plain-line dialogue + shared memory', () => {
     expect(s.slow).not.toHaveBeenCalled();
     expect(requests()).toHaveLength(1);
     expect(requests()[0]?.automationMode).toBe('fast');
+  });
+
+  it('partial speech may prepare a reversible click on a clearly resolved target, but not a destructive one', async () => {
+    const s = integration();
+    scripted([{ mode: 'fast', content: 'click 500 500\n' }]);
+    expect(await s.runtime.partial('帮我打开设置')).toBe(true);
+    expect(s.execute).toHaveBeenCalledExactlyOnceWith('tap_screen', '{"x":0.5,"y":0.5}', expect.any(AbortSignal));
+    expect(s.slow).not.toHaveBeenCalled();
+    expect(await s.runtime.partial('帮我打开设置，然后删除文件')).toBe(false);
   });
 
   it('partial reversible app preparation runs once, captures a newer frame, and does not enter reflection', async () => {
@@ -150,25 +173,23 @@ describe('HTTP real scheduler + plain-line dialogue + shared memory', () => {
     const s = integration();
     scripted([
       { mode: 'fast', content: 'say "开始关注下载进度"\ndone "watching"\n' },
-      { mode: 'reflect', content: complete },
       { mode: 'fast', content: 'noop\n' },
       { mode: 'fast', content: 'noop\n' },
       { mode: 'fast', content: 'type "禁止"\n' },
       { mode: 'fast', content: 'done "ready"\n' },
-      { mode: 'reflect', content: complete },
     ]);
     await s.runtime.submit('监控下载完成后提醒我');
     expect(await s.runtime.observe(frame(50), 0.2)).toBe(false);
     expect(await s.runtime.observe(frame(51), 0.3)).toBe(false);
     expect(await s.runtime.partial('帮我打开微信')).toBe(false);
-    const firstWatch = requests()[2]!.messages;
-    const secondWatch = requests()[3]!.messages;
-    const ignoredPartial = requests()[4]!.messages;
+    const firstWatch = requests()[1]!.messages;
+    const secondWatch = requests()[2]!.messages;
+    const ignoredPartial = requests()[3]!.messages;
     expect(secondWatch.slice(0, -1)).toEqual(firstWatch.slice(0, -1));
     expect(ignoredPartial.slice(0, -1)).toEqual(firstWatch.slice(0, -1));
     await s.runtime.submit('新的完整目标');
-    expect(requests()[5]!.messages.slice(0, firstWatch.length - 1)).toEqual(firstWatch.slice(0, -1));
-    expect(s.slow).toHaveBeenCalledTimes(2);
+    expect(requests()[4]!.messages.slice(0, firstWatch.length - 1)).toEqual(firstWatch.slice(0, -1));
+    expect(s.slow).not.toHaveBeenCalled();
   });
 
   it('pausing a pending fast request prevents late model output from causing device input or reflection', async () => {
@@ -191,7 +212,7 @@ describe('HTTP real scheduler + plain-line dialogue + shared memory', () => {
     const s = integration({ execute: oldExecute });
     scripted([
       { mode: 'fast', content: 'click 100 200\n', chunks: ['click 100 200\n'] },
-      { mode: 'fast', content: 'done "new"\n' },
+      { mode: 'fast', content: 'noop\n' },
       { mode: 'reflect', content: complete },
     ]);
     const old = s.runtime.submit('旧目标');
@@ -239,27 +260,29 @@ describe('HTTP real scheduler + plain-line dialogue + shared memory', () => {
   it('empty reflection uses a bounded no-thinking rescue with the identical memory prefix', async () => {
     const s = integration();
     scripted([
+      { mode: 'fast', content: 'click 100 200\n' },
       { mode: 'fast', content: 'done "review"\n' },
       { mode: 'reflect', content: '' },
       { mode: 'rescue', content: complete },
     ]);
     await s.runtime.submit('确认当前状态');
-    expect(requests().map((request) => request.automationMode)).toEqual(['fast', 'reflect', 'rescue']);
-    expect(requests()[1]?.maxTokens).toBe(6144);
-    expect(requests()[2]).toMatchObject({ maxTokens: 512, reasoningEffort: 'off' });
-    expect(requests()[2]?.messages).toEqual(requests()[1]?.messages);
+    expect(requests().map((request) => request.automationMode)).toEqual(['fast', 'fast', 'reflect', 'rescue']);
+    expect(requests()[2]?.maxTokens).toBe(6144);
+    expect(requests()[3]).toMatchObject({ maxTokens: 512, reasoningEffort: 'off' });
+    expect(requests()[3]?.messages).toEqual(requests()[2]?.messages);
     expect(s.report).toHaveBeenCalledWith({ phase: 'listening', activity: null, feedback: '已完成' });
   });
 
   it('an empty rescue also fails visibly rather than inventing completion', async () => {
     const s = integration();
     scripted([
+      { mode: 'fast', content: 'click 100 200\n' },
       { mode: 'fast', content: 'done "review"\n' },
       { mode: 'reflect', content: '' },
       { mode: 'rescue', content: '' },
     ]);
     await s.runtime.submit('核对设置');
-    expect(requests().map((request) => request.automationMode)).toEqual(['fast', 'reflect', 'rescue']);
+    expect(requests().map((request) => request.automationMode)).toEqual(['fast', 'fast', 'reflect', 'rescue']);
     expect(s.report.mock.calls.some(([update]) => update.phase === 'error')).toBe(true);
     expect(s.report.mock.calls.some(([update]) => update.feedback === '已完成')).toBe(false);
   });
@@ -271,11 +294,11 @@ describe('HTTP real scheduler + plain-line dialogue + shared memory', () => {
     { task_completed: 'true', should_continue: false, next_action_plan: '' },
   ])('reflection must contain exactly the three valid fields and not silently complete: %j', async (invalid) => {
     const s = integration();
-    scripted([{ mode: 'fast', content: 'done "review"\n' }, { mode: 'reflect', content: JSON.stringify(invalid) }]);
+    scripted([{ mode: 'fast', content: 'click 100 200\n' }, { mode: 'fast', content: 'done "review"\n' }, { mode: 'reflect', content: JSON.stringify(invalid) }]);
     await s.runtime.submit('确认设置');
     expect(s.report.mock.calls.some(([update]) => update.phase === 'error')).toBe(true);
     expect(s.report.mock.calls.some(([update]) => update.feedback === '已完成')).toBe(false);
-    expect(s.execute).not.toHaveBeenCalled();
+    expect(s.execute).toHaveBeenCalledTimes(1);
   });
 
   it('a slow plan requesting local command execution pauses instead of invoking a device or script tool', async () => {
@@ -284,5 +307,74 @@ describe('HTTP real scheduler + plain-line dialogue + shared memory', () => {
     await s.runtime.submit('分析当前画面');
     expect(s.execute).not.toHaveBeenCalled();
     expect(s.report).toHaveBeenCalledWith({ phase: 'paused', activity: null, feedback: '需要用户处理本机命令' });
+  });
+
+  it('records fast, action and reflection events on disk and uses persisted frames when the slow brain recalls history', async () => {
+    const appended: AutomationHistoryEventInput[] = [];
+    const append = vi.fn((event: AutomationHistoryEventInput) => { appended.push(event); });
+    const recall = vi.fn(() => Promise.resolve({
+      frames: [{ dataUrl: 'data:image/jpeg;base64,HISTORY-FRAME', index: 7, ts: 70 }],
+      text: '历史证据：已打开设置',
+    }));
+    const history: HistoryRecorder = { append, recall, flush: () => Promise.resolve(), close: () => Promise.resolve() };
+    const s = integration({ history }, { history });
+    scripted([
+      { mode: 'fast', content: 'click 100 200\n' },
+      { mode: 'fast', content: 'done "looks good"\n' },
+      { mode: 'reflect', content: continueWith('recall_history last 5m') },
+      { mode: 'reflect', content: complete },
+    ]);
+    await s.runtime.submit('打开设置');
+    expect(s.slow).toHaveBeenCalledTimes(1);
+    expect(recall).toHaveBeenCalledExactlyOnceWith('recall_history last 5m');
+    expect(requests().map((request) => request.automationMode)).toEqual(['fast', 'fast', 'reflect', 'reflect']);
+    expect(serialized(requests()[3]!.messages)).toContain('历史证据：已打开设置');
+    expect(serialized(requests()[3]!.messages)).toContain('data:image/jpeg;base64,HISTORY-FRAME');
+    const kinds = appended.map((event) => event.kind);
+    for (const kind of ['fast_user', 'fast_assistant', 'action', 'action_result', 'reflect_user', 'reflect_assistant']) {
+      expect(kinds).toContain(kind);
+    }
+    const actionResult = appended.find((event) => event.kind === 'action_result');
+    expect(actionResult?.frames?.[0]?.index).toBeGreaterThan(0);
+    expect(appended.some((event) => event.frames?.some((item) => item.dataUrl.includes('HISTORY-FRAME')))).toBe(true);
+  });
+
+  it('falls back to the resident memory recall when the persistent history cannot be read', async () => {
+    const recall = vi.fn(() => Promise.reject(new Error('历史目录不可用')));
+    const history: HistoryRecorder = {
+      append: vi.fn(), recall, flush: () => Promise.resolve(), close: () => Promise.resolve(),
+    };
+    const s = integration({ history }, { history });
+    scripted([
+      { mode: 'fast', content: 'click 100 200\n' },
+      { mode: 'fast', content: 'done "ok"\n' },
+      { mode: 'reflect', content: continueWith('recall_history last 5m') },
+      { mode: 'reflect', content: complete },
+    ]);
+    await s.runtime.submit('打开设置');
+    expect(recall).toHaveBeenCalledTimes(1);
+    expect(s.execute).toHaveBeenCalledTimes(1);
+    expect(serialized(requests()[3]!.messages)).toContain('以下仅为本次会话的历史证据');
+    expect(s.report).toHaveBeenCalledWith({ phase: 'listening', activity: null, feedback: '已完成' });
+  });
+
+  it('warm-prefills the compacted prefix in the background without blocking or changing the active goal', async () => {
+    const s = integration({}, { contextTokens: 12000, prefill: true });
+    scripted([
+      { mode: 'fast', content: 'say "一"\ndone "a"\n' },
+      { mode: 'fast', content: 'say "二"\ndone "b"\n' },
+      { mode: 'fast', content: 'say "三"\ndone "c"\n' },
+      { mode: 'fast', content: 'say "四"\ndone "d"\n' },
+      { mode: 'fast', content: 'say "五"\ndone "e"\n' },
+      { mode: 'prefill', content: '' },
+    ]);
+    for (const goal of ['第一轮', '第二轮', '第三轮', '第四轮', '第五轮']) await s.runtime.submit(goal);
+    await vi.waitFor(() => expect(requests().map((request) => request.automationMode)).toEqual(['fast', 'fast', 'fast', 'fast', 'fast', 'prefill']));
+    expect(s.report.mock.calls.some(([update]) => update.phase === 'error')).toBe(false);
+    const prefill = requests()[5]!;
+    expect(prefill.maxTokens).toBeUndefined();
+    expect(prefill.tools).toBeUndefined();
+    expect(serialized(prefill.messages)).toContain('第五轮');
+    expect(s.slow).not.toHaveBeenCalled();
   });
 });

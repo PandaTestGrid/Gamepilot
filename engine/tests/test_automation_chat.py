@@ -71,6 +71,35 @@ def _call(mode: str, callback: Mock, **kwargs: Any) -> dict[str, Any]:
     )
 
 
+@pytest.mark.parametrize("host", ["api.openai.com", "api.deepseek.com"])
+def test_prefill_profile_warms_prefix_without_tools_or_json(post: Mock, host: str) -> None:
+    callback = Mock()
+    post.return_value = Reply(_json("ok"))
+    result = _call("prefill", callback, base_url=f"https://{host}/v1", tools=[{"type": "function"}], tool_choice="required")
+    body = post.call_args.kwargs["json"]
+    assert body["stream"] is False and body["max_tokens"] == 1
+    assert "response_format" not in body and "stream_options" not in body
+    assert "tools" not in body and "tool_choice" not in body
+    if host == "api.deepseek.com":
+        assert body["thinking"] == {"type": "disabled"}
+        assert "reasoning_effort" not in body
+    else:
+        assert body["reasoning_effort"] == "none"
+    callback.assert_not_called()
+    assert result["content"] == "ok" and result["toolCalls"] == []
+
+
+def test_prefill_rejects_streamed_reply_and_tool_call(post: Mock) -> None:
+    callback = Mock()
+    post.return_value = Reply(lines=("data: [DONE]",))
+    with pytest.raises(RuntimeError, match="非流式"):
+        _call("prefill", callback)
+    post.return_value = Reply({"choices": [{"message": {"content": "", "tool_calls": [{"id": "x"}]}}]})
+    with pytest.raises(RuntimeError, match="工具调用"):
+        _call("prefill", callback)
+    callback.assert_not_called()
+
+
 @pytest.mark.parametrize(("mode", "tokens"), [("fast", 768), ("reflect", 6144), ("rescue", 512)])
 @pytest.mark.parametrize("host", ["api.openai.com", "gateway.example", "api.deepseek.com", "api.deepseek.com.example"])
 def test_wire_profiles_override_legacy_options(post: Mock, mode: str, tokens: int, host: str) -> None:
@@ -262,6 +291,18 @@ def test_rpc_stream_failure_is_error_not_done(post: Mock) -> None:
     assert server.complete.wait(2)
     assert [event["kind"] for event in server.events] == ["delta", "error"]
     assert "private" not in str(server.events)
+
+
+def test_rpc_prefill_returns_done_without_streaming(post: Mock) -> None:
+    post.return_value = Reply(_json(""))
+    server = _register()
+    ack = server.methods["ai.chat"](_params("prefill"))
+    assert server.complete.wait(2)
+    assert len(server.events) == 1
+    assert server.events[0]["kind"] == "done" and server.events[0]["requestId"] == ack["requestId"]
+    assert not server.events[0]["cancelled"]
+    assert post.call_args.kwargs["json"]["stream"] is False
+    assert post.call_args.kwargs["json"]["max_tokens"] == 1
 
 
 @pytest.mark.parametrize("invalid", ["FAST", "", "other", 7, [], False])
