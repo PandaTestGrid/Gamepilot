@@ -24,7 +24,7 @@ dependencies = [
   "pyobjc-framework-quartz>=12.2.2; sys_platform == 'darwin'",
   "pyobjc-framework-applicationservices>=12.2.2; sys_platform == 'darwin'",
   # iOS ≥17.4：RSD 隧道 + DVT 截图 + HID（与 Android 同为标配依赖）
-  "pymobiledevice3>=10",
+  "pymobiledevice3>=11.84.0",
   "comtypes>=1.4 ; sys_platform == 'win32'",
   # Windows 本机窗口默认使用 Windows Graphics Capture（MIT）。
   "windows-capture>=2.0.1; sys_platform == 'win32'",
