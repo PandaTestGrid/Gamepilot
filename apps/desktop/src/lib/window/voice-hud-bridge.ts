@@ -23,6 +23,7 @@ import { useToastStore } from '@/stores/toast.store';
 import { useVoiceHudStore } from '@/stores/voiceHud.store';
 import { useVoiceStore } from '@/stores/voice.store';
 
+import { hideVoiceBubbleWindow, showVoiceBubbleWindow } from './voice-bubble';
 import {
   closeVoiceHudWindow,
   focusVoiceHudMainWindow,
@@ -189,13 +190,20 @@ export function startVoiceHudBridge(): () => void {
   const applyLayout = async (): Promise<void> => {
     if (disposed) return;
     const state = useVoiceHudStore.getState();
-    const signature = `${state.visible}|${state.drawerOpen}|${state.inkEnabled}|${state.hasInk}`;
+    const bubble = voiceHudSnapshot().bubble;
+    const bubbleKey = state.visible && bubble ? '1' : '';
+    const signature = `${state.visible}|${state.drawerOpen}|${state.inkEnabled}|${state.hasInk}|${bubbleKey}`;
     if (signature === applied) return;
     const wasEmpty = applied === '';
     applied = signature;
+    const syncBubble = async (): Promise<void> => {
+      if (bubble) await showVoiceBubbleWindow();
+      else await hideVoiceBubbleWindow();
+    };
     if (!state.visible) {
       if (!wasEmpty) {
         send({ kind: 'ink-clear' });
+        await hideVoiceBubbleWindow();
         await hideInkVoiceWindow();
         await closeVoiceHudWindow();
       }
@@ -204,15 +212,18 @@ export function startVoiceHudBridge(): () => void {
     if (state.inkEnabled) {
       await closeVoiceHudWindow();
       await showInkVoiceWindow(true);
+      await syncBubble();
       return;
     }
     if (state.hasInk) {
       await showInkVoiceWindow(false);
       await openVoiceHudWindow(state.drawerOpen);
+      await syncBubble();
       return;
     }
     await hideInkVoiceWindow();
     await openVoiceHudWindow(state.drawerOpen);
+    await syncBubble();
   };
   const scheduleLayout = (): void => {
     layoutChain = layoutChain.then(applyLayout).catch((error: unknown) => {
@@ -242,16 +253,17 @@ export function startVoiceHudBridge(): () => void {
   };
 
   channel?.addEventListener('message', (event: MessageEvent) => receive(event.data));
+  const sync = (): void => {
+    publish();
+    scheduleLayout();
+  };
   const unsubscribers = [
-    useLiveVideoStore.subscribe(publish),
-    useHttpAutomationStore.subscribe(publish),
-    useChatStore.subscribe(publish),
-    useVoiceStore.subscribe(publish),
+    useLiveVideoStore.subscribe(sync),
+    useHttpAutomationStore.subscribe(sync),
+    useChatStore.subscribe(sync),
+    useVoiceStore.subscribe(sync),
     useDeviceStore.subscribe(publish),
-    useVoiceHudStore.subscribe(() => {
-      publish();
-      scheduleLayout();
-    }),
+    useVoiceHudStore.subscribe(sync),
   ];
   publish();
   scheduleLayout();

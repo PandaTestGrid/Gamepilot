@@ -29,6 +29,11 @@ export const DEFAULT_VOICE_HUD_SETTINGS: VoiceHudSettings = {
   hasInk: false,
 };
 
+export interface VoiceHudBubble {
+  readonly role: 'user' | 'assistant';
+  readonly text: string;
+}
+
 export interface VoiceHudSnapshot {
   readonly mode: VoiceHudMode;
   readonly active: boolean;
@@ -49,6 +54,8 @@ export interface VoiceHudSnapshot {
   readonly notice: string;
   /** Overlay chrome preferences (captions, ink drawer, drawing mode, palette). */
   readonly settings: VoiceHudSettings;
+  /** Latest live dialogue utterance for the left-side conversation bubble. */
+  readonly bubble: VoiceHudBubble | null;
 }
 
 export interface VoiceHudTranscriptEntry {
@@ -183,6 +190,21 @@ function phaseLabel(phase: string, listening: boolean): string {
   }
 }
 
+function bubbleOf(role: VoiceHudBubble['role'], text: string): VoiceHudBubble | null {
+  const clean = text.trim();
+  return clean ? { role, text: clip(clean, 500) } : null;
+}
+
+function lastBubble(entries: readonly { readonly role: string; readonly text: string }[]): VoiceHudBubble | null {
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index];
+    if (!entry || (entry.role !== 'user' && entry.role !== 'assistant')) continue;
+    const bubble = bubbleOf(entry.role, entry.text);
+    if (bubble) return bubble;
+  }
+  return null;
+}
+
 function desktopBadge(device: VoiceHudDeviceSource): string {
   const current = device.devices.find((item) => item.id === device.activeId);
   if (!current || current.status !== 'connected') return '';
@@ -213,6 +235,7 @@ export function buildVoiceHudSnapshot(
 
   if (mode === 'http') {
     const rawCaption = lastRoleText(http.transcript, 'assistant');
+    const bubble = bubbleOf('user', http.liveText) ?? lastBubble(http.transcript);
     return {
       mode,
       active,
@@ -225,6 +248,7 @@ export function buildVoiceHudSnapshot(
       device: desktopBadge(device),
       notice: clip(notice, 300),
       settings,
+      bubble,
     };
   }
 
@@ -232,6 +256,9 @@ export function buildVoiceHudSnapshot(
     const task = clip(lastRoleText(live.transcript, 'user') || live.userText.trim(), 300);
     const rawCaption = lastRoleText(live.transcript, 'assistant') || live.assistantText.trim();
     const caption = settings.captions && rawCaption.length <= REPLY_CAPTION_LIMIT ? rawCaption : '';
+    const bubble = lastBubble(live.transcript)
+      ?? bubbleOf('user', live.userText)
+      ?? bubbleOf('assistant', live.assistantText);
     return {
       mode,
       active,
@@ -244,6 +271,7 @@ export function buildVoiceHudSnapshot(
       device: desktopBadge(device),
       notice: clip(notice, 300),
       settings,
+      bubble,
     };
   }
 
@@ -254,6 +282,9 @@ export function buildVoiceHudSnapshot(
       || (speaking ? voice.liveText.trim() : ''), 300);
     const rawCaption = lastMessageText(chat.messages, 'assistant');
     const caption = settings.captions && rawCaption.length <= REPLY_CAPTION_LIMIT ? rawCaption : '';
+    const bubble = bubbleOf('user', voice.liveText)
+      ?? lastBubble(chat.messages)
+      ?? bubbleOf('user', chat.tasks.active?.text ?? '');
     const status = clip(chat.tasks.active?.stopping
       ? '正在停止'
       : (chat.subtask ?? '').trim()
@@ -270,6 +301,7 @@ export function buildVoiceHudSnapshot(
       device: desktopBadge(device),
       notice: clip(notice, 300),
       settings,
+      bubble,
     };
   }
 
@@ -285,5 +317,6 @@ export function buildVoiceHudSnapshot(
     device: desktopBadge(device),
     notice: clip(notice, 300),
     settings,
+    bubble: null,
   };
 }

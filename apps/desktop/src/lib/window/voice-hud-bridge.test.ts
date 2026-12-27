@@ -264,6 +264,47 @@ describe('语音浮层主窗口桥', () => {
     }
   });
 
+  it('实时对话气泡随对话出现/消失，并在隐藏浮层时一并隐藏', async () => {
+    const stop = startVoiceHudBridge();
+    try {
+      const overlay = new FakeChannel(VOICE_HUD_CHANNEL);
+      useVoiceHudStore.getState().setVisible(true);
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_hud_open', { drawer: false }));
+      mocks.invoke.mockClear();
+
+      useLiveVideoStore.setState({
+        active: true, phase: 'listening', activity: null, feedback: null, error: null,
+        userText: '帮我打开设置', assistantText: '',
+        transcript: [{ id: 'u1', role: 'user', text: '帮我打开设置', final: true }],
+      } as never);
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_bubble_show'));
+      await vi.waitFor(() => {
+        const latest = [...FakeChannel.posted].reverse().find((message) => (message as { kind?: string }).kind === 'state') as { snapshot: { bubble: { role: string; text: string } | null } };
+        expect(latest.snapshot.bubble).toEqual({ role: 'user', text: '帮我打开设置' });
+      });
+
+      useLiveVideoStore.setState({
+        phase: 'speaking', assistantText: '好的',
+        transcript: [
+          { id: 'u1', role: 'user', text: '帮我打开设置', final: true },
+          { id: 'a1', role: 'assistant', text: '好的', final: false },
+        ],
+      } as never);
+      await vi.waitFor(() => {
+        const latest = [...FakeChannel.posted].reverse().find((message) => (message as { kind?: string }).kind === 'state') as { snapshot: { bubble: { role: string; text: string } | null } };
+        expect(latest.snapshot.bubble).toEqual({ role: 'assistant', text: '好的' });
+      });
+      mocks.invoke.mockClear();
+
+      overlay.postMessage({ kind: 'action', id: 'bubble-close', action: { type: 'close' } });
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_bubble_hide'));
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_hud_close'));
+      await vi.waitFor(() => expect(FakeChannel.posted).toContainEqual({ kind: 'ack', id: 'bubble-close', ok: true }));
+    } finally {
+      stop();
+    }
+  });
+
   it('持久化为显示时桥接启动会打开原生浮层', async () => {
     useVoiceHudStore.setState({ visible: true });
     const stop = startVoiceHudBridge();

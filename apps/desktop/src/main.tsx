@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 
 import { App } from '@/App';
 import { AiCursorOverlay } from '@/components/AiCursorOverlay';
+import { VoiceBubbleOverlay } from '@/components/VoiceBubbleOverlay';
 import { VoiceHudOverlay } from '@/components/VoiceHudOverlay';
 import { VoiceInkOverlay } from '@/components/VoiceInkOverlay';
 import '@/index.css';
@@ -31,6 +32,8 @@ root.render(
         <VoiceHudOverlay />
       ) : overlay === 'voice-ink' ? (
         <VoiceInkOverlay />
+      ) : overlay === 'voice-bubble' ? (
+        <VoiceBubbleOverlay />
       ) : readLaunchQuery().launch === 'splash' ? (
         <StartupApp />
       ) : (

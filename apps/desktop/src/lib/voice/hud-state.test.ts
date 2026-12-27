@@ -240,6 +240,53 @@ describe('语音画面浮层状态', () => {
     expect(buildVoiceHudSnapshot(sources()).stop).toBe('none');
   });
 
+  it('实时对话气泡：HTTP 优先显示正在说的用户语音，之后切到最新助手回复', () => {
+    const listening = buildVoiceHudSnapshot(sources({
+      http: {
+        active: true, phase: 'listening', activity: null, feedback: null,
+        liveText: 'hello hello，帮我画出我的手机在哪', listening: true,
+        transcript: [{ role: 'assistant', text: '上一轮回复' }],
+      },
+    }));
+    expect(listening.bubble).toEqual({ role: 'user', text: 'hello hello，帮我画出我的手机在哪' });
+
+    const replied = buildVoiceHudSnapshot(sources({
+      http: {
+        active: true, phase: 'listening', activity: null, feedback: null,
+        liveText: '', listening: false,
+        transcript: [{ role: 'user', text: '帮我画出我的手机在哪' }, { role: 'assistant', text: '已找到手机' }],
+      },
+    }));
+    expect(replied.bubble).toEqual({ role: 'assistant', text: '已找到手机' });
+  });
+
+  it('实时对话气泡：直选取最新转写（含进行中的回复），Agent 取实时语音/最新消息，空闲为空', () => {
+    const realtime = buildVoiceHudSnapshot(sources({
+      live: {
+        active: true, phase: 'speaking', activity: null, feedback: null, error: null,
+        userText: '帮我打开设置', assistantText: '正在打开',
+        transcript: [{ role: 'user', text: '帮我打开设置' }, { role: 'assistant', text: '正在打开' }],
+      },
+    }));
+    expect(realtime.bubble).toEqual({ role: 'assistant', text: '正在打开' });
+
+    const agentSpeaking = buildVoiceHudSnapshot(sources({
+      voice: { recording: true, transcribing: false, continuous: false, liveText: '帮我关掉这个窗口' },
+      chat: { busy: false, subtask: null, messages: [{ role: 'assistant', text: '上一条回复' }], tasks: { active: null, queue: [] } },
+    }));
+    expect(agentSpeaking.bubble).toEqual({ role: 'user', text: '帮我关掉这个窗口' });
+
+    const agentMessage = buildVoiceHudSnapshot(sources({
+      chat: {
+        busy: true, subtask: null,
+        messages: [{ role: 'user', text: '打开设置' }, { role: 'assistant', text: '好的' }],
+        tasks: { active: { text: '打开设置', stopping: false }, queue: [] },
+      },
+    }));
+    expect(agentMessage.bubble).toEqual({ role: 'assistant', text: '好的' });
+    expect(buildVoiceHudSnapshot(sources()).bubble).toBeNull();
+  });
+
   it('桌面徽标区分前后台控制，非桌宠设备不冒充前台', () => {
     const desktop = (uri: string, id = 'windows:1') => ({
       activeId: id,

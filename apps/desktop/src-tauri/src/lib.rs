@@ -12,6 +12,7 @@ mod engine;
 mod export;
 #[cfg(target_os = "macos")]
 mod menu;
+mod voice_bubble;
 mod voice_hud;
 mod window;
 
@@ -64,6 +65,8 @@ pub fn run() {
             voice_hud::voice_hud_close,
             voice_hud::voice_ink_show,
             voice_hud::voice_ink_hide,
+            voice_bubble::voice_bubble_show,
+            voice_bubble::voice_bubble_hide,
             export::reveal_path
         ])
         .plugin(

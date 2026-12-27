@@ -46,6 +46,7 @@ const base: VoiceHudSnapshot = {
   canEnd: true,
   device: 'Windows 前台控制',
   notice: '',
+  bubble: null,
   settings: DEFAULT_VOICE_HUD_SETTINGS,
 };
 
