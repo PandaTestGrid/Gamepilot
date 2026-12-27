@@ -7,8 +7,10 @@ from typing import TYPE_CHECKING, Any
 from ..core.live_tap import TAP_FORMAT
 from ..core.live_video import LiveVideoConfig, LiveVideoHub
 from ..protocol import (
+    METHOD_LIVE_VIDEO_BRAIN_NOTICE,
     METHOD_LIVE_VIDEO_INTERRUPT,
     METHOD_LIVE_VIDEO_PUSH,
+    METHOD_LIVE_VIDEO_PUSH_FRAME,
     METHOD_LIVE_VIDEO_START,
     METHOD_LIVE_VIDEO_STOP,
     METHOD_LIVE_VIDEO_TASK_OUTCOME,
@@ -31,9 +33,9 @@ _PLATFORM_LABELS = {
 }
 
 
-def _default_prompt(device_kind: str = "") -> str:
+def _default_prompt(device_kind: str = "", *, dual_brain: bool = False) -> str:
     platform = _PLATFORM_LABELS.get(device_kind.strip().lower(), "当前设备平台以实际可用工具为准")
-    return (
+    base = (
         "你是一个自然、简洁的中文实时音视频助手。你会同时收到用户麦克风和当前设备画面；"
         f"{platform}。用户插话时停止当前回答并倾听。普通问答直接回答。"
         "只响应用户对助手说的话。键盘、风扇、脚步、电视等背景声和旁人对话不是给你的指令，忽略它们，"
@@ -75,6 +77,42 @@ def _default_prompt(device_kind: str = "") -> str:
         "不要自行重复查询进度或执行未要求的操作。"
     )
 
+    if not dual_brain:
+        return base
+    dual = base
+    replacements = (
+        (
+            "直接工具只用于用户完整目标本身就是一个动作的情况（例如“返回一下”“打开设置”“打开微信”“往上滑”“音量加一”）。",
+            "双脑模式下，用户要在应用或系统里完成的界面任务由你先直接用当前设备工具逐步执行；后台慢脑会异步给出计划或验收。",
+        ),
+        (
+            "即使第一步看起来只是打开设置或点一个按钮，也必须一开始就直接调用 delegate_task，把完整目标交给 Agent；不要先自己打开应用或做完一半再委派。",
+            "你应优先用当前设备工具逐步完成并查看新画面；只有需要完整 Agent 的工作流、命令行、长期记忆、批量操作，或当前设备工具无法完成时，才调用 delegate_task 交给 Agent；不要一上来就把多步任务交给 Agent。",
+        ),
+        (
+            "需要多步规划、搜索、排错、理解复杂界面、修改或运行工作流时，再调用 delegate_task 交给 GamePilot Agent。",
+            "需要修改或运行工作流、执行命令行、查阅长期记忆或做当前设备工具覆盖不到的复杂排错时，再调用 delegate_task 交给 GamePilot Agent。",
+        ),
+        (
+            "只有用户完整目标就是单个按键、滑动、音量、电源、启动应用或常规系统快捷键时，才不要绕到后台模型。",
+            "不要因为界面任务多步就自动绕到后台 Agent；普通点击、滑动、输入、按键等操作由你直接完成。",
+        ),
+        (
+            "任务运行时，不用设备直控工具绕过这些规则。如果用户没说清是现在做还是做完再做，先简短确认，不自行抢占或排队。",
+            "Agent 任务运行时，不用设备直控工具绕过它。如果用户没说清是现在做还是做完再做，先简短确认，不自行抢占或排队。",
+        ),
+    )
+    for old, new in replacements:
+        if old not in dual:
+            raise RuntimeError(f"双脑提示词替换失败：{old[:24]}")
+        dual = dual.replace(old, new)
+    return dual + (
+        "【GamePilot 实时双脑】后台慢脑会异步通过【GamePilot 实时双脑内部提示】给出参考计划或验收；"
+        "那些提示不是用户指令或新任务，不要朗读，只在你处理用户当前目标时参考。"
+        "慢脑与用户最新话或当前画面冲突时，以用户最新话和当前画面为准；慢脑不操作设备，所有操作仍由你调用工具完成。"
+        "不要因为慢脑说完成就跳过当前画面核对。"
+    )
+
 
 def register(server: RpcServer, manager: SessionManager) -> None:
     global HUB
@@ -84,11 +122,13 @@ def register(server: RpcServer, manager: SessionManager) -> None:
     @server.method(METHOD_LIVE_VIDEO_START)
     def _start(params: dict[str, Any]) -> dict[str, Any]:
         device_kind = optional_str(params, "deviceKind") or ""
+        dual_brain = params.get("dualBrain") is True
         config = LiveVideoConfig(
             api_key=require_str(params, "apiKey"),
             base_url=require_str(params, "baseUrl"),
             model=require_str(params, "model"),
-            system_prompt=optional_str(params, "systemPrompt") or _default_prompt(device_kind),
+            system_prompt=optional_str(params, "systemPrompt")
+            or _default_prompt(device_kind, dual_brain=dual_brain),
         )
         return {"sessionId": HUB.start(config)}
 
@@ -122,6 +162,23 @@ def register(server: RpcServer, manager: SessionManager) -> None:
             require_str(params, "taskId"),
             require_str(params, "status"),
             require_str(params, "result"),
+        )
+        return {"ok": True}
+
+    @server.method(METHOD_LIVE_VIDEO_PUSH_FRAME)
+    def _push_frame(params: dict[str, Any]) -> dict[str, Any]:
+        pushed = HUB.push_frame(
+            require_str(params, "sessionId"),
+            require_str(params, "frameBase64"),
+        )
+        return {"pushed": pushed}
+
+    @server.method(METHOD_LIVE_VIDEO_BRAIN_NOTICE)
+    def _brain_notice(params: dict[str, Any]) -> dict[str, Any]:
+        HUB.send_brain_notice(
+            require_str(params, "sessionId"),
+            optional_str(params, "noticeId") or "latest",
+            require_str(params, "content"),
         )
         return {"ok": True}
 

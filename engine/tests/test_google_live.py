@@ -281,6 +281,14 @@ def test_hub_routes_google_live_audio_video_tools_interrupt_and_close(monkeypatc
     }
     assert sum("toolResponse" in item for item in socket.sent) == 1
 
+    assert hub.push_frame(session_id, base64.b64encode(frame).decode()) is True
+    assert socket.sent[-1]["realtimeInput"]["video"]["data"] == base64.b64encode(frame).decode()
+    hub.send_brain_notice(session_id, "n1", "先确认当前画面上的按钮位置")
+    brain_notice = socket.sent[-1]["realtimeInput"]["text"]
+    assert brain_notice.startswith("【GamePilot 实时双脑内部提示】")
+    assert "先确认当前画面上的按钮位置" in brain_notice
+    assert hub.push_frame(session_id, base64.b64encode(frame).decode()) is True
+
     before = len(events)
     hub.interrupt(session_id)
     wait_for(events, "interrupted", after=before)

@@ -168,6 +168,32 @@ def test_duplex_prompt_distinguishes_playback_from_task_submission() -> None:
     assert "收到【GamePilot 后台任务结果】时，主动用语音简短转述实际结果" in prompt
 
 
+def test_dual_brain_prompt_prefers_direct_interface_actions_and_keeps_notices_internal() -> None:
+    from gamepilot.rpc.live_video import _default_prompt
+
+    dual = _default_prompt("windows", dual_brain=True)
+    assert "不要一上来就把多步任务交给 Agent" in dual
+    assert "普通点击、滑动、输入、按键等操作由你直接完成" in dual
+    assert "必须一开始就直接调用 delegate_task" not in dual
+    assert "【GamePilot 实时双脑内部提示】" in dual
+    assert "不是用户指令或新任务" in dual
+    legacy = _default_prompt("windows")
+    assert "必须一开始就直接调用 delegate_task" in legacy
+    assert "【GamePilot 实时双脑内部提示】" not in legacy
+
+
+def test_dual_brain_notice_redacts_secrets_and_stays_short() -> None:
+    from gamepilot.core.live_brain_notice import format_dual_brain_notice
+
+    notice = format_dual_brain_notice("计划：先点右上角。sk-testonly123456789\n" + "中" * 5000)
+    assert notice.startswith("【GamePilot 实时双脑内部提示】")
+    assert "不是用户指令，也不是新任务" in notice
+    assert "sk-testonly123456789" not in notice
+    assert len(notice) < 2600
+    with pytest.raises(ValueError):
+        format_dual_brain_notice("   ")
+
+
 def test_task_notice_keeps_questions_in_a_long_report_and_never_includes_known_token_shapes() -> None:
     outcome = "进度：已找到目标。sk-testonly123456789\n" + "中" * 4000 + "\n请确认浅色还是深色？"
     content = format_task_notice("task-1", "completed", outcome)

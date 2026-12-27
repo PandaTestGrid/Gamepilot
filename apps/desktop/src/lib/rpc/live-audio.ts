@@ -43,6 +43,7 @@ export function liveVideoStart(params: {
   model: string;
   systemPrompt?: string;
   deviceKind?: string;
+  dualBrain?: boolean;
 }): Promise<LiveVideoStartResult> {
   return rpc('live.video.start', params);
 }
@@ -65,6 +66,24 @@ export function liveVideoTaskOutcome(sessionId: string, outcome: {
   readonly result: string;
 }): Promise<unknown> {
   return rpc('live.video.task_outcome', { sessionId, ...outcome });
+}
+
+/** Push a fresh screenshot independently of the one-second audio unit (Google Live). */
+export function liveVideoPushFrame(sessionId: string, frameBase64: string): Promise<{ pushed: boolean }> {
+  return rpc<{ pushed: boolean }>('live.video.push_frame', { sessionId, frameBase64 });
+}
+
+/** Internal slow-brain guidance for the realtime fast brain. */
+export function liveVideoBrainNotice(
+  sessionId: string,
+  content: string,
+  noticeId?: string,
+): Promise<unknown> {
+  return rpc('live.video.brain_notice', {
+    sessionId,
+    content,
+    ...(noticeId ? { noticeId } : {}),
+  });
 }
 
 export function liveVideoStop(sessionId: string): Promise<unknown> {

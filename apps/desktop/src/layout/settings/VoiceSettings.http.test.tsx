@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { VoiceSettings } from '@/layout/settings/VoiceSettings';
 import { useAiModelsStore } from '@/stores/aiModels.store';
+import { useDualBrainStore } from '@/stores/dualBrain.store';
 import { useLiveVideoStore } from '@/stores/liveVideo.store';
 import { useVoiceModelStore } from '@/stores/voiceModel.store';
 import { useVoiceStore } from '@/stores/voice.store';
@@ -19,6 +20,7 @@ const model = {
 beforeEach(() => {
   window.localStorage.clear();
   useVoiceModelStore.setState({ protocol: 'realtime' });
+  useDualBrainStore.getState().setEnabled(false);
   useAiModelsStore.setState({ models: [model], activeId: model.id });
   useVoiceStore.setState({ protocol: 'auto', model: '', baseUrl: '', apiKey: '', language: '' });
   useLiveVideoStore.setState({
@@ -53,6 +55,19 @@ describe('HTTP LLM 语音模型设置', () => {
 
     await user.click(screen.getByTestId('voice-http-api-key-clear'));
     expect(useAiModelsStore.getState().models[0]?.apiKey).toBe('');
+  });
+
+  it('实时协议可开启双脑，切到 HTTP LLM 后隐藏开关', async () => {
+    const user = userEvent.setup();
+    render(<VoiceSettings />);
+    const toggle = await screen.findByTestId('dual-brain-toggle');
+    expect(toggle).not.toBeChecked();
+    await user.click(toggle);
+    expect(useDualBrainStore.getState().enabled).toBe(true);
+    expect(window.localStorage.getItem('gamepilot.dual-brain.v1')).toBe('1');
+
+    await user.click(screen.getByTestId('voice-protocol-http'));
+    expect(screen.queryByTestId('dual-brain-toggle')).toBeNull();
   });
 
   it('切回小钢炮恢复实时模型配置', async () => {

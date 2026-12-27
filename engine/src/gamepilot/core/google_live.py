@@ -441,6 +441,27 @@ class GoogleLiveSession:
             raise RuntimeError("Google Live 会话未就绪")
         asyncio.run_coroutine_threadsafe(self._send_input(pcm16, jpeg), loop).result(timeout=5.0)
 
+    async def _send_frame(self, jpeg: bytes) -> None:
+        socket = self._socket
+        if socket is None:
+            raise RuntimeError("Google Live 会话未就绪")
+        video = base64.b64encode(jpeg).decode("ascii")
+        await socket.send(json.dumps(
+            {"realtimeInput": {"video": {"data": video, "mimeType": "image/jpeg"}}},
+            separators=(",", ":"),
+        ))
+
+    def send_frame(self, jpeg: bytes) -> None:
+        """Push a fresh screenshot without waiting for the next audio chunk."""
+        if not jpeg:
+            raise ValueError("Google Live 需要 JPEG 画面")
+        if len(jpeg) > 8 * 1_048_576:
+            raise ValueError("实时音视频块过大")
+        loop = self._loop
+        if self._socket is None or loop is None or loop.is_closed():
+            raise RuntimeError("Google Live 会话未就绪")
+        asyncio.run_coroutine_threadsafe(self._send_frame(jpeg), loop).result(timeout=5.0)
+
     async def _send_tool_result(self, tool_call_id: str, name: str, content: str) -> None:
         socket = self._socket
         if socket is None:

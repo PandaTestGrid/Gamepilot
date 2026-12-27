@@ -281,8 +281,10 @@ RPC 立即读取各来源的当前快照；分辨率、多屏 `dumpsys`、模拟
 
 ### 双工任务与输入所有权
 
-- `live.video.start` / `live.video.push` / `live.video.interrupt` / `live.video.stop`：启动、推送音画、打断语音、结束会话；`live.video.start` 可选 `deviceKind` 让默认提示按当前平台说明直连工具。事件走 `live.video.event`；`tool_error` 仅提示无效调用，不触发设备操作。
-- 双工常规设备操作直连执行，不委派 Agent：`android_key`（back/home/recents/menu/volume_up/volume_down/volume_mute/power）、`android_launch_app`（按应用名或包名启动已安装 Android 应用）、`ios_key`（home/lock/volume_up/volume_down/mute/siri）、`swipe_direction`（up/down/left/right）、`windows_shortcut`（显示桌面/任务视图/切换或关闭窗口/资源管理器/运行/设置/锁屏/搜索/任务管理器/截图/复制粘贴等）、`macos_shortcut`（聚焦搜索/切换应用/关闭退出/复制粘贴/锁屏/截图/调度中心等）、`mouse_scroll`（Windows/macOS 窗口滚轮，direction 为 up/down）。直连只用于用户完整目标本身就是一个动作；需要进入应用/系统继续操作（例如换壁纸、改亮度、连 Wi-Fi）时，第一步就由 `delegate_task` 交给 Agent，不先自行打开应用。
+- `live.video.start` / `live.video.push` / `live.video.interrupt` / `live.video.stop`：启动、推送音画、打断语音、结束会话；`live.video.start` 可选 `deviceKind` 让默认提示按当前平台说明直连工具，可选 `dualBrain: true` 启用实时双脑（快脑直接操作，慢脑异步提供内部计划/复核）。事件走 `live.video.event`；`tool_error` 仅提示无效调用，不触发设备操作。
+- `live.video.push_frame` `{sessionId, frameBase64}`：Google Live 在动作后立即补发最新截图，不等下一段音频；不支持独立发帧的协议返回 `{pushed: false}`。
+- `live.video.brain_notice` `{sessionId, content, noticeId?}`：把后台慢脑的规划/复核作为内部提示发给快脑，不是用户指令；慢脑不直接操作设备。
+- 双工常规设备操作直连执行，不委派 Agent：`android_key`（back/home/recents/menu/volume_up/volume_down/volume_mute/power）、`android_launch_app`（按应用名或包名启动已安装 Android 应用）、`ios_key`（home/lock/volume_up/volume_down/mute/siri）、`swipe_direction`（up/down/left/right）、`windows_shortcut`（显示桌面/任务视图/切换或关闭窗口/资源管理器/运行/设置/锁屏/搜索/任务管理器/截图/复制粘贴等）、`macos_shortcut`（聚焦搜索/切换应用/关闭退出/复制粘贴/锁屏/截图/调度中心等）、`mouse_scroll`（Windows/macOS 窗口滚轮，direction 为 up/down）。默认模式下直连只用于用户完整目标本身就是一个动作；需要进入应用/系统继续操作（例如换壁纸、改亮度、连 Wi-Fi）时，第一步就由 `delegate_task` 交给 Agent，不先自行打开应用。启用 `dualBrain` 后，快脑直接执行多步界面操作，后台慢脑异步提供计划/复核提示，仅 Agent 级任务才委派。
 - `device.scroll` `{deviceId, x, y, deltaX?, deltaY, owner?}`：在归一化窗口坐标处滚动鼠标滚轮，`deltaY` 为正向上滚；Windows 使用窗口消息或 SendInput，macOS 使用 CGEvent 滚动事件。右键点击复用 `device.tap` 的 `button: "right"`（Windows/macOS 均支持）。
 - `delegate_task` 的 `mode` 为 `queue`（空闲启动、忙时排队）、`steer`（引导当前任务）、`replace`（取消并等待旧任务收尾后执行）。引导或替换运行中的 Agent 任务须传当前任务的 `task_id`。旧调用缺少 `mode` 时按 `queue` 处理。在 Agent 运行期间，设备直控不能隐式抢占它。
 - `live.video.tool_result` 每次工具调用只回填一次：委派返回 `taskId` 和 `running` / `queued` / `steering` / `replacing`。进度及队列状态通过 `task_control(status)` 查；其余操作是 `pause` / `resume` / `stop`。插话不停止后台 Agent，明确停止或挂断则阻止该通话的后续任务自动启动。

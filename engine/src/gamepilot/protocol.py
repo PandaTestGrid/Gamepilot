@@ -315,6 +315,8 @@ METHOD_LIVE_VIDEO_TOOL_RESULT = "live.video.tool_result"
 METHOD_LIVE_VIDEO_TASK_OUTCOME = "live.video.task_outcome"
 METHOD_LIVE_VIDEO_INTERRUPT = "live.video.interrupt"
 METHOD_LIVE_VIDEO_STOP = "live.video.stop"
+METHOD_LIVE_VIDEO_PUSH_FRAME = "live.video.push_frame"
+METHOD_LIVE_VIDEO_BRAIN_NOTICE = "live.video.brain_notice"
 #: 游戏操作模型（GameScaling 等「帧 → 动作」策略模型）单次预测
 METHOD_ACTION_PREDICT = "action.predict"
 #: 引擎侧后台动作任务（设备锁 + 预算 + 可停止）

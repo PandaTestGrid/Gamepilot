@@ -24,6 +24,7 @@ from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 from websockets.asyncio.client import connect as websocket_connect
 from websockets.exceptions import InvalidStatus
 
+from .live_brain_notice import format_dual_brain_notice
 from .live_device_tools import LIVE_DEVICE_TOOLS
 from .live_key_tools import HELD_KEY_TOOLS
 from .live_tap import TAP_FORMAT, TAP_TOOL, provider_tap_error, tap_arguments
@@ -825,6 +826,27 @@ class LiveVideoHub:
     def send_task_outcome(self, session_id: str, task_id: str, status: str, result: str) -> None:
         session = self._get(session_id)
         session.send_task_notice(f"notice-{task_id}", format_task_notice(task_id, status, result))
+        self._touch(session_id)
+
+    def push_frame(self, session_id: str, frame_base64: str) -> bool:
+        """Push a fresh screenshot independently of the one-second audio unit when supported."""
+        try:
+            frame = base64.b64decode(frame_base64, validate=True)
+        except ValueError as exc:
+            raise ValueError("画面不是有效的 Base64") from exc
+        if not frame:
+            raise ValueError("画面不能为空")
+        session = self._get(session_id)
+        sender = getattr(session, "send_frame", None)
+        if not callable(sender):
+            return False
+        sender(frame)
+        self._touch(session_id)
+        return True
+
+    def send_brain_notice(self, session_id: str, notice_id: str, content: str) -> None:
+        session = self._get(session_id)
+        session.send_task_notice(f"brain-{notice_id}", format_dual_brain_notice(content))
         self._touch(session_id)
 
     def stop(self, session_id: str, *, reason: str = "user_stopped") -> None:

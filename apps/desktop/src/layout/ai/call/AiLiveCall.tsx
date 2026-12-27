@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { useLiveVideoStore } from '@/stores/liveVideo.store';
 import { AiAvatarSwitch } from '../avatar/AiAvatarSwitch';
 import { AiLiveAvatar } from '../avatar/AiLiveAvatar';
+import { AiLiveDualBrain } from './AiLiveDualBrain';
 import { AiLiveInstruction } from './AiLiveInstruction';
 import { AiLiveOperations } from './AiLiveOperations';
 import { AiLiveTranscript } from './AiLiveTranscript';
@@ -30,6 +31,7 @@ export function AiLiveCall(): ReactNode {
       <div className="mx-auto flex h-full min-h-[300px] w-full max-w-[520px] flex-col [container-type:size]">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col px-3 pt-2">
           <AiLiveOperations activity={activity} feedback={feedback} />
+          <AiLiveDualBrain />
           <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 py-2">
             <AiAvatarSwitch value={character} onChange={setCharacter} />
             <AiLiveAvatar phase={phase} outputAnalyser={outputAnalyser} kind={character} />

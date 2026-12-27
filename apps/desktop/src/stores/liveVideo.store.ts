@@ -6,6 +6,7 @@ import {
   fetchFrameDataUrl,
   liveVideoInterrupt,
   liveVideoPush,
+  liveVideoPushFrame,
   liveVideoStart,
   liveVideoStop,
   liveVideoTaskOutcome,
@@ -14,6 +15,15 @@ import {
   type LiveVideoEventPayload,
 } from '@/lib/rpc';
 import { LiveTaskRunner, taskCommand, type LiveTaskOutcome } from '@/lib/ai/live-task-runner';
+import {
+  endDualBrainSession,
+  noteDualBrainAssistantText,
+  noteDualBrainCaption,
+  noteDualBrainToolCall,
+  noteDualBrainToolResult,
+  noteDualBrainTurnCompleted,
+  startDualBrainSession,
+} from '@/lib/ai/dual-brain';
 import type { AgentTaskMode } from '@/lib/ai/agent-task-scheduler';
 import { redactSecrets } from '@/lib/ai/redact';
 import {
@@ -44,10 +54,12 @@ import {
 import { useDeviceStore } from '@/stores/device.store';
 import { useChatStore } from '@/stores/chat.store';
 import { useAiModelsStore } from '@/stores/aiModels.store';
+import { useDualBrainStore } from '@/stores/dualBrain.store';
 import { useToastStore } from '@/stores/toast.store';
 import {
   DEFAULT_LIVE_PROFILE,
   createLiveProfileId,
+  isGoogleLiveBase,
   loadLiveProfiles,
   saveLegacyLiveConfig,
   saveLiveProfiles,
@@ -168,6 +180,8 @@ function bargeIn(): void {
 }
 
 function clearRuntime(error: string | null = null): void {
+  const liveSessionId = useLiveVideoStore.getState().sessionId;
+  if (liveSessionId) endDualBrainSession(liveSessionId);
   runGeneration += 1;
   setAiCursorOwner('duplex', false);
   detachDevice?.();
@@ -304,6 +318,7 @@ async function handleRealtimeToolCall(
 
   if (!runner) return;
   const toolName = payload.toolName ?? '';
+  noteDualBrainToolCall(toolName, payload.arguments || '{}');
   let acknowledge!: (ok: boolean) => void;
   const afterToolReply = new Promise<boolean>((resolve) => { acknowledge = resolve; });
   const version = ++actionVersion;
@@ -321,6 +336,22 @@ async function handleRealtimeToolCall(
   if (useLiveVideoStore.getState().sessionId !== sessionId) {
     acknowledge(false);
     return;
+  }
+  if (useDualBrainStore.getState().sessionId === sessionId) {
+    noteDualBrainToolResult(toolName, content);
+    if (isGoogleLiveBase(useLiveVideoStore.getState().baseUrl)) {
+      try {
+        const deviceId = useDeviceStore.getState().activeId;
+        if (deviceId) {
+          const freshFrame = await currentFrameBase64(deviceId);
+          if (useLiveVideoStore.getState().sessionId === sessionId) {
+            await liveVideoPushFrame(sessionId, freshFrame).catch(() => undefined);
+          }
+        }
+      } catch (error) {
+        devLog(`双脑后新画面回传失败：${messageOf(error)}`);
+      }
+    }
   }
   try {
     await liveVideoToolResult(sessionId, toolCallId, content);
@@ -355,6 +386,7 @@ function handleEvent(payload: LiveVideoEventPayload): void {
         phase: current.activity ? 'acting' : 'listening',
         transcript: finalizeCaptionRole(current.transcript, 'assistant'),
       }));
+      noteDualBrainTurnCompleted();
       break;
     case 'audio': {
       useLiveVideoStore.setState({ phase: 'speaking' });
@@ -374,6 +406,7 @@ function handleEvent(payload: LiveVideoEventPayload): void {
         assistantText: current.assistantText + (payload.text ?? ''),
         transcript: appendAssistantCaption(current.transcript, payload.text ?? ''),
       }));
+      noteDualBrainAssistantText(payload.text ?? '');
       break;
     case 'user_transcript': {
       const text = payload.text?.trim();
@@ -628,12 +661,14 @@ export const useLiveVideoStore = create<LiveVideoState>()((set, get) => ({
         .devices.find((item) => item.id === useDeviceStore.getState().activeId);
       const platform = devicePlatform(activeDevice);
       const deviceKind = platform !== 'other' ? platform : activeDevice?.kind;
+      const dualBrain = useDualBrainStore.getState().enabled;
       sessionId = (
         await liveVideoStart({
           apiKey: state.apiKey,
           baseUrl: state.baseUrl,
           model: state.model,
           ...(deviceKind ? { deviceKind } : {}),
+          ...(dualBrain ? { dualBrain: true } : {}),
         })
       ).sessionId;
       if (run !== runGeneration || !get().active) {
@@ -642,6 +677,7 @@ export const useLiveVideoStore = create<LiveVideoState>()((set, get) => ({
         return;
       }
       set({ sessionId });
+      if (dualBrain) startDualBrainSession(sessionId, () => get().phase);
 
       let sendQueue = Promise.resolve();
       const opened = await openLiveDuplexMedia((audioBase64) => {
@@ -721,6 +757,7 @@ export const useLiveVideoStore = create<LiveVideoState>()((set, get) => ({
       transcript: upsertUserCaption(current.transcript, caption),
       userText: caption.text || current.userText,
     }));
+    noteDualBrainCaption(caption);
     const op = caption.final ? taskCommand(caption.text) : null;
     if (caption.id !== handledCommandCaptionId && (op === 'stop' || op === 'pause' || op === 'status')) {
       handledCommandCaptionId = caption.id;
