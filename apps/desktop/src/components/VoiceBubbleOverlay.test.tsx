@@ -44,7 +44,6 @@ const snapshot: VoiceHudSnapshot = {
   caption: '好的',
   listening: false,
   stop: 'stop',
-  canEnd: true,
   device: 'Windows 前台控制',
   notice: '',
   settings: DEFAULT_VOICE_HUD_SETTINGS,

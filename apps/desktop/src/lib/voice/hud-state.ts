@@ -47,8 +47,6 @@ export interface VoiceHudSnapshot {
   readonly listening: boolean;
   /** Whether the overlay offers Stop (or Resume when paused). */
   readonly stop: VoiceHudStop;
-  /** True when there is a direct voice call / HTTP automation session to end. */
-  readonly canEnd: boolean;
   /** Active desktop target, e.g. `Windows 前台控制`; empty for non-desktop targets. */
   readonly device: string;
   /** Error from the active session, if any. */
@@ -130,8 +128,6 @@ export interface VoiceHudSources {
 export type VoiceHudAction =
   | { readonly type: 'submit'; readonly text: string }
   | { readonly type: 'stop' }
-  | { readonly type: 'end' }
-  | { readonly type: 'focus' }
   | { readonly type: 'close' }
   | { readonly type: 'toggle-drawer' }
   | { readonly type: 'toggle-draw' }
@@ -253,7 +249,6 @@ export function buildVoiceHudSnapshot(
       caption: settings.captions && rawCaption.length <= REPLY_CAPTION_LIMIT ? rawCaption : '',
       listening: http.listening,
       stop: http.phase === 'paused' ? 'resume' : 'stop',
-      canEnd: true,
       device: desktopBadge(device),
       notice: clip(notice, 300),
       settings,
@@ -276,8 +271,8 @@ export function buildVoiceHudSnapshot(
       status: clip((live.activity ?? '').trim() || (live.feedback ?? '').trim() || phaseLabel(live.phase, live.phase === 'listening'), 120),
       caption,
       listening: live.phase === 'listening',
-      stop: 'stop',
-      canEnd: true,
+      // A pure listening realtime turn has nothing to interrupt; only show stop while acting/speaking.
+      stop: live.phase === 'listening' ? 'none' : 'stop',
       device: desktopBadge(device),
       notice: clip(notice, 300),
       settings,
@@ -308,7 +303,6 @@ export function buildVoiceHudSnapshot(
       caption,
       listening: speaking,
       stop: 'stop',
-      canEnd: false,
       device: desktopBadge(device),
       notice: clip(notice, 300),
       settings,
@@ -325,7 +319,6 @@ export function buildVoiceHudSnapshot(
     caption: '',
     listening: false,
     stop: 'none',
-    canEnd: false,
     device: desktopBadge(device),
     notice: clip(notice, 300),
     settings,

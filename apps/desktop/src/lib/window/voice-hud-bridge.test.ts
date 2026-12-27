@@ -144,25 +144,6 @@ describe('语音浮层动作', () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
-  it('结束动作结束 HTTP 或实时语音会话；主窗口聚焦直接调用原生命令', async () => {
-    const httpStop = vi.fn(() => Promise.resolve());
-    useHttpAutomationStore.setState({ active: true, stop: httpStop } as never);
-    expect(await handleVoiceHudAction({ type: 'end' })).toEqual({ ok: true });
-    expect(httpStop).toHaveBeenCalledOnce();
-
-    useHttpAutomationStore.setState({ active: false } as never);
-    const liveStop = vi.fn(() => Promise.resolve());
-    useLiveVideoStore.setState({ active: true, stop: liveStop } as never);
-    expect(await handleVoiceHudAction({ type: 'end' })).toEqual({ ok: true });
-    expect(liveStop).toHaveBeenCalledOnce();
-
-    useVoiceHudStore.setState({ visible: true, inkEnabled: true, hasInk: true });
-    expect(await handleVoiceHudAction({ type: 'focus' })).toEqual({ ok: true });
-    expect(useVoiceHudStore.getState().inkEnabled).toBe(false);
-    expect(useVoiceHudStore.getState().hasInk).toBe(true);
-    expect(mocks.invoke).toHaveBeenCalledWith('focus_main_window');
-  });
-
   it('画笔设置、字幕开关与清空动作更新主窗口偏好并广播清空', async () => {
     const send = vi.fn();
     await handleVoiceHudAction({ type: 'toggle-drawer' }, send);
@@ -185,14 +166,23 @@ describe('语音浮层动作', () => {
     expect(useVoiceHudStore.getState().hasInk).toBe(false);
   });
 
-  it('关闭浮层会清空画笔状态并通知画布层', async () => {
+  it('关闭浮层会清空画笔状态、结束直连语音会话并取消录音', async () => {
     const send = vi.fn();
+    const httpStop = vi.fn(() => Promise.resolve());
+    const liveStop = vi.fn(() => Promise.resolve());
+    const cancelRecording = vi.fn();
+    useVoiceStore.setState({ recording: true, cancelRecording } as never);
+    useHttpAutomationStore.setState({ active: true, stop: httpStop } as never);
+    useLiveVideoStore.setState({ active: true, stop: liveStop } as never);
     useVoiceHudStore.setState({ visible: true, drawerOpen: true, inkEnabled: true, hasInk: true });
     expect(await handleVoiceHudAction({ type: 'close' }, send)).toEqual({ ok: true });
     expect(send).toHaveBeenCalledWith({ kind: 'ink-clear' });
     expect(useVoiceHudStore.getState()).toMatchObject({
       visible: false, drawerOpen: false, inkEnabled: false, hasInk: false,
     });
+    expect(httpStop).toHaveBeenCalledOnce();
+    expect(liveStop).toHaveBeenCalledOnce();
+    expect(cancelRecording).toHaveBeenCalledOnce();
   });
 });
 

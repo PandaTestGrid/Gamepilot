@@ -43,7 +43,6 @@ const snapshot: VoiceHudSnapshot = {
   caption: '好的',
   listening: false,
   stop: 'stop',
-  canEnd: true,
   device: 'Windows 前台控制',
   notice: '',
   bubble: null,
@@ -100,7 +99,8 @@ describe('屏幕画笔层', () => {
     expect(screen.getByTestId('voice-ink-canvas')).toBeInTheDocument();
     expect(screen.getByTestId('voice-hud')).toBeInTheDocument();
     expect(screen.getByTestId('voice-hud-ink-drawer')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '打开主窗口' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '打开主窗口' })).toBeNull();
+    expect(screen.getByTestId('voice-hud-close')).toBeInTheDocument();
     expect(screen.getByTestId('voice-hud-status')).not.toHaveAttribute('data-tauri-drag-region');
   });
 

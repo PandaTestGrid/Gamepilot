@@ -11,9 +11,10 @@ use tauri::{
 
 const HUD_WINDOW: &str = "voice-hud";
 const INK_WINDOW: &str = "voice-ink";
-const HUD_WIDTH: f64 = 720.0;
-const HUD_HEIGHT: f64 = 72.0;
-const HUD_EXPANDED_HEIGHT: f64 = 200.0;
+const HUD_WIDTH: f64 = 360.0;
+const HUD_HEIGHT: f64 = 36.0;
+/// 4px root padding top/bottom + 28px bar + 4px gap + 80px drawer.
+const HUD_EXPANDED_HEIGHT: f64 = 120.0;
 /// Both the compact HUD and the full-screen ink layer start below the menu bar; the
 /// embedded HUD inside the ink window then lines up with the standalone HUD window.
 const TOP_MARGIN: f64 = 32.0;

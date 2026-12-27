@@ -3,11 +3,9 @@ import {
   ArrowUp,
   AudioLines,
   LoaderCircle,
-  Maximize2,
   Mic,
   MicOff,
   PenLine,
-  PhoneOff,
   Play,
   Square,
   X,
@@ -33,7 +31,6 @@ const EMPTY: VoiceHudSnapshot = {
   caption: '',
   listening: false,
   stop: 'none',
-  canEnd: false,
   device: '',
   notice: '',
   bubble: null,
@@ -52,7 +49,7 @@ const toneText: Record<BadgeTone, string> = {
 };
 
 const ghostButton =
-  'grid size-8 shrink-0 place-items-center rounded-full text-dim hover:bg-raised hover:text-fg focus-visible:outline focus-visible:outline-1 focus-visible:outline-brand';
+  'grid size-6 shrink-0 place-items-center rounded-full text-dim hover:bg-raised hover:text-fg focus-visible:outline focus-visible:outline-1 focus-visible:outline-brand';
 
 function badgeOf(snapshot: VoiceHudSnapshot, errorText: string): { readonly label: string; readonly tone: BadgeTone } {
   if (errorText) return { label: '出错', tone: 'error' };
@@ -153,12 +150,15 @@ export function VoiceHudOverlay({
   const placeholder = content || '输入指令，或直接说话…';
   const hiddenMessage = content || (snapshot.active ? snapshot.status : '等待语音指令');
   const badge = badgeOf(snapshot, errorText);
-  const badgeLabel = [snapshot.device, badge.label].filter(Boolean).join(' · ');
+  // The compact bar drops the trailing “控制” but keeps the full device label in title/aria.
+  const compactDevice = snapshot.device.replace(/\s*控制$/, '');
+  const badgeLabel = [compactDevice, badge.label].filter(Boolean).join(' · ');
   const stopLabel = snapshot.stop === 'resume' ? '继续' : '停止';
   const statusTitle = [snapshot.device, snapshot.status].filter(Boolean).join(' · ');
+  const hasDraft = draft.trim().length > 0;
 
   return (
-    <div className="pointer-events-none fixed inset-0 flex flex-col items-center justify-start gap-2 p-2" data-testid="voice-hud-root">
+    <div className="pointer-events-none fixed inset-0 flex flex-col items-center justify-start gap-1 p-1" data-testid="voice-hud-root">
       {snapshot.settings.drawerOpen ? (
         <VoiceInkDrawer settings={snapshot.settings} onAction={post} />
       ) : null}
@@ -166,23 +166,24 @@ export function VoiceHudOverlay({
         role="region"
         aria-label="语音画面浮层"
         data-testid="voice-hud"
-        className="pointer-events-auto flex h-14 w-full max-w-[720px] items-center gap-1.5 overflow-hidden rounded-full border border-line bg-panel px-2 text-fg"
+        className="pointer-events-auto flex h-7 w-full max-w-[360px] items-center gap-1 overflow-hidden rounded-full border border-line bg-panel px-1.5 text-fg"
       >
         <div
           {...(draggable ? { 'data-tauri-drag-region': 'deep' } : {})}
           data-testid="voice-hud-status"
           title={`${statusTitle}${draggable && snapshot.device ? '（拖动移动浮层）' : ''}`}
-          className={`flex h-10 min-w-0 max-w-[200px] shrink-0 items-center gap-1.5 rounded-full border bg-canvas pl-1 pr-2.5 ${
+          aria-label={statusTitle}
+          className={`flex h-6 min-w-0 max-w-[140px] shrink-0 items-center gap-1 rounded-full border bg-canvas pl-0.5 pr-1.5 ${
             draggable ? 'cursor-move' : ''
           } ${toneText[badge.tone]}`}
         >
-          <span className="grid size-7 shrink-0 place-items-center rounded-full border border-line/70 bg-raised">
+          <span className="grid size-4 shrink-0 place-items-center rounded-full border border-line/70 bg-raised">
             {badgeIcon(badge.tone)}
           </span>
-          <span className="truncate text-[11px] font-semibold tracking-wide">{badgeLabel}</span>
+          <span className="truncate text-[10px] font-semibold tracking-wide">{badgeLabel}</span>
         </div>
 
-        <div className="flex min-w-0 flex-1 items-center gap-1 pl-1">
+        <div className="flex min-w-0 flex-1 items-center gap-0.5 pl-0.5">
           <input
             data-testid="voice-hud-input"
             aria-label="浮层指令"
@@ -197,24 +198,25 @@ export function VoiceHudOverlay({
                 submit();
               }
             }}
-            className={`min-w-0 flex-1 bg-transparent text-body text-fg outline-none ${
+            className={`min-w-0 flex-1 bg-transparent text-[11px] leading-none text-fg outline-none ${
               errorText ? 'placeholder:text-failed' : content ? 'placeholder:text-fg' : 'placeholder:text-dim'
             }`}
           />
-          <button
-            type="button"
-            data-testid="voice-hud-send"
-            aria-label="发送指令"
-            title="发送指令"
-            disabled={!draft.trim()}
-            onClick={submit}
-            className="grid size-8 shrink-0 place-items-center rounded-full text-brand hover:bg-raised disabled:cursor-default disabled:text-faint disabled:hover:bg-transparent"
-          >
-            <ArrowUp className="size-4" />
-          </button>
+          {hasDraft ? (
+            <button
+              type="button"
+              data-testid="voice-hud-send"
+              aria-label="发送指令"
+              title="发送指令"
+              onClick={submit}
+              className="grid size-6 shrink-0 place-items-center rounded-full text-brand hover:bg-raised"
+            >
+              <ArrowUp className="size-3.5" />
+            </button>
+          ) : null}
         </div>
 
-        <span aria-hidden="true" className="mx-0.5 h-6 w-px shrink-0 bg-line" />
+        <span aria-hidden="true" className="mx-0 h-4 w-px shrink-0 bg-line" />
 
         <button
           type="button"
@@ -223,7 +225,7 @@ export function VoiceHudOverlay({
           aria-pressed={snapshot.settings.drawerOpen}
           title="屏幕画笔与回复字幕"
           onClick={() => post({ type: 'toggle-drawer' })}
-          className={`grid size-8 shrink-0 place-items-center rounded-full hover:bg-raised ${
+          className={`grid size-6 shrink-0 place-items-center rounded-full hover:bg-raised ${
             snapshot.settings.drawerOpen || snapshot.settings.inkEnabled || snapshot.settings.hasInk
               ? 'text-brand'
               : 'text-dim hover:text-fg'
@@ -239,31 +241,23 @@ export function VoiceHudOverlay({
             aria-label={stopLabel}
             title={snapshot.stop === 'resume' ? '继续任务' : '停止当前任务'}
             onClick={() => post({ type: 'stop' })}
-            className={`grid size-8 shrink-0 place-items-center rounded-full border ${
+            className={`grid size-6 shrink-0 place-items-center rounded-full border ${
               snapshot.stop === 'resume'
                 ? 'border-brand/50 text-brand hover:bg-brand/10'
                 : 'border-failed/50 bg-failed/10 text-failed hover:bg-failed/20'
             }`}
           >
-            {snapshot.stop === 'resume' ? <Play className="size-3.5" /> : <Square className="size-3.5" />}
+            {snapshot.stop === 'resume' ? <Play className="size-3" /> : <Square className="size-3" />}
           </button>
         ) : null}
-        {snapshot.canEnd ? (
-          <button
-            type="button"
-            data-testid="voice-hud-end"
-            aria-label="结束会话"
-            title="结束语音会话"
-            onClick={() => post({ type: 'end' })}
-            className={ghostButton}
-          >
-            <PhoneOff className="size-3.5" />
-          </button>
-        ) : null}
-        <button type="button" data-testid="voice-hud-focus" aria-label="打开主窗口" title="打开主窗口" onClick={() => post({ type: 'focus' })} className={ghostButton}>
-          <Maximize2 className="size-3.5" />
-        </button>
-        <button type="button" data-testid="voice-hud-close" aria-label="隐藏浮层" title="隐藏浮层" onClick={() => post({ type: 'close' })} className={ghostButton}>
+        <button
+          type="button"
+          data-testid="voice-hud-close"
+          aria-label="关闭浮层"
+          title="关闭浮层并结束语音"
+          onClick={() => post({ type: 'close' })}
+          className={ghostButton}
+        >
           <X className="size-3.5" />
         </button>
 

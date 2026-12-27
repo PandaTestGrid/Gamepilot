@@ -8,7 +8,6 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }));
 
 import {
   closeVoiceHudWindow,
-  focusVoiceHudMainWindow,
   hideInkVoiceWindow,
   openVoiceHudWindow,
   showInkVoiceWindow,
@@ -28,11 +27,10 @@ describe('语音浮层窗口控制', () => {
     await closeVoiceHudWindow();
     await showInkVoiceWindow(true);
     await hideInkVoiceWindow();
-    await focusVoiceHudMainWindow();
     expect(mocks.invoke).not.toHaveBeenCalled();
   });
 
-  it('Tauri 环境按参数调用浮层、画笔层与主窗口命令', async () => {
+  it('Tauri 环境按参数调用浮层与画笔层命令', async () => {
     vi.stubGlobal('__TAURI_INTERNALS__', {});
     await openVoiceHudWindow(true);
     await openVoiceHudWindow(false);
@@ -40,7 +38,6 @@ describe('语音浮层窗口控制', () => {
     await showInkVoiceWindow(true);
     await showInkVoiceWindow(false);
     await hideInkVoiceWindow();
-    await focusVoiceHudMainWindow();
     expect(mocks.invoke.mock.calls).toEqual([
       ['voice_hud_open', { drawer: true }],
       ['voice_hud_open', { drawer: false }],
@@ -48,7 +45,6 @@ describe('语音浮层窗口控制', () => {
       ['voice_ink_show', { drawing: true }],
       ['voice_ink_show', { drawing: false }],
       ['voice_ink_hide'],
-      ['focus_main_window'],
     ]);
   });
 

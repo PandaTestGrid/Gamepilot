@@ -69,7 +69,6 @@ describe('语音画面浮层状态', () => {
       caption: '好的',
       listening: false,
       stop: 'stop',
-      canEnd: true,
       device: 'Windows 前台控制',
       notice: '',
     });
@@ -94,7 +93,7 @@ describe('语音画面浮层状态', () => {
       status: '正在听',
       caption: '',
       listening: true,
-      stop: 'stop',
+      stop: 'none',
     });
   });
 
@@ -164,7 +163,6 @@ describe('语音画面浮层状态', () => {
       status: '需要确认下一步',
       caption: '已打开设置',
       stop: 'resume',
-      canEnd: true,
       device: 'Windows 前台控制',
     });
   });
@@ -214,7 +212,6 @@ describe('语音画面浮层状态', () => {
       caption: '已找到设置入口',
       listening: false,
       stop: 'stop',
-      canEnd: false,
       device: 'macOS 前台控制',
     });
   });

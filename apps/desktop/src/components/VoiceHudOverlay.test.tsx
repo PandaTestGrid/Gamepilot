@@ -43,7 +43,6 @@ const base: VoiceHudSnapshot = {
   caption: '正在打开设置',
   listening: false,
   stop: 'stop',
-  canEnd: true,
   device: 'Windows 前台控制',
   notice: '',
   bubble: null,
@@ -81,12 +80,15 @@ function actions(): Extract<VoiceHudMessage, { kind: 'action' }>['action'][] {
 }
 
 describe('语音画面浮层', () => {
-  it('单行浮层：状态徽标 + 输入框占位显示最新字幕，并带拖动区', () => {
+  it('半宽单行浮层：紧凑状态徽标 + 输入框占位显示最新字幕，只保留画笔/停止/关闭', () => {
     const view = render(<VoiceHudOverlay />);
     sendState();
+    expect(screen.getByTestId('voice-hud')).toHaveClass('max-w-[360px]', 'h-7');
     const status = screen.getByTestId('voice-hud-status');
-    expect(status).toHaveTextContent('Windows 前台控制');
+    expect(status).toHaveTextContent('Windows 前台');
     expect(status).toHaveTextContent('执行中');
+    expect(status).toHaveAttribute('aria-label', 'Windows 前台控制 · 正在执行');
+    expect(status).toHaveAttribute('title', expect.stringContaining('Windows 前台控制'));
     expect(status).toHaveAttribute('data-tauri-drag-region', 'deep');
     expect(view.container.querySelectorAll('[data-tauri-drag-region]')).toHaveLength(1);
 
@@ -95,37 +97,47 @@ describe('语音画面浮层', () => {
     expect(input).toHaveAttribute('title', '正在打开设置');
     expect(screen.getByTestId('voice-hud-caption')).toHaveTextContent('正在打开设置');
     expect(screen.getByTestId('voice-hud-stop')).toHaveAttribute('aria-label', '停止');
-    expect(screen.getByTestId('voice-hud-end')).toHaveAttribute('aria-label', '结束会话');
-    expect(screen.getByTestId('voice-hud-focus')).toHaveAttribute('aria-label', '打开主窗口');
-    expect(screen.getByTestId('voice-hud-close')).toHaveAttribute('aria-label', '隐藏浮层');
-    expect(screen.getByTestId('voice-hud-send')).toBeDisabled();
+    expect(screen.getByTestId('voice-hud-close')).toHaveAttribute('aria-label', '关闭浮层');
+    expect(screen.getByTestId('voice-hud-close')).toHaveAttribute('title', '关闭浮层并结束语音');
+    expect(screen.queryByTestId('voice-hud-end')).toBeNull();
+    expect(screen.queryByTestId('voice-hud-focus')).toBeNull();
+    expect(screen.queryByTestId('voice-hud-send')).toBeNull();
+  });
+
+  it('纯聆听时没有可停止的任务就不显示停止按钮；输入后才出现发送箭头', () => {
+    render(<VoiceHudOverlay />);
+    sendState({ stop: 'none', status: '正在听', listening: true, task: '返回桌面', caption: '' });
+    expect(screen.queryByTestId('voice-hud-stop')).toBeNull();
+    expect(screen.getByTestId('voice-hud-drawer')).toBeInTheDocument();
+    expect(screen.getByTestId('voice-hud-close')).toBeInTheDocument();
+    expect(screen.queryByTestId('voice-hud-send')).toBeNull();
+    fireEvent.change(screen.getByTestId('voice-hud-input'), { target: { value: '打开设置' } });
+    expect(screen.getByTestId('voice-hud-send')).toBeEnabled();
+    fireEvent.change(screen.getByTestId('voice-hud-input'), { target: { value: '   ' } });
+    expect(screen.queryByTestId('voice-hud-send')).toBeNull();
   });
 
   it('空闲只有一个输入框；暂停态显示“已暂停/继续”，图标动作按序发出', () => {
     render(<VoiceHudOverlay />);
-    sendState({ mode: 'idle', active: false, task: '', status: '待命', caption: '', stop: 'none', canEnd: false, device: '' });
+    sendState({ mode: 'idle', active: false, task: '', status: '待命', caption: '', stop: 'none', device: '' });
     expect(screen.getByTestId('voice-hud-status')).toHaveTextContent('待命');
     expect(screen.getByTestId('voice-hud-input')).toHaveAttribute('placeholder', '输入指令，或直接说话…');
     expect(screen.getByTestId('voice-hud-caption')).toHaveTextContent('等待语音指令');
     expect(screen.queryByTestId('voice-hud-stop')).toBeNull();
     expect(screen.queryByTestId('voice-hud-end')).toBeNull();
 
-    sendState({ active: true, task: '打开设置', status: '已暂停', caption: '已打开设置', stop: 'resume', canEnd: true, device: 'macOS 前台控制' });
-    expect(screen.getByTestId('voice-hud-status')).toHaveTextContent('macOS 前台控制');
+    sendState({ active: true, task: '打开设置', status: '已暂停', caption: '已打开设置', stop: 'resume', device: 'macOS 前台控制' });
+    expect(screen.getByTestId('voice-hud-status')).toHaveTextContent('macOS 前台');
     expect(screen.getByTestId('voice-hud-status')).toHaveTextContent('已暂停');
     expect(screen.getByTestId('voice-hud-input')).toHaveAttribute('placeholder', '已打开设置');
     expect(screen.getByTestId('voice-hud-stop')).toHaveAttribute('aria-label', '继续');
 
     FakeChannel.posted = [];
     fireEvent.click(screen.getByTestId('voice-hud-stop'));
-    fireEvent.click(screen.getByTestId('voice-hud-end'));
     fireEvent.click(screen.getByTestId('voice-hud-close'));
-    fireEvent.click(screen.getByTestId('voice-hud-focus'));
     expect(actions()).toEqual([
       { type: 'stop' },
-      { type: 'end' },
       { type: 'close' },
-      { type: 'focus' },
     ]);
     const ids = FakeChannel.posted
       .filter((item): item is Extract<VoiceHudMessage, { kind: 'action' }> => (item as { kind?: string }).kind === 'action')
@@ -155,6 +167,7 @@ describe('语音画面浮层', () => {
     expect(screen.getByTestId('voice-hud-send')).toBeEnabled();
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(input).toHaveValue('');
+    expect(screen.queryByTestId('voice-hud-send')).toBeNull();
     const action = FakeChannel.posted.find((item) => (item as { kind?: string }).kind === 'action') as Extract<VoiceHudMessage, { kind: 'action' }>;
     expect(action.action).toEqual({ type: 'submit', text: '把音量调大' });
 
@@ -177,6 +190,7 @@ describe('语音画面浮层', () => {
       settings: { ...DEFAULT_VOICE_HUD_SETTINGS, drawerOpen: true, inkEnabled: true, inkTool: 'marker', inkColor: 'blue', hasInk: true },
     });
     expect(screen.getByTestId('voice-hud-ink-drawer')).toBeInTheDocument();
+    expect(screen.getByTestId('voice-hud-ink-drawer')).toHaveClass('max-w-[360px]', 'h-[80px]');
     expect(screen.getByTestId('voice-hud-draw-toggle')).toHaveAttribute('aria-checked', 'true');
     expect(screen.getByTestId('voice-hud-tool-marker')).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('voice-hud-color-blue')).toHaveAttribute('aria-pressed', 'true');

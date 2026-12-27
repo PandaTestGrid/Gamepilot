@@ -2,7 +2,7 @@
  * Main-window side of the foreground overlay. The compact bar and the full-screen ink
  * layer run in separate WebViews with their own stores, so one bridge publishes snapshots
  * and executes overlay actions against the real stores (voice session, HTTP automation,
- * Agent queue, window focus, ink drawer).
+ * Agent queue, ink drawer).
  */
 import { dispatchAutomationInput } from '@/lib/ai/automation-input';
 import { setUserInkClearer } from '@/lib/ai/foreground-ink';
@@ -28,7 +28,6 @@ import { useVoiceStore } from '@/stores/voice.store';
 import { hideVoiceBubbleWindow, showVoiceBubbleWindow } from './voice-bubble';
 import {
   closeVoiceHudWindow,
-  focusVoiceHudMainWindow,
   hideInkVoiceWindow,
   openVoiceHudWindow,
   showInkVoiceWindow,
@@ -100,42 +99,22 @@ export async function handleVoiceHudAction(
       }
       return { ok: true };
     }
-    case 'end': {
-      const http = useHttpAutomationStore.getState();
-      if (http.active) {
-        try {
-          await http.stop();
-          return { ok: true };
-        } catch (error) {
-          return { ok: false, message: messageOf(error) };
-        }
-      }
-      const live = useLiveVideoStore.getState();
-      if (live.active) {
-        try {
-          await live.stop();
-          return { ok: true };
-        } catch (error) {
-          return { ok: false, message: messageOf(error) };
-        }
-      }
-      return { ok: true };
-    }
-    case 'focus': {
-      // Leave drawing first so the interactive ink layer stops covering the main window.
-      const overlay = useVoiceHudStore.getState();
-      if (overlay.inkEnabled) overlay.setInkEnabled(false);
-      try {
-        await focusVoiceHudMainWindow();
-        return { ok: true };
-      } catch (error) {
-        return { ok: false, message: messageOf(error) };
-      }
-    }
     case 'close': {
+      // Closing the bar is the one obvious "stop everything" affordance: hide first so it
+      // feels instant, then end direct voice sessions and cancel any active recording.
       send?.({ kind: 'ink-clear' });
       useAiInkStore.getState().clear();
       useVoiceHudStore.getState().setVisible(false);
+      const http = useHttpAutomationStore.getState();
+      if (http.active) {
+        try { await http.stop(); } catch { /* the overlay is already hidden; stopping is best effort */ }
+      }
+      const live = useLiveVideoStore.getState();
+      if (live.active) {
+        try { await live.stop(); } catch { /* same as above */ }
+      }
+      const voice = useVoiceStore.getState();
+      if (voice.recording || voice.transcribing) voice.cancelRecording();
       return { ok: true };
     }
     case 'toggle-drawer': {

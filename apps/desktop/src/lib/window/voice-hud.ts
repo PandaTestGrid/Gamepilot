@@ -20,7 +20,3 @@ export async function showInkVoiceWindow(drawing: boolean): Promise<void> {
 export async function hideInkVoiceWindow(): Promise<void> {
   if (isTauri()) await invoke('voice_ink_hide');
 }
-
-export async function focusVoiceHudMainWindow(): Promise<void> {
-  if (isTauri()) await invoke('focus_main_window');
-}
