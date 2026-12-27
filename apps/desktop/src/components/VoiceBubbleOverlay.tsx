@@ -45,16 +45,16 @@ export function VoiceBubbleOverlay(): ReactNode {
         aria-live="polite"
         aria-label={`实时对话，${speaker}：${bubble.text}`}
         title={`${speaker}：${bubble.text}`}
-        className="inline-flex h-9 min-w-0 max-w-full items-center gap-1.5 overflow-hidden rounded-full border border-line bg-panel pl-2 pr-3 text-fg"
+        className="inline-flex h-8 min-w-0 max-w-full items-center gap-1.5 overflow-hidden rounded-full border border-line bg-panel pl-1.5 pr-2.5 text-fg"
       >
         <span
-          className={`grid size-5 shrink-0 place-items-center rounded-full border bg-canvas text-brand ${
+          className={`grid size-[18px] shrink-0 place-items-center rounded-full border bg-canvas text-brand ${
             bubble.role === 'user' ? 'border-brand/40' : 'border-line'
           }`}
         >
-          {bubble.role === 'user' ? <AudioLines className="size-3" /> : <Sparkles className="size-3" />}
+          {bubble.role === 'user' ? <AudioLines className="size-2.5" /> : <Sparkles className="size-2.5" />}
         </span>
-        <span className="min-w-0 truncate text-[12px] font-medium leading-none tracking-wide">{bubble.text}</span>
+        <span className="min-w-0 truncate text-[11px] font-medium leading-none tracking-wide">{bubble.text}</span>
       </div>
     </div>
   );

@@ -7,8 +7,8 @@ use tauri::{
 };
 
 const BUBBLE_WINDOW: &str = "voice-bubble";
-const BUBBLE_WIDTH: f64 = 360.0;
-const BUBBLE_HEIGHT: f64 = 36.0;
+const BUBBLE_WIDTH: f64 = 300.0;
+const BUBBLE_HEIGHT: f64 = 32.0;
 const LEFT_MARGIN: f64 = 32.0;
 
 fn ensure_window(app: &AppHandle) -> Result<WebviewWindow, String> {

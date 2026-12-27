@@ -103,6 +103,19 @@ describe('屏幕画笔层', () => {
     expect(screen.getByTestId('voice-hud-status')).not.toHaveAttribute('data-tauri-drag-region');
   });
 
+  it('画布窗口始终带浮层与关闭入口；Esc 退出画画模式', () => {
+    render(<VoiceInkOverlay />);
+    sendState();
+    sendState();
+    expect(screen.getByTestId('voice-hud-close')).toBeInTheDocument();
+    FakeChannel.posted = [];
+    fireEvent.keyDown(window, { key: 'Escape' });
+    const actions = FakeChannel.posted
+      .filter((item): item is Extract<VoiceHudMessage, { kind: 'action' }> => (item as { kind?: string }).kind === 'action')
+      .map((item) => item.action);
+    expect(actions).toEqual([{ type: 'toggle-draw' }]);
+  });
+
   it('按住拖动落笔后上报有墨迹；关闭画画状态时不落笔', () => {
     render(<VoiceInkOverlay />);
     sendState();

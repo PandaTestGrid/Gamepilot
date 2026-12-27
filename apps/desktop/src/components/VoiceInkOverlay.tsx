@@ -2,6 +2,7 @@
 import { type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 
 import { VoiceHudOverlay } from '@/components/VoiceHudOverlay';
+import { nextVoiceHudActionId } from '@/lib/voice/hud-action-id';
 import {
   DEFAULT_VOICE_HUD_SETTINGS,
   VOICE_HUD_CHANNEL,
@@ -17,16 +18,37 @@ function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value));
 }
 
+/** Size and repaint one canvas from normalized strokes; committed ink and the live stroke use separate layers. */
+function paintCanvas(canvas: HTMLCanvasElement | null, strokes: readonly InkStroke[]): void {
+  if (!canvas) return;
+  const dpr = Math.max(1, window.devicePixelRatio || 1);
+  const width = Math.max(1, window.innerWidth);
+  const height = Math.max(1, window.innerHeight);
+  const bufferWidth = Math.round(width * dpr);
+  const bufferHeight = Math.round(height * dpr);
+  if (canvas.width !== bufferWidth || canvas.height !== bufferHeight) {
+    canvas.width = bufferWidth;
+    canvas.height = bufferHeight;
+  }
+  canvas.style.width = `${width}px`;
+  canvas.style.height = `${height}px`;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  if (strokes.length) paintInk(ctx, width, height, strokes);
+}
+
 export function VoiceInkOverlay(): ReactNode {
   const [settings, setSettings] = useState<VoiceHudSettings>(DEFAULT_VOICE_HUD_SETTINGS);
-  const [strokes, setStrokes] = useState<readonly InkStroke[]>([]);
-  const [active, setActive] = useState<InkStroke | null>(null);
-  const [viewport, setViewport] = useState(0);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const settingsRef = useRef(settings);
   const channel = useRef<BroadcastChannel | null>(null);
-  const drawing = useRef(false);
-  const points = useRef<Array<readonly [number, number]>>([]);
-  const activeRef = useRef<InkStroke | null>(null);
+  const committedRef = useRef<HTMLCanvasElement>(null);
+  const activeCanvasRef = useRef<HTMLCanvasElement>(null);
+  const strokesRef = useRef<InkStroke[]>([]);
+  const currentRef = useRef<InkStroke | null>(null);
+  const drawingRef = useRef(false);
+  const pointsRef = useRef<Array<readonly [number, number]>>([]);
 
   useEffect(() => {
     document.documentElement.style.background = 'transparent';
@@ -34,58 +56,58 @@ export function VoiceInkOverlay(): ReactNode {
     document.body.style.overflow = 'hidden';
     const current = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(VOICE_HUD_CHANNEL);
     channel.current = current;
-    if (!current) return undefined;
+    const redraw = (): void => {
+      paintCanvas(committedRef.current, strokesRef.current);
+      paintCanvas(activeCanvasRef.current, currentRef.current ? [currentRef.current] : []);
+    };
     const receive = (event: MessageEvent<unknown>): void => {
       const message = event.data;
       if (!isVoiceHudMessage(message)) return;
       if (message.kind === 'state') {
+        settingsRef.current = message.snapshot.settings;
         setSettings(message.snapshot.settings);
         return;
       }
       if (message.kind === 'ink-clear') {
-        drawing.current = false;
-        points.current = [];
-        activeRef.current = null;
-        setActive(null);
-        setStrokes([]);
+        drawingRef.current = false;
+        pointsRef.current = [];
+        currentRef.current = null;
+        strokesRef.current = [];
+        redraw();
       }
     };
-    current.addEventListener('message', receive);
-    current.postMessage({ kind: 'request' } satisfies VoiceHudMessage);
-    current.postMessage({ kind: 'ink-has', hasInk: false } satisfies VoiceHudMessage);
+    current?.addEventListener('message', receive);
+    current?.postMessage({ kind: 'request' } satisfies VoiceHudMessage);
+    current?.postMessage({ kind: 'ink-has', hasInk: false } satisfies VoiceHudMessage);
+    window.addEventListener('resize', redraw);
+    redraw();
     return () => {
-      current.removeEventListener('message', receive);
-      current.close();
+      window.removeEventListener('resize', redraw);
+      current?.removeEventListener('message', receive);
+      current?.close();
       channel.current = null;
     };
   }, []);
 
   useEffect(() => {
-    const onResize = (): void => setViewport((value) => value + 1);
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        target.blur();
+        return;
+      }
+      if (!settingsRef.current.inkEnabled) return;
+      event.preventDefault();
+      channel.current?.postMessage({
+        kind: 'action',
+        id: nextVoiceHudActionId(),
+        action: { type: 'toggle-draw' },
+      } satisfies VoiceHudMessage);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const dpr = Math.max(1, window.devicePixelRatio || 1);
-    const width = Math.max(1, window.innerWidth);
-    const height = Math.max(1, window.innerHeight);
-    canvas.width = Math.round(width * dpr);
-    canvas.height = Math.round(height * dpr);
-    canvas.style.width = `${width}px`;
-    canvas.style.height = `${height}px`;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, width, height);
-    paintInk(ctx, width, height, active ? [...strokes, active] : strokes);
-  }, [strokes, active, viewport]);
-
-  const post = (message: VoiceHudMessage): void => {
-    channel.current?.postMessage(message);
-  };
 
   const pointOf = (event: ReactPointerEvent<HTMLCanvasElement>): readonly [number, number] => [
     clamp01(event.clientX / Math.max(1, window.innerWidth)),
@@ -93,80 +115,90 @@ export function VoiceInkOverlay(): ReactNode {
   ];
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLCanvasElement>): void => {
-    if (!settings.inkEnabled || event.button !== 0) return;
+    if (!settingsRef.current.inkEnabled || event.button !== 0) return;
     event.preventDefault();
-    drawing.current = true;
+    drawingRef.current = true;
     try {
       event.currentTarget.setPointerCapture(event.pointerId);
     } catch {
       // Pointer capture is optional; drawing still works while the pointer stays inside.
     }
     const first = pointOf(event);
-    points.current = [first];
+    pointsRef.current = [first];
     const stroke: InkStroke = {
       id: `ink-${++inkSequence}`,
       points: [first],
-      tool: settings.inkTool,
-      color: inkColorValue(settings.inkColor),
+      tool: settingsRef.current.inkTool,
+      color: inkColorValue(settingsRef.current.inkColor),
     };
-    activeRef.current = stroke;
-    setActive(stroke);
+    currentRef.current = stroke;
+    paintCanvas(activeCanvasRef.current, [stroke]);
   };
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLCanvasElement>): void => {
-    if (!drawing.current || !activeRef.current) return;
+    if (!drawingRef.current || !currentRef.current) return;
     event.preventDefault();
     const next = pointOf(event);
-    const previous = points.current[points.current.length - 1];
+    const previous = pointsRef.current[pointsRef.current.length - 1];
     if (previous && Math.hypot(next[0] - previous[0], next[1] - previous[1]) < 0.0015) return;
-    points.current = [...points.current, next];
-    const stroke: InkStroke = { ...activeRef.current, points: points.current };
-    activeRef.current = stroke;
-    setActive(stroke);
+    pointsRef.current = [...pointsRef.current, next];
+    const stroke: InkStroke = { ...currentRef.current, points: pointsRef.current };
+    currentRef.current = stroke;
+    paintCanvas(activeCanvasRef.current, [stroke]);
   };
 
   const finish = (event: ReactPointerEvent<HTMLCanvasElement>): void => {
-    if (!drawing.current) return;
+    if (!drawingRef.current) return;
     event.preventDefault();
-    drawing.current = false;
+    drawingRef.current = false;
     try {
       event.currentTarget.releasePointerCapture(event.pointerId);
     } catch {
       // Matching capture release; ignore when capture was unavailable.
     }
-    const stroke = activeRef.current;
-    const collected = points.current;
-    points.current = [];
-    activeRef.current = null;
-    setActive(null);
-    if (!stroke || !collected.length) return;
-    setStrokes((current) => [...current, { ...stroke, points: collected }]);
-    post({ kind: 'ink-has', hasInk: true });
+    const stroke = currentRef.current;
+    const collected = pointsRef.current;
+    pointsRef.current = [];
+    currentRef.current = null;
+    if (!stroke || !collected.length) {
+      paintCanvas(activeCanvasRef.current, []);
+      return;
+    }
+    strokesRef.current = [...strokesRef.current, { ...stroke, points: collected }];
+    paintCanvas(committedRef.current, strokesRef.current);
+    paintCanvas(activeCanvasRef.current, []);
+    channel.current?.postMessage({ kind: 'ink-has', hasInk: true } satisfies VoiceHudMessage);
   };
 
   const cancel = (): void => {
-    drawing.current = false;
-    points.current = [];
-    activeRef.current = null;
-    setActive(null);
+    drawingRef.current = false;
+    pointsRef.current = [];
+    currentRef.current = null;
+    paintCanvas(activeCanvasRef.current, []);
   };
 
   return (
     <div className="fixed inset-0 overflow-hidden bg-transparent" data-testid="voice-ink-root">
       <canvas
-        ref={canvasRef}
+        ref={committedRef}
+        data-testid="voice-ink-committed"
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 h-full w-full"
+      />
+      <canvas
+        ref={activeCanvasRef}
         data-testid="voice-ink-canvas"
         aria-label="屏幕画笔"
-        className={`absolute inset-0 touch-none ${settings.inkEnabled ? 'cursor-crosshair' : 'cursor-default'}`}
+        className={`absolute inset-0 h-full w-full touch-none ${settings.inkEnabled ? 'cursor-crosshair' : 'cursor-default'}`}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={finish}
         onPointerCancel={cancel}
         onPointerLeave={(event) => {
-          if (drawing.current && event.buttons === 0) finish(event);
+          if (drawingRef.current && event.buttons === 0) finish(event);
         }}
       />
-      {settings.inkEnabled ? <VoiceHudOverlay draggable={false} /> : null}
+      <VoiceHudOverlay draggable={false} escape="none" />
     </div>
   );
 }

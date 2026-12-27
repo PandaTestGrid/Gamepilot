@@ -86,7 +86,7 @@ describe('语音画面浮层', () => {
     const status = screen.getByTestId('voice-hud-status');
     expect(status).toHaveTextContent('Windows 前台控制');
     expect(status).toHaveTextContent('执行中');
-    expect(status).toHaveAttribute('data-tauri-drag-region');
+    expect(status).toHaveAttribute('data-tauri-drag-region', 'deep');
     expect(view.container.querySelectorAll('[data-tauri-drag-region]')).toHaveLength(1);
 
     const input = screen.getByTestId('voice-hud-input');
@@ -126,6 +126,23 @@ describe('语音画面浮层', () => {
       { type: 'close' },
       { type: 'focus' },
     ]);
+    const ids = FakeChannel.posted
+      .filter((item): item is Extract<VoiceHudMessage, { kind: 'action' }> => (item as { kind?: string }).kind === 'action')
+      .map((item) => item.id);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it('Esc 关闭浮层；抽屉打开时 Esc 先收起抽屉', () => {
+    render(<VoiceHudOverlay />);
+    sendState();
+    FakeChannel.posted = [];
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(actions()).toEqual([{ type: 'close' }]);
+
+    FakeChannel.posted = [];
+    sendState({ settings: { ...DEFAULT_VOICE_HUD_SETTINGS, drawerOpen: true } });
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(actions()).toEqual([{ type: 'toggle-drawer' }]);
   });
 
   it('Enter 提交后清空草稿；失败 ack 显示在占位与状态徽标中', () => {

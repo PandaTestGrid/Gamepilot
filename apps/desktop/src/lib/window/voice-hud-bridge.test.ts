@@ -207,9 +207,11 @@ describe('语音浮层主窗口桥', () => {
         active: true, phase: 'speaking', activity: null, feedback: null, error: null,
         userText: '打开设置', assistantText: '好的', transcript: [{ id: 'u1', role: 'user', text: '打开设置', final: true }, { id: 'a1', role: 'assistant', text: '好的', final: false }],
       } as never);
-      const state = FakeChannel.posted.find((message) => (message as { kind?: string }).kind === 'state') as { snapshot: { mode: string; task: string; caption: string; settings: { captions: boolean } } };
-      expect(state.snapshot).toMatchObject({ mode: 'realtime', task: '打开设置', caption: '好的' });
-      expect(state.snapshot.settings.captions).toBe(true);
+      await vi.waitFor(() => {
+        const state = FakeChannel.posted.find((message) => (message as { kind?: string }).kind === 'state') as { snapshot?: { mode: string; task: string; caption: string; settings: { captions: boolean } } } | undefined;
+        expect(state?.snapshot).toMatchObject({ mode: 'realtime', task: '打开设置', caption: '好的' });
+        expect(state?.snapshot?.settings.captions).toBe(true);
+      });
 
       FakeChannel.posted = [];
       overlay.postMessage({ kind: 'action', id: 'action-1', action: { type: 'stop' } });
@@ -221,7 +223,7 @@ describe('语音浮层主窗口桥', () => {
     }
   });
 
-  it('打开浮层后按画笔开关在 HUD 与全屏画布之间切换，并保留墨迹', async () => {
+  it('打开浮层后按画笔开关在 HUD 与全屏画布之间切换，退出画画即隐藏画布并保留墨迹', async () => {
     const stop = startVoiceHudBridge();
     try {
       const overlay = new FakeChannel(VOICE_HUD_CHANNEL);
@@ -249,22 +251,24 @@ describe('语音浮层主窗口桥', () => {
       mocks.invoke.mockClear();
 
       overlay.postMessage({ kind: 'action', id: 'draw-2', action: { type: 'toggle-draw' } });
-      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_ink_show', { drawing: false }));
+      // Leaving drawing hides the full-screen layer entirely; ink stays in memory and can be cleared from the bar.
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_ink_hide'));
       await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_hud_open', { drawer: true }));
       await vi.waitFor(() => expect(FakeChannel.posted).toContainEqual({ kind: 'ack', id: 'draw-2', ok: true }));
+      expect(useVoiceHudStore.getState()).toMatchObject({ inkEnabled: false, hasInk: true });
       mocks.invoke.mockClear();
 
       overlay.postMessage({ kind: 'action', id: 'clear-1', action: { type: 'clear-ink' } });
       await vi.waitFor(() => expect(useVoiceHudStore.getState().hasInk).toBe(false));
-      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_ink_hide'));
-      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_hud_open', { drawer: true }));
       expect(FakeChannel.posted).toContainEqual({ kind: 'ink-clear' });
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      expect(mocks.invoke).not.toHaveBeenCalled();
     } finally {
       stop();
     }
   });
 
-  it('实时对话气泡随对话出现/消失，并在隐藏浮层时一并隐藏', async () => {
+  it('实时对话气泡随对话出现/消失，不重置浮层位置，并在隐藏浮层时一并隐藏', async () => {
     const stop = startVoiceHudBridge();
     try {
       const overlay = new FakeChannel(VOICE_HUD_CHANNEL);
@@ -278,6 +282,7 @@ describe('语音浮层主窗口桥', () => {
         transcript: [{ id: 'u1', role: 'user', text: '帮我打开设置', final: true }],
       } as never);
       await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_bubble_show'));
+      expect(mocks.invoke).not.toHaveBeenCalledWith('voice_hud_open', { drawer: false });
       await vi.waitFor(() => {
         const latest = [...FakeChannel.posted].reverse().find((message) => (message as { kind?: string }).kind === 'state') as { snapshot: { bubble: { role: string; text: string } | null } };
         expect(latest.snapshot.bubble).toEqual({ role: 'user', text: '帮我打开设置' });
@@ -300,6 +305,40 @@ describe('语音浮层主窗口桥', () => {
       await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_bubble_hide'));
       await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_hud_close'));
       await vi.waitFor(() => expect(FakeChannel.posted).toContainEqual({ kind: 'ack', id: 'bubble-close', ok: true }));
+    } finally {
+      stop();
+    }
+  });
+
+  it('对话气泡在最新一句稳定后自动隐藏，新一句会重新出现', async () => {
+    const stop = startVoiceHudBridge({ bubbleTtlMs: { user: 30, assistant: 30 } });
+    try {
+      useVoiceHudStore.setState({ visible: true });
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_hud_open', { drawer: false }));
+      mocks.invoke.mockClear();
+
+      useLiveVideoStore.setState({
+        active: true, phase: 'listening', activity: null, feedback: null, error: null,
+        userText: '第一句', assistantText: '',
+        transcript: [{ id: 'u1', role: 'user', text: '第一句', final: true }],
+      } as never);
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_bubble_show'));
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_bubble_hide'), { timeout: 1500 });
+      await vi.waitFor(() => {
+        const latest = [...FakeChannel.posted].reverse().find((message) => (message as { kind?: string }).kind === 'state') as { snapshot: { bubble: unknown } };
+        expect(latest.snapshot.bubble).toBeNull();
+      });
+      mocks.invoke.mockClear();
+
+      useLiveVideoStore.setState({
+        phase: 'speaking', assistantText: '好的',
+        transcript: [
+          { id: 'u1', role: 'user', text: '第一句', final: true },
+          { id: 'a1', role: 'assistant', text: '好的', final: true },
+        ],
+      } as never);
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_bubble_show'));
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('voice_bubble_hide'), { timeout: 1500 });
     } finally {
       stop();
     }

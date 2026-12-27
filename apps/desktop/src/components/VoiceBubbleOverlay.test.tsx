@@ -82,7 +82,7 @@ describe('实时对话气泡', () => {
     expect(bubble).toHaveAttribute('aria-label', '实时对话，我：hello hello，帮我画出我的手机在哪。');
     expect(bubble).toHaveAttribute('title', '我：hello hello，帮我画出我的手机在哪。');
     expect(bubble).toHaveTextContent('hello hello，帮我画出我的手机在哪。');
-    expect(bubble).toHaveClass('bg-panel', 'border-line', 'h-9', 'rounded-full');
+    expect(bubble).toHaveClass('bg-panel', 'border-line', 'h-8', 'rounded-full');
 
     sendBubble({ role: 'assistant', text: '已找到你的手机' });
     const reply = screen.getByTestId('voice-bubble');

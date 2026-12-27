@@ -15,6 +15,7 @@ import {
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 
 import { VoiceInkDrawer } from '@/components/VoiceInkDrawer';
+import { nextVoiceHudActionId } from '@/lib/voice/hud-action-id';
 import {
   DEFAULT_VOICE_HUD_SETTINGS,
   VOICE_HUD_CHANNEL,
@@ -69,12 +70,18 @@ function badgeIcon(tone: BadgeTone): ReactNode {
   return <Mic className="size-3.5" aria-hidden="true" />;
 }
 
-export function VoiceHudOverlay({ draggable = true }: { readonly draggable?: boolean } = {}): ReactNode {
+export function VoiceHudOverlay({
+  draggable = true,
+  escape = 'close',
+}: {
+  readonly draggable?: boolean;
+  /** Escape closes the overlay in its own window; the embedded ink-window copy leaves it to the ink layer. */
+  readonly escape?: 'close' | 'none';
+} = {}): ReactNode {
   const [snapshot, setSnapshot] = useState<VoiceHudSnapshot>(EMPTY);
   const [draft, setDraft] = useState('');
   const [notice, setNotice] = useState('');
   const channel = useRef<BroadcastChannel | null>(null);
-  const sequence = useRef(0);
 
   useEffect(() => {
     document.documentElement.style.background = 'transparent';
@@ -103,12 +110,31 @@ export function VoiceHudOverlay({ draggable = true }: { readonly draggable?: boo
     };
   }, []);
 
+  useEffect(() => {
+    if (escape === 'none') return undefined;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        target.blur();
+        return;
+      }
+      event.preventDefault();
+      channel.current?.postMessage({
+        kind: 'action',
+        id: nextVoiceHudActionId(),
+        action: snapshot.settings.drawerOpen ? { type: 'toggle-drawer' } : { type: 'close' },
+      } satisfies VoiceHudMessage);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [escape, snapshot.settings.drawerOpen]);
+
   const post = (action: VoiceHudAction): void => {
     setNotice('');
-    sequence.current += 1;
     channel.current?.postMessage({
       kind: 'action',
-      id: `voice-hud-${sequence.current}`,
+      id: nextVoiceHudActionId(),
       action,
     } satisfies VoiceHudMessage);
   };
@@ -142,7 +168,7 @@ export function VoiceHudOverlay({ draggable = true }: { readonly draggable?: boo
         className="pointer-events-auto flex h-14 w-full max-w-[720px] items-center gap-1.5 overflow-hidden rounded-full border border-line bg-panel px-2 text-fg"
       >
         <div
-          {...(draggable ? { 'data-tauri-drag-region': true } : {})}
+          {...(draggable ? { 'data-tauri-drag-region': 'deep' } : {})}
           data-testid="voice-hud-status"
           title={`${statusTitle}${draggable && snapshot.device ? '（拖动移动浮层）' : ''}`}
           className={`flex h-10 min-w-0 max-w-[200px] shrink-0 items-center gap-1.5 rounded-full border bg-canvas pl-1 pr-2.5 ${

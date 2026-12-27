@@ -166,44 +166,123 @@ export async function handleVoiceHudAction(
   }
 }
 
-export function startVoiceHudBridge(): () => void {
+export interface VoiceHudBridgeOptions {
+  /** Override the bubble auto-dismiss delays (ms); tests use short values. */
+  readonly bubbleTtlMs?: { readonly user?: number; readonly assistant?: number };
+}
+
+export function startVoiceHudBridge(options: VoiceHudBridgeOptions = {}): () => void {
   const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(VOICE_HUD_CHANNEL);
+  const bubbleTtl = {
+    user: options.bubbleTtlMs?.user ?? 5000,
+    assistant: options.bubbleTtlMs?.assistant ?? 10000,
+  };
   let disposed = false;
   let seq = 0;
-  let applied = '';
+  let layoutApplied = '';
+  let bubbleApplied = '';
   let layoutChain = Promise.resolve();
+  let bubbleChain = Promise.resolve();
+  let publishTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastPublished = '';
+  let bubbleTimer: ReturnType<typeof setTimeout> | null = null;
+  let timedBubbleKey = '';
+  let dismissedBubbleKey = '';
   const seen = new Set<string>();
 
   const send = (message: VoiceHudMessage): void => {
     if (disposed || !channel) return;
     channel.postMessage(message);
   };
-  const publish = (): void => {
-    if (disposed || !channel) return;
-    seq += 1;
-    send({ kind: 'state', seq, snapshot: voiceHudSnapshot() });
+  const reportError = (error: unknown): void => {
+    useToastStore.getState().push(messageOf(error), undefined, 'error');
   };
-  const acknowledge = (id: string, result: { readonly ok: boolean; readonly message?: string }): void => {
-    send({ kind: 'ack', id, ok: result.ok, ...(result.message ? { message: result.message } : {}) });
+  const rawSnapshot = (): VoiceHudSnapshot => voiceHudSnapshot();
+  const keyOf = (bubble: VoiceHudSnapshot['bubble']): string => (bubble ? `${bubble.role}:${bubble.text}` : '');
+  /** Hide an auto-dismissed bubble without changing the stores; a new utterance brings it back. */
+  const visibleSnapshot = (): VoiceHudSnapshot => {
+    const snapshot = rawSnapshot();
+    if (snapshot.bubble && keyOf(snapshot.bubble) === dismissedBubbleKey) return { ...snapshot, bubble: null };
+    return snapshot;
+  };
+
+  const publishNow = (force = false): void => {
+    if (disposed || !channel) return;
+    const snapshot = visibleSnapshot();
+    const serialized = JSON.stringify(snapshot);
+    if (!force && serialized === lastPublished) return;
+    lastPublished = serialized;
+    seq += 1;
+    send({ kind: 'state', seq, snapshot });
+  };
+  /** Coalesce streaming caption/activity updates to ~20 Hz and drop identical snapshots. */
+  const schedulePublish = (): void => {
+    if (publishTimer !== null || disposed) return;
+    publishTimer = setTimeout(() => {
+      publishTimer = null;
+      publishNow();
+    }, 50);
+  };
+
+  const clearBubbleTimer = (): void => {
+    if (bubbleTimer !== null) {
+      clearTimeout(bubbleTimer);
+      bubbleTimer = null;
+    }
+  };
+
+  const applyBubble = async (): Promise<void> => {
+    if (disposed) return;
+    const state = useVoiceHudStore.getState();
+    const present = state.visible && visibleSnapshot().bubble !== null;
+    const key = present ? '1' : '';
+    if (key === bubbleApplied) return;
+    bubbleApplied = key;
+    if (present) await showVoiceBubbleWindow();
+    else await hideVoiceBubbleWindow();
+  };
+  const scheduleBubble = (): void => {
+    bubbleChain = bubbleChain.then(applyBubble).catch(reportError);
+  };
+
+  /** Auto-dismiss the bubble after the latest utterance settles; streaming text keeps resetting it. */
+  const syncBubbleTtl = (): void => {
+    const state = useVoiceHudStore.getState();
+    const raw = rawSnapshot();
+    const key = keyOf(raw.bubble);
+    if (!state.visible || !key) {
+      clearBubbleTimer();
+      timedBubbleKey = '';
+      if (!key) dismissedBubbleKey = '';
+      return;
+    }
+    if (key === dismissedBubbleKey) {
+      clearBubbleTimer();
+      return;
+    }
+    if (key === timedBubbleKey && bubbleTimer !== null) return;
+    clearBubbleTimer();
+    timedBubbleKey = key;
+    const role = raw.bubble?.role === 'assistant' ? 'assistant' : 'user';
+    bubbleTimer = setTimeout(() => {
+      bubbleTimer = null;
+      if (disposed) return;
+      dismissedBubbleKey = key;
+      publishNow(true);
+      scheduleBubble();
+    }, bubbleTtl[role]);
   };
 
   const applyLayout = async (): Promise<void> => {
     if (disposed) return;
     const state = useVoiceHudStore.getState();
-    const bubble = voiceHudSnapshot().bubble;
-    const bubbleKey = state.visible && bubble ? '1' : '';
-    const signature = `${state.visible}|${state.drawerOpen}|${state.inkEnabled}|${state.hasInk}|${bubbleKey}`;
-    if (signature === applied) return;
-    const wasEmpty = applied === '';
-    applied = signature;
-    const syncBubble = async (): Promise<void> => {
-      if (bubble) await showVoiceBubbleWindow();
-      else await hideVoiceBubbleWindow();
-    };
+    const signature = `${state.visible}|${state.drawerOpen}|${state.inkEnabled}`;
+    if (signature === layoutApplied) return;
+    const wasEmpty = layoutApplied === '';
+    layoutApplied = signature;
     if (!state.visible) {
       if (!wasEmpty) {
         send({ kind: 'ink-clear' });
-        await hideVoiceBubbleWindow();
         await hideInkVoiceWindow();
         await closeVoiceHudWindow();
       }
@@ -212,29 +291,33 @@ export function startVoiceHudBridge(): () => void {
     if (state.inkEnabled) {
       await closeVoiceHudWindow();
       await showInkVoiceWindow(true);
-      await syncBubble();
       return;
     }
-    if (state.hasInk) {
-      await showInkVoiceWindow(false);
-      await openVoiceHudWindow(state.drawerOpen);
-      await syncBubble();
-      return;
-    }
+    // The full-screen ink layer only exists while drawing; outside drawing mode the
+    // compact bar is the only overlay that can capture clicks, so dragging and closing stay reliable.
     await hideInkVoiceWindow();
     await openVoiceHudWindow(state.drawerOpen);
-    await syncBubble();
   };
   const scheduleLayout = (): void => {
-    layoutChain = layoutChain.then(applyLayout).catch((error: unknown) => {
-      useToastStore.getState().push(messageOf(error), undefined, 'error');
-    });
+    layoutChain = layoutChain.then(applyLayout).catch(reportError);
+  };
+
+  const sync = (): void => {
+    if (disposed) return;
+    syncBubbleTtl();
+    schedulePublish();
+    scheduleLayout();
+    scheduleBubble();
+  };
+
+  const acknowledge = (id: string, result: { readonly ok: boolean; readonly message?: string }): void => {
+    send({ kind: 'ack', id, ok: result.ok, ...(result.message ? { message: result.message } : {}) });
   };
 
   const receive = (raw: unknown): void => {
     if (disposed || !isVoiceHudMessage(raw)) return;
     if (raw.kind === 'request') {
-      publish();
+      publishNow(true);
       return;
     }
     if (raw.kind === 'ink-has') {
@@ -253,23 +336,23 @@ export function startVoiceHudBridge(): () => void {
   };
 
   channel?.addEventListener('message', (event: MessageEvent) => receive(event.data));
-  const sync = (): void => {
-    publish();
-    scheduleLayout();
-  };
   const unsubscribers = [
     useLiveVideoStore.subscribe(sync),
     useHttpAutomationStore.subscribe(sync),
     useChatStore.subscribe(sync),
     useVoiceStore.subscribe(sync),
-    useDeviceStore.subscribe(publish),
+    useDeviceStore.subscribe(schedulePublish),
     useVoiceHudStore.subscribe(sync),
   ];
-  publish();
+  syncBubbleTtl();
+  publishNow(true);
   scheduleLayout();
+  scheduleBubble();
 
   return () => {
     disposed = true;
+    if (publishTimer !== null) clearTimeout(publishTimer);
+    clearBubbleTimer();
     for (const unsubscribe of unsubscribers) unsubscribe();
     channel?.close();
   };
