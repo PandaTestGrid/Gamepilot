@@ -76,6 +76,7 @@ export const useUiStore = create<UiState>()((set, get) => ({
   screenLayout: loadScreenLayout(),
   materialOpen: true,
   leftPaneOpen: true,
+  editorPaneOpen: true,
   flowDockOpen: false,
   flowDockTab: 'config',
   rightPaneOpen: true,

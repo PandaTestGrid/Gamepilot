@@ -9,6 +9,7 @@ import { useUiStore } from '@/stores/ui.store';
 
 export const DEFAULT_LAYOUT_VIEW: LayoutView = {
   leftPaneOpen: true,
+  editorPaneOpen: true,
   rightPaneOpen: true,
   materialOpen: true,
   flowDockOpen: false,
@@ -21,6 +22,7 @@ export function currentLayoutView(): LayoutView {
   const state = useUiStore.getState();
   return {
     leftPaneOpen: state.leftPaneOpen,
+    editorPaneOpen: state.editorPaneOpen,
     rightPaneOpen: state.rightPaneOpen,
     materialOpen: state.materialOpen,
     flowDockOpen: state.flowDockOpen,
@@ -33,6 +35,7 @@ export function currentLayoutView(): LayoutView {
 export function applyLayoutView(view: LayoutView): void {
   useUiStore.setState({
     leftPaneOpen: view.leftPaneOpen,
+    editorPaneOpen: view.editorPaneOpen,
     rightPaneOpen: view.rightPaneOpen,
     materialOpen: view.materialOpen,
     flowDockOpen: view.flowDockOpen,

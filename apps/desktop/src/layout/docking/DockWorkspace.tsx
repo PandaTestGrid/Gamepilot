@@ -9,7 +9,7 @@ import './workspace-dock.css';
 import { DockPanelCollapseButton } from './DockPanelCollapseButton';
 import { clampPinnedWidth, clearPinnedWidth, isSashAdjacentToGroup, PINNED_MAX_WIDTH, PINNED_MIN_WIDTH, readPinnedWidth, writePinnedWidth } from './pinned-panel-width';
 
-export interface DockWorkspacePanel { id: string; title: string; content: ReactNode; headerActions?: ReactNode; closable?: boolean; collapsible?: boolean; initialWidth?: number; minWidth?: number; location?: 'left' | 'right' | 'center' | 'bottom'; /** 新显示时挂到该面板右侧并占有初始宽度。 */ attachTo?: string; /** 其他面板显隐时保持当前宽度，不参与均分。 */ preserveWidth?: boolean; /** 受保护宽度（px）：只有拖动它自己的分隔条才改变；窗口缩放、其他面板显隐、其他分隔条拖动都不影响。 */ pinnedWidth?: number }
+export interface DockWorkspacePanel { id: string; title: string; content: ReactNode; headerActions?: ReactNode; closable?: boolean; collapsible?: boolean; initialWidth?: number; minWidth?: number; location?: 'left' | 'right' | 'center' | 'bottom'; /** 新显示时挂到该面板右侧并占有初始宽度。 */ attachTo?: string; attachDirection?: 'left' | 'right'; /** 隐藏后再显示时把宽度恢复为 initialWidth。 */ restoreWidth?: boolean; /** 其他面板显隐时保持当前宽度，不参与均分。 */ preserveWidth?: boolean; /** 受保护宽度（px）：只有拖动它自己的分隔条才改变；窗口缩放、其他面板显隐、其他分隔条拖动都不影响。 */ pinnedWidth?: number }
 export interface DockWorkspaceProps {
   panels: readonly DockWorkspacePanel[];
   visibleIds: readonly string[];
@@ -129,6 +129,14 @@ export function DockWorkspace(props: DockWorkspaceProps): ReactNode {
     const layout = sanitizeWorkspaceLayout(api.toJSON(), latest.current.panels);
     try { if (layout) localStorage.setItem(state.current.key, JSON.stringify(layout)); } catch { /* Optional persistence. */ }
   };
+  const applyInitialWidths = (ids: readonly string[]): void => {
+    if (!api) return;
+    for (const id of ids) {
+      const panel = latest.current.panels.find(item => item.id === id);
+      const target = api.getPanel(id);
+      if (panel?.restoreWidth && panel.initialWidth && target) target.api.setSize({ width: panel.initialWidth });
+    }
+  };
   const rebuild = (restore: boolean): void => {
     if (!api) return;
     const current = latest.current;
@@ -141,10 +149,16 @@ export function DockWorkspace(props: DockWorkspaceProps): ReactNode {
     let restored = false;
     if (saved) { try { api.fromJSON(saved); restored = true; } catch { /* Invalid library payload falls back. */ } }
     if (!restored) (current.defaultLayout ?? defaultWorkspaceLayout)(api, visible);
-    for (const panel of visible) addWorkspacePanel(api, panel);
+    const added: string[] = [];
+    for (const panel of visible) {
+      const existed = Boolean(api.getPanel(panel.id));
+      addWorkspacePanel(api, panel);
+      if (!existed) added.push(panel.id);
+    }
     if (restored) for (const panel of visible) if (panel.location) locations.current.set(panel.id, panel.location);
     syncLocations();
     applyConstraints();
+    applyInitialWidths(added);
     state.current.changing = false;
     hosts.hosts.forEach((_, id) => hosts.place(id)); persist();
     latest.current.onLayoutApplied?.(api);
@@ -156,14 +170,18 @@ export function DockWorkspace(props: DockWorkspaceProps): ReactNode {
       const pinned = snapshotPinnedWidths();
       state.current.changing = true;
       for (const panel of [...api.panels]) if (!visibleIds.includes(panel.id) || !panels.some(item => item.id === panel.id)) { locations.current.delete(panel.id); api.removePanel(panel); }
+      const added: string[] = [];
       for (const panel of panels.filter(item => visibleIds.includes(item.id))) {
+        const existed = Boolean(api.getPanel(panel.id));
         addWorkspacePanel(api, panel);
+        if (!existed) added.push(panel.id);
         const existing = api.getPanel(panel.id)!;
         if (existing.api.title !== panel.title) existing.api.setTitle(panel.title);
       }
       syncLocations();
       applyConstraints();
       restorePinnedWidths(pinned);
+      applyInitialWidths(added);
       state.current.changing = false;
       hosts.hosts.forEach((_, id) => hosts.place(id)); persist();
     }
@@ -180,10 +198,19 @@ export function DockWorkspace(props: DockWorkspaceProps): ReactNode {
       pinnedWidths.current.clear();
       state.current = { key: current.storageKey, resetKey: current.resetKey, changing: true };
       hosts.parkAll();
-      try { api.fromJSON(saved); for (const panel of visible) addWorkspacePanel(api, panel); }
-      catch { (current.defaultLayout ?? defaultWorkspaceLayout)(api, visible); }
+      const added: string[] = [];
+      try {
+        api.fromJSON(saved);
+        for (const panel of visible) {
+          if (!api.getPanel(panel.id)) added.push(panel.id);
+          addWorkspacePanel(api, panel);
+        }
+      } catch {
+        (current.defaultLayout ?? defaultWorkspaceLayout)(api, visible);
+      }
       syncLocations();
       applyConstraints();
+      applyInitialWidths(added);
       state.current.changing = false;
       setExpandedPanelId(null);
       hosts.hosts.forEach((_, id) => hosts.place(id)); persist();

@@ -27,6 +27,7 @@ export function createPanesActions(
   | 'setNodeScale'
   | 'setMaterialOpen'
   | 'setLeftPaneOpen'
+  | 'setEditorPaneOpen'
   | 'setFlowDockOpen'
   | 'setFlowDockTab'
   | 'openFlowConfig'
@@ -34,6 +35,7 @@ export function createPanesActions(
   | 'setFlowGlobalSettingsOpen'
   | 'toggleFlowGlobalSettings'
   | 'toggleLeftPane'
+  | 'toggleEditorPane'
   | 'toggleFlowDock'
   | 'toggleRightPane'
   | 'toggleChat'
@@ -74,6 +76,7 @@ export function createPanesActions(
     },
     setMaterialOpen: (materialOpen) => set({ materialOpen }),
     setLeftPaneOpen: (leftPaneOpen) => set({ leftPaneOpen }),
+    setEditorPaneOpen: (editorPaneOpen) => set({ editorPaneOpen }),
     setFlowDockOpen: (flowDockOpen) => set({ flowDockOpen }),
     setFlowDockTab: (flowDockTab) => set({ flowDockTab }),
     openFlowConfig: () => set({ flowDockOpen: true, flowDockTab: 'config' }),
@@ -82,6 +85,7 @@ export function createPanesActions(
     toggleFlowGlobalSettings: () =>
       set((state) => ({ flowGlobalSettingsOpen: !state.flowGlobalSettingsOpen })),
     toggleLeftPane: () => set((state) => ({ leftPaneOpen: !state.leftPaneOpen })),
+    toggleEditorPane: () => set((state) => ({ editorPaneOpen: !state.editorPaneOpen })),
     toggleFlowDock: () => set((state) => ({ flowDockOpen: !state.flowDockOpen })),
     toggleRightPane: () => set((state) => ({ rightPaneOpen: !state.rightPaneOpen })),
     toggleChat: () => set((state) => ({ chatOpen: !state.chatOpen })),

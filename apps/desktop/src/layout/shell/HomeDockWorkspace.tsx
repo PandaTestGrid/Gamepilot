@@ -21,6 +21,7 @@ import {
 
 export function HomeDockWorkspace({ suspendedScreen = false }: { suspendedScreen?: boolean }): ReactNode {
   const left = useUiStore((state) => state.leftPaneOpen);
+  const editor = useUiStore((state) => state.editorPaneOpen);
   const right = useUiStore((state) => state.rightPaneOpen);
   const debug = useUiStore((state) => state.dockOpen);
   const debugTab = useUiStore((state) => state.dockTab);
@@ -70,7 +71,16 @@ export function HomeDockWorkspace({ suspendedScreen = false }: { suspendedScreen
   }, [managerOpen]);
   const panels: DockWorkspacePanel[] = [
     { id: 'screen', title: '画面', content: suspendedScreen ? null : <ScreenPane />, preserveWidth: true },
-    { id: 'editor', title: '工作流', content: <HomeEditorPane />, closable: false },
+    {
+      id: 'editor',
+      title: '工作流',
+      content: <HomeEditorPane />,
+      closable: false,
+      attachTo: left ? 'screen' : right ? 'workspace' : undefined,
+      attachDirection: left ? 'right' : 'left',
+      initialWidth: 480,
+      restoreWidth: true,
+    },
     {
       id: 'workspace',
       title: projectTitle,
@@ -94,7 +104,7 @@ export function HomeDockWorkspace({ suspendedScreen = false }: { suspendedScreen
     { id: 'chat', title: 'AI 会话', content: <AiChatPane />, initialWidth: 440, attachTo: 'workspace' },
   ];
   const visibleIds = [
-    'editor',
+    ...(editor ? ['editor'] : []),
     ...(left ? ['screen'] : []),
     ...(right ? ['workspace'] : []),
     ...(runlog ? ['runlog'] : []),

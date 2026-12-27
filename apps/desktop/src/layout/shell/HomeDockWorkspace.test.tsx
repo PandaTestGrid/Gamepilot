@@ -50,6 +50,7 @@ beforeEach(() => {
   dock.current = null;
   useUiStore.setState({
     leftPaneOpen: true,
+    editorPaneOpen: true,
     rightPaneOpen: true,
     materialOpen: true,
     dockOpen: false,
@@ -82,6 +83,17 @@ it('names the project dock after the selected icon without changing its persiste
     useSidebarViewStore.getState().select('workspace');
   });
   expect(title()).toBe('工作区');
+});
+
+it('中间栏（工作流）可以隐藏，不影响编辑区声明', () => {
+  render(<HomeDockWorkspace />);
+  expect(dock.current!.visibleIds).toContain('editor');
+  expect(dock.current!.panels.some((item) => item.id === 'editor')).toBe(true);
+  act(() => useUiStore.getState().toggleEditorPane());
+  expect(dock.current!.visibleIds).not.toContain('editor');
+  expect(dock.current!.panels.some((item) => item.id === 'editor')).toBe(true);
+  act(() => useUiStore.getState().toggleEditorPane());
+  expect(dock.current!.visibleIds).toContain('editor');
 });
 
 it('declares independent dockable built-ins and keeps the editor nonclosable', () => {

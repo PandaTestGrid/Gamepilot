@@ -40,6 +40,7 @@ describe('主壳渲染', () => {
 
     // 顶部条 = 设备标签 + 窗口菜单 + 面板显隐 + 引擎状态
     expect(screen.getByRole('button', { name: '收起左侧栏' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '收起中间栏' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '展开控制台抽屉' })).toBeInTheDocument();
     // 右栏常驻：只放「工作区」项目树；详情在工作流画布右侧
     expect(screen.getByRole('button', { name: '收起右侧栏' })).toBeInTheDocument();
@@ -145,7 +146,7 @@ describe('可拖拽布局（回归：以前只有左右能拖，上下拖不动�
 
   it('布局预设仍能逐个应用（面板 id 与预设对不上会在这里炸）；顶部条改用手动面板开关', async () => {
     const user = userEvent.setup({ applyAccept: false });
-    useUiStore.setState({ leftPaneOpen: true, dockOpen: false, rightPaneOpen: true });
+    useUiStore.setState({ leftPaneOpen: true, editorPaneOpen: true, dockOpen: false, rightPaneOpen: true });
     render(<App />);
 
     // 预设入口已从顶部条移除，但预设本身必须和真实挂载的分组对得上：
@@ -160,6 +161,11 @@ describe('可拖拽布局（回归：以前只有左右能拖，上下拖不动�
     expect(useUiStore.getState().leftPaneOpen).toBe(true);
     await user.click(screen.getByRole('button', { name: '收起左侧栏' }));
     expect(useUiStore.getState().leftPaneOpen).toBe(false);
+    expect(useUiStore.getState().editorPaneOpen).toBe(true);
+    await user.click(screen.getByRole('button', { name: '收起中间栏' }));
+    expect(useUiStore.getState().editorPaneOpen).toBe(false);
+    await user.click(screen.getByRole('button', { name: '展开中间栏' }));
+    expect(useUiStore.getState().editorPaneOpen).toBe(true);
     await user.click(screen.getByRole('button', { name: '展开控制台抽屉' }));
     expect(useUiStore.getState()).toMatchObject({ dockOpen: true, dockTab: 'console' });
     // 右栏默认打开（工作区常驻）：收起再展开

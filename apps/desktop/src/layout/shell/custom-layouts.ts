@@ -1,7 +1,7 @@
 /**
  * 自定义布局（UE 的「加载布局 / 保存布局 / 移除布局」）：
  * 存两样东西——各分组的**比例**（layout-specs 的 LayoutPanels）和**面板显隐状态**
- * （左/右栏、模块栏、素材区、详情/控制台、调试抽屉当前 Tab）。
+ * （左/中/右栏、模块栏、素材区、详情/控制台、调试抽屉当前 Tab）。
  *
  * 存 localStorage（纯前端偏好，不进工作区文件；失败就当没保存，不影响界面）。
  */
@@ -12,6 +12,7 @@ import { HOME_DOCK_KEY } from './home-dock-layout';
 /** 布局里与"哪些面板开着"有关的状态（比例在 sizes 里）。 */
 export interface LayoutView {
   readonly leftPaneOpen: boolean;
+  readonly editorPaneOpen: boolean;
   readonly rightPaneOpen: boolean;
   readonly materialOpen: boolean;
   readonly flowDockOpen: boolean;
@@ -61,6 +62,7 @@ function normalizeView(value: unknown): LayoutView {
   const view = isRecord(value) ? value : {};
   return {
     leftPaneOpen: view.leftPaneOpen !== false,
+    editorPaneOpen: view.editorPaneOpen !== false,
     rightPaneOpen: view.rightPaneOpen !== false,
     materialOpen: view.materialOpen !== false,
     flowDockOpen: view.flowDockOpen === true,

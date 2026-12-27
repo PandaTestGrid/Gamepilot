@@ -124,8 +124,9 @@ export interface UiState {
   readonly relayoutFlowCanvas: () => void;
   /** 面板尺寸跟着它走（`Panel` 的 collapse/expand，见 ScreenPane） */
   readonly setMaterialOpen: (open: boolean) => void;
-  /** 左侧栏（画面栏）、工作流下方控制台/配置抽屉、右侧栏（工作区/识别器）的展开/收起状态 */
+  /** 左侧栏（画面栏）、中间栏（工作流）、工作流下方控制台/配置抽屉、右侧栏（工作区/识别器）的展开/收起状态 */
   readonly leftPaneOpen: boolean;
+  readonly editorPaneOpen: boolean;
   readonly flowDockOpen: boolean;
   readonly flowDockTab: 'config' | 'console';
   readonly rightPaneOpen: boolean;
@@ -139,6 +140,7 @@ export interface UiState {
   /** 画布右侧弹出的「工作流全局配置」抽屉 */
   readonly flowGlobalSettingsOpen: boolean;
   readonly setLeftPaneOpen: (open: boolean) => void;
+  readonly setEditorPaneOpen: (open: boolean) => void;
   readonly setFlowDockOpen: (open: boolean) => void;
   readonly setFlowDockTab: (tab: 'config' | 'console') => void;
   readonly openFlowConfig: () => void;
@@ -146,6 +148,7 @@ export interface UiState {
   readonly setFlowGlobalSettingsOpen: (open: boolean) => void;
   readonly toggleFlowGlobalSettings: () => void;
   readonly toggleLeftPane: () => void;
+  readonly toggleEditorPane: () => void;
   readonly toggleFlowDock: () => void;
   readonly toggleRightPane: () => void;
   readonly toggleChat: () => void;

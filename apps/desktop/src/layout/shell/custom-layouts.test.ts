@@ -15,6 +15,7 @@ import {
 
 const VIEW: LayoutView = {
   leftPaneOpen: false,
+  editorPaneOpen: false,
   rightPaneOpen: true,
   materialOpen: true,
   flowDockOpen: true,
@@ -71,6 +72,7 @@ describe('自定义布局', () => {
     expect(Object.keys(layouts)).toEqual(['B']);
     expect(layouts.B?.sizes).toEqual({});
     expect(layouts.B?.view.leftPaneOpen).toBe(true); // 缺字段按默认
+    expect(layouts.B?.view.editorPaneOpen).toBe(true);
   });
 
   it('localStorage 写失败（隐私模式/配额满）当没保存，不抛', () => {

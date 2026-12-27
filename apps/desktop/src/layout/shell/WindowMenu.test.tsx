@@ -17,6 +17,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(() => Promise.resolve({})
 
 const DEFAULT_UI = {
   leftPaneOpen: true,
+  editorPaneOpen: true,
   rightPaneOpen: true,
   materialOpen: true,
   flowDockOpen: false,
@@ -62,6 +63,18 @@ describe('窗口菜单：面板显隐', () => {
     expect(materials).toHaveAttribute('aria-checked', 'true');
     await user.click(materials);
     expect(useSidebarViewStore.getState().view).toBe('workspace');
+  });
+
+  it('工作流（编辑区）：勾选式收起中间栏', async () => {
+    const user = userEvent.setup();
+    render(<WindowMenu />);
+    await openMenu();
+
+    const editor = screen.getByRole('menuitemcheckbox', { name: '工作流（编辑区）' });
+    expect(editor).toHaveAttribute('aria-checked', 'true');
+    await user.click(editor);
+    expect(useUiStore.getState().editorPaneOpen).toBe(false);
+    expect(editor).toHaveAttribute('aria-checked', 'false');
   });
 
   it('工作区（右栏）/ 控制台 / 调试抽屉：打开对应的那一格', async () => {
@@ -114,7 +127,13 @@ describe('窗口菜单：布局', () => {
 
   it('恢复默认布局：尺寸回到均衡，面板显隐回到默认', async () => {
     const user = userEvent.setup();
-    useUiStore.setState({ leftPaneOpen: false, rightPaneOpen: false, materialOpen: false, dockOpen: true });
+    useUiStore.setState({
+      leftPaneOpen: false,
+      editorPaneOpen: false,
+      rightPaneOpen: false,
+      materialOpen: false,
+      dockOpen: true,
+    });
     render(<WindowMenu />);
     await openMenu();
 

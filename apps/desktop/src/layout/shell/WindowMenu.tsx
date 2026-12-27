@@ -100,11 +100,13 @@ export function WindowMenu({
   const menuRef = useRef<HTMLDivElement>(null);
 
   const leftPaneOpen = useUiStore((state) => state.leftPaneOpen);
+  const editorPaneOpen = useUiStore((state) => state.editorPaneOpen);
   const rightPaneOpen = useUiStore((state) => state.rightPaneOpen);
   const dockOpen = useUiStore((state) => state.dockOpen);
   const dockTab = useUiStore((state) => state.dockTab);
 
   const toggleLeftPane = useUiStore((state) => state.toggleLeftPane);
+  const toggleEditorPane = useUiStore((state) => state.toggleEditorPane);
   const toggleRightPane = useUiStore((state) => state.toggleRightPane);
   const toggleDock = useUiStore((state) => state.toggleDock);
   const sidebarView = useSidebarViewStore((state) => state.view);
@@ -220,6 +222,9 @@ export function WindowMenu({
           <MenuSection>面板</MenuSection>
           <MenuItem checked={leftPaneOpen} onClick={toggleLeftPane}>
             画面栏（投屏）
+          </MenuItem>
+          <MenuItem checked={editorPaneOpen} onClick={toggleEditorPane}>
+            工作流（编辑区）
           </MenuItem>
           <MenuItem
             checked={rightPaneOpen && sidebarView === 'materials' && !extensionsOpen}
