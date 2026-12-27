@@ -107,13 +107,39 @@ pub fn create_windows(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Center the workspace on the primary display's visible area. A restored/off-screen
+/// frame from a disconnected monitor must not leave the main window invisible.
+fn center_main_on_primary(main: &tauri::WebviewWindow) -> Result<(), String> {
+    let monitor = main
+        .primary_monitor()
+        .map_err(|error| error.to_string())?
+        .or_else(|| main.current_monitor().ok().flatten());
+    let Some(monitor) = monitor else {
+        return main.center().map_err(|error| error.to_string());
+    };
+    let area = monitor.work_area();
+    let (origin_x, origin_y, area_width, area_height) = if area.size.width > 0 && area.size.height > 0 {
+        (area.position.x, area.position.y, area.size.width, area.size.height)
+    } else {
+        let origin = monitor.position();
+        let size = monitor.size();
+        (origin.x, origin.y, size.width, size.height)
+    };
+    let size = main.outer_size().map_err(|error| error.to_string())?;
+    let x = origin_x + ((area_width as i32 - size.width as i32).max(0)) / 2;
+    let y = origin_y + ((area_height as i32 - size.height as i32).max(0)) / 2;
+    main.set_position(tauri::PhysicalPosition::new(x, y))
+        .map_err(|error| format!("定位主窗口失败: {error}"))
+}
+
 /// 启动页完成真实握手后才显示工作台，并关闭启动窗口。
 #[tauri::command]
 pub fn finish_startup(app: AppHandle) -> Result<(), String> {
     let main = app
         .get_webview_window(MAIN_WINDOW)
         .ok_or("主窗口不存在，请重新启动 GamePilot")?;
-    main.center().map_err(|error| error.to_string())?;
+    center_main_on_primary(&main)?;
+    let _ = main.unminimize();
     main.show().map_err(|error| error.to_string())?;
     main.set_focus().map_err(|error| error.to_string())?;
 
@@ -128,6 +154,7 @@ pub fn close_launch_window(app: AppHandle) -> Result<(), String> {
     // remove the only visible window until the main window has been shown.
     let main = app.get_webview_window(MAIN_WINDOW).ok_or("主窗口不存在")?;
     if !main.is_visible().map_err(|error| error.to_string())? {
+        center_main_on_primary(&main).ok();
         main.show().map_err(|error| error.to_string())?;
         main.set_focus().map_err(|error| error.to_string())?;
     }
