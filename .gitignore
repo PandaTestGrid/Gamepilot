@@ -76,3 +76,5 @@ workspaces.json
 /.cache/
 /.tools/
 /.pnpm-store/
+# perfdeck 本地开发工作区（导出数据、本地配置不入库）
+extensions/perfdeck/.dev/
