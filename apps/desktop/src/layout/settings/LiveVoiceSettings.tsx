@@ -3,9 +3,18 @@ import { Plus, Trash2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import { cn } from '@/lib/utils';
+import {
+  LIVE_PROVIDER_PRESETS,
+  isLiveProviderLabel,
+  liveProviderOf,
+  liveProviderPreset,
+  type LiveProviderId,
+} from '@/lib/voice/live-providers';
 import { useDualBrainStore } from '@/stores/dualBrain.store';
 import { useAiModelsStore } from '@/stores/aiModels.store';
 import { useLiveVideoStore } from '@/stores/liveVideo.store';
+
+const CUSTOM_MODEL = '__custom__';
 
 const inputCls =
   'h-6 w-full rounded-sm border border-line bg-canvas px-1.5 text-badge text-fg focus:border-brand focus:outline-none';
@@ -41,6 +50,29 @@ export function LiveVoiceSettings(): ReactNode {
   const direct = useDualBrainStore((state) => state.enabled);
   const agent = models.find((item) => item.id === activeModelId) ?? models[0] ?? null;
   const activeProfile = profiles.find((item) => item.id === activeProfileId) ?? profiles[0];
+  const provider = liveProviderOf(baseUrl);
+  const preset = liveProviderPreset(provider);
+  const presetModels = preset?.models ?? [];
+  const customModel = provider !== 'custom' && !presetModels.includes(model);
+
+  const applyProvider = (id: LiveProviderId): void => {
+    const label = activeProfile?.label.trim() ?? '';
+    const rename = !label || label === '新配置' || isLiveProviderLabel(label);
+    if (id === 'custom') {
+      updateProfile(activeProfileId, {
+        baseUrl: '',
+        ...(rename ? { label: '自定义' } : {}),
+      });
+      return;
+    }
+    const target = liveProviderPreset(id);
+    if (!target) return;
+    updateProfile(activeProfileId, {
+      baseUrl: target.baseUrl,
+      model: target.defaultModel,
+      ...(rename ? { label: target.label } : {}),
+    });
+  };
 
   return (
     <div className="space-y-2">
@@ -93,6 +125,21 @@ export function LiveVoiceSettings(): ReactNode {
           className={inputCls}
         />
       </Field>
+      <Field label="服务商">
+        <select
+          data-testid="live-video-provider"
+          value={provider}
+          onChange={(event) => applyProvider(event.target.value as LiveProviderId)}
+          className={cn(inputCls, 'cursor-pointer')}
+        >
+          {LIVE_PROVIDER_PRESETS.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.label}
+            </option>
+          ))}
+          <option value="custom">自定义</option>
+        </select>
+      </Field>
       <Field label="API Key / 短期令牌">
         <input
           data-testid="live-video-api-key"
@@ -104,19 +151,48 @@ export function LiveVoiceSettings(): ReactNode {
         />
       </Field>
       <Field label="实时模型">
-        <input
-          data-testid="live-video-model"
-          value={model}
-          placeholder="MiniCPM-o-5.5"
-          onChange={(event) => setConfig({ model: event.target.value })}
-          className={inputCls}
-        />
+        {provider === 'custom' ? (
+          <input
+            data-testid="live-video-model"
+            value={model}
+            placeholder="模型 ID"
+            onChange={(event) => setConfig({ model: event.target.value })}
+            className={inputCls}
+          />
+        ) : (
+          <>
+            <select
+              data-testid="live-video-model"
+              value={customModel ? CUSTOM_MODEL : model}
+              onChange={(event) =>
+                setConfig({ model: event.target.value === CUSTOM_MODEL ? '' : event.target.value })
+              }
+              className={cn(inputCls, 'cursor-pointer')}
+            >
+              {presetModels.map((item) => (
+                <option key={item} value={item}>
+                  {item}
+                </option>
+              ))}
+              <option value={CUSTOM_MODEL}>自定义模型</option>
+            </select>
+            {customModel ? (
+              <input
+                data-testid="live-video-model-custom"
+                value={model}
+                placeholder="模型 ID"
+                onChange={(event) => setConfig({ model: event.target.value })}
+                className={cn(inputCls, 'mt-1')}
+              />
+            ) : null}
+          </>
+        )}
       </Field>
       <Field label="Base URL">
         <input
           data-testid="live-video-base-url"
           value={baseUrl}
-          placeholder="https://api.modelbest.cn"
+          placeholder={provider === 'custom' ? 'https://…' : preset?.baseUrl}
           onChange={(event) => setConfig({ baseUrl: event.target.value })}
           className={inputCls}
         />
