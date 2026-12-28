@@ -30,17 +30,23 @@ describe('AI 外发同意', () => {
   it('首次发送画面/语音要确认，允许后不再问', async () => {
     vi.mocked(confirmAction).mockResolvedValue(true);
 
-    await expect(ensureEgressConsent('https://api.example.com/v1', 'screen')).resolves.toBe(true);
+    await expect(ensureEgressConsent('https://api.example.com/v1', 'screen', 'control')).resolves.toBe(true);
     expect(confirmAction).toHaveBeenCalledTimes(1);
-    await expect(ensureEgressConsent('https://api.example.com/v1', 'screen')).resolves.toBe(true);
+    await expect(ensureEgressConsent('https://api.example.com/v1', 'screen', 'control')).resolves.toBe(true);
     expect(confirmAction).toHaveBeenCalledTimes(1);
-    await expect(ensureEgressConsent('https://api.example.com/v1', 'audio')).resolves.toBe(true);
+    await expect(ensureEgressConsent('https://api.example.com/v1', 'audio', 'control')).resolves.toBe(true);
     expect(confirmAction).toHaveBeenCalledTimes(2);
+  });
+
+  it('完全权限自动允许外发，不弹窗也不记成已同意', async () => {
+    await expect(ensureEgressConsent('https://api.example.com/v1', 'screen', 'full')).resolves.toBe(true);
+    expect(confirmAction).not.toHaveBeenCalled();
+    expect(hasEgressConsent('https://api.example.com/v1', 'screen')).toBe(false);
   });
 
   it('拒绝时不记住', async () => {
     vi.mocked(confirmAction).mockResolvedValue(false);
-    await expect(ensureEgressConsent('https://api.example.com', 'audio')).resolves.toBe(false);
+    await expect(ensureEgressConsent('https://api.example.com', 'audio', 'readonly')).resolves.toBe(false);
     expect(hasEgressConsent('https://api.example.com', 'audio')).toBe(false);
   });
 

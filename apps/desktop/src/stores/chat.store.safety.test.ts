@@ -146,7 +146,8 @@ describe('会话急停', () => {
   });
 
   it('危险工具先弹确认，拒绝后不执行并回给模型失败结果', async () => {
-    useChatStore.getState().send('覆盖工作流');
+    useChatStore.setState({ permission: 'control' });
+    useChatStore.getState().send('启动后台任务');
     const requestId = await waitFor(() => {
       const id = useChatStore.getState().activeRequestId;
       expect(id).toBeTruthy();
@@ -160,7 +161,7 @@ describe('会话急停', () => {
         {
           id: 'call-write',
           type: 'function',
-          function: { name: 'write_workflow', arguments: '{"steps":[]}' },
+          function: { name: 'run_background_task', arguments: '{}' },
         },
       ],
     });
@@ -174,15 +175,15 @@ describe('会话急停', () => {
         useChatStore
           .getState()
           .messages.some(
-            (message) => message.tool?.name === 'write_workflow' && message.error?.includes('拒绝'),
+            (message) => message.tool?.name === 'run_background_task' && message.error?.includes('拒绝'),
           ),
       ).toBe(true),
     );
     expect(executeToolCall).not.toHaveBeenCalled();
   });
 
-  it('允许确认后才执行工具', async () => {
-    vi.mocked(executeToolCall).mockResolvedValue({ content: '已覆盖', label: '覆盖工作流' });
+  it('完全权限下危险工具直接执行，不弹确认', async () => {
+    vi.mocked(executeToolCall).mockResolvedValueOnce({ content: '已覆盖', label: '覆盖工作流' });
     useChatStore.getState().send('覆盖工作流');
     const requestId = await waitFor(() => {
       const id = useChatStore.getState().activeRequestId;
@@ -201,6 +202,66 @@ describe('会话急停', () => {
         },
       ],
     });
+
+    await waitFor(() => expect(executeToolCall).toHaveBeenCalled());
+    expect(useConfirmStore.getState().prompt).toBeNull();
+  });
+
+  it('控制权限下会被拒绝的工作流工具不弹确认', async () => {
+    useChatStore.setState({ permission: 'control' });
+    vi.mocked(executeToolCall).mockRejectedValueOnce(new Error('当前是「控制」权限：write_workflow 会被拒绝'));
+    useChatStore.getState().send('覆盖工作流');
+    const requestId = await waitFor(() => {
+      const id = useChatStore.getState().activeRequestId;
+      expect(id).toBeTruthy();
+      return id as string;
+    });
+
+    useChatStore.getState().handleEvent({
+      requestId,
+      kind: 'done',
+      toolCalls: [
+        {
+          id: 'call-write',
+          type: 'function',
+          function: { name: 'write_workflow', arguments: '{"steps":[]}' },
+        },
+      ],
+    });
+
+    await waitFor(() =>
+      expect(
+        useChatStore
+          .getState()
+          .messages.some(
+            (message) => message.tool?.name === 'write_workflow' && message.error?.includes('控制'),
+          ),
+      ).toBe(true),
+    );
+    expect(useConfirmStore.getState().prompt).toBeNull();
+  });
+
+  it('允许确认后才执行工具', async () => {
+    useChatStore.setState({ permission: 'control' });
+    vi.mocked(executeToolCall).mockResolvedValue({ content: '已启动', label: '后台任务' });
+    useChatStore.getState().send('启动后台任务');
+    const requestId = await waitFor(() => {
+      const id = useChatStore.getState().activeRequestId;
+      expect(id).toBeTruthy();
+      return id as string;
+    });
+
+    useChatStore.getState().handleEvent({
+      requestId,
+      kind: 'done',
+      toolCalls: [
+        {
+          id: 'call-write',
+          type: 'function',
+          function: { name: 'run_background_task', arguments: '{}' },
+        },
+      ],
+    });
     await waitFor(() => expect(useConfirmStore.getState().prompt?.title).toBe('确认 AI 操作'));
 
     useConfirmStore.getState().answer(true);
@@ -209,6 +270,7 @@ describe('会话急停', () => {
   });
 
   it('首次发送截图前确认外发；拒绝时不发下一轮模型请求', async () => {
+    useChatStore.setState({ permission: 'control' });
     vi.mocked(executeToolCall).mockResolvedValue({
       content: '截图完成',
       label: '截图',

@@ -7,6 +7,9 @@ import {
   type YoloPreviewDet,
 } from '@/lib/rpc';
 import { useAiModelsStore } from '@/stores/aiModels.store';
+import { useChatStore } from '@/stores/chat.store';
+import { permissionAutoConfirms } from './agent-tool-permissions';
+import { ensureEgressConsent } from './egress-consent';
 import { previewVisionReply } from './vision-reply-stream';
 
 export interface AnnotateVisionFrameParams {
@@ -432,6 +435,12 @@ async function requestVisionFrame<T>(
           return;
         }
         unlisten = stop;
+        const permission = useChatStore.getState().permission;
+        if (!permissionAutoConfirms(permission)) {
+          const allowed = await ensureEgressConsent(model.baseUrl, 'screen', permission, signal);
+          if (settled) return;
+          if (!allowed) throw new Error('未允许把画面发送到 AI 标注服务');
+        }
         sent = true;
         await aiChat({
           requestId,

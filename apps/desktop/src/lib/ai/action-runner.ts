@@ -16,9 +16,11 @@ import {
 } from '@/lib/ai/gamescaling';
 import { encodeFrame } from '@/lib/ai/action-frame';
 import { cameraLook, cameraPointerFree } from '@/lib/ai/camera';
+import { ensureEgressConsent } from '@/lib/ai/egress-consent';
 import { runKeyboardControl } from '@/lib/ai/keyboard-control';
 import { fetchFrame, predictAction, releaseAllInput } from '@/lib/rpc';
 import { useActionModelStore } from '@/stores/actionModel.store';
+import { useChatStore } from '@/stores/chat.store';
 import { useDeviceStore } from '@/stores/device.store';
 import { useGameProfileStore } from '@/stores/gameProfile.store';
 
@@ -37,6 +39,7 @@ let releaseBarrier: Promise<void> | null = null;
 let inputEpoch = 0;
 /** Monotonic intent token: stop/start deferrals may only run for the latest click. */
 let startToken = 0;
+let permissionWatch: (() => void) | null = null;
 
 function reportInputFailure(error: unknown): void {
   useActionModelStore.getState().setError(`输入释放/执行失败：${messageOf(error)}`);
@@ -71,7 +74,11 @@ function cancelInput(deviceId: string | null): void {
 const HOLD_MS = 9_000;
 
 // Development reload must not orphan a held joystick owned by the previous module instance.
-if (import.meta.hot) import.meta.hot.dispose(() => stopActionModel());
+if (import.meta.hot) import.meta.hot.dispose(() => {
+  permissionWatch?.();
+  permissionWatch = null;
+  stopActionModel();
+});
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -83,6 +90,16 @@ export function isActionModelRunning(): boolean {
 
 export function startActionModel(): void {
   if (activeRun) return;
+  if (useChatStore.getState().permission === 'readonly') {
+    useActionModelStore.getState().setError('当前是「只读」权限，无法启动操作模型');
+    return;
+  }
+  permissionWatch ??= useChatStore.subscribe((current, previous) => {
+    if (current.permission === 'readonly' && previous.permission !== 'readonly') {
+      stopActionModel();
+      useActionModelStore.getState().setError('权限已切换为只读，操作模型已停止');
+    }
+  });
   const token = ++startToken;
   if (releaseBarrier) {
     // A previous stop is still releasing. Honour the latest click instead of silently
@@ -215,6 +232,10 @@ async function runLoop(deviceId: string, signal: AbortSignal): Promise<void> {
         continue;
       }
       const config = useActionModelStore.getState().config;
+      if (!(await ensureEgressConsent(config.baseUrl, 'screen', useChatStore.getState().permission, signal))) {
+        throw new Error('未允许把画面发送到操作模型服务');
+      }
+      if (stale()) continue;
 
       const frame = await fetchFrame(deviceId);
       if (stale()) continue;

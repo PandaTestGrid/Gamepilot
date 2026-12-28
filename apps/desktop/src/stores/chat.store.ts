@@ -27,6 +27,7 @@ import {
   type AgentTaskSnapshot,
 } from '@/lib/ai/agent-task-scheduler';
 import { recentChatHistory } from '@/lib/ai/chat-history-window';
+import { permissionAutoConfirms, toolPermissionError } from '@/lib/ai/agent-tool-permissions';
 import { conversationHasImages, ensureEgressConsent } from '@/lib/ai/egress-consent';
 import { previewToolCall } from '@/lib/ai/dry-run-preview';
 import { PLUGIN_MODE_PROMPT } from '@/lib/ai/plugin-tool-defs';
@@ -303,7 +304,12 @@ export const useChatStore = create<ChatState>()((set, get) => {
         const turnModel = useAiModelsStore.getState().active() ?? model;
         if (conversationHasImages(conversation)) {
           const confirmStarted = Date.now();
-          const allowed = await ensureEgressConsent(turnModel.baseUrl, 'screen', task.preflightSignal());
+          const allowed = await ensureEgressConsent(
+            turnModel.baseUrl,
+            'screen',
+            get().permission,
+            task.preflightSignal(),
+          );
           recordTiming('confirm', Date.now() - confirmStarted, 'screen');
           if (stopped()) {
             return cancelled;
@@ -464,10 +470,18 @@ export const useChatStore = create<ChatState>()((set, get) => {
                 });
               }
             }
+            const permission = get().permission;
+            const permissionError = toolPermissionError(permission, toolName);
             const risk = assessToolRisk(toolName, call.function.arguments);
             // A draft prepared in rehearsal can only preview, even if the switch changes mid-turn.
             const previewOnly = toolName === 'create_plugin' && !inlineInstall;
-            if (risk.confirm && !inlineInstall && !previewOnly) {
+            if (
+              risk.confirm &&
+              !inlineInstall &&
+              !previewOnly &&
+              !permissionAutoConfirms(permission) &&
+              !permissionError
+            ) {
               const confirmStarted = Date.now();
               const allowed = await confirmAction(
                 {
@@ -539,7 +553,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
             }
             const panelTool = pluginMode && isPluginPanelTool(toolName);
             const scope = panelTool ? taskScope() : undefined;
-            const outcome = await executeToolCall(actualCall, get().permission, toolSignal, {
+            const outcome = await executeToolCall(actualCall, permission, toolSignal, {
               deviceInputOwner: inputLock.owner,
               delegated,
               ...(panelTool ? {

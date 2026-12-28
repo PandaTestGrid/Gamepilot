@@ -61,6 +61,17 @@ export function toolNeedsInputLock(name: string): boolean {
   return CONTROL_TOOLS.has(name) && !STOP_TOOLS.has(name);
 }
 
+/** 当前权限拒绝该工具时的错误；允许或无需额外检查时返回 null。 */
+export function toolPermissionError(permission: AgentToolPermission, name: string): string | null {
+  if (permission === 'readonly' && (CONTROL_TOOLS.has(name) || WORKFLOW_TOOLS.has(name))) {
+    return `当前是「只读」权限：${name} 会操作设备、修改工作流或安装/执行插件，已拒绝。切到「控制」或「完全权限」再试。`;
+  }
+  if (permission === 'control' && WORKFLOW_TOOLS.has(name)) {
+    return `当前是「控制」权限：${name} 会修改工作流/模板或安装/执行插件，已拒绝。切到「完全权限」再试。`;
+  }
+  return null;
+}
+
 /** 完全权限下自动允许 AI 触发的确认，其余权限逐次确认。 */
 export function permissionAutoConfirms(permission: AgentToolPermission): boolean {
   return permission === 'full';

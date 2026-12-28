@@ -621,7 +621,7 @@ export function AiChatPane(): ReactNode {
                       />
                       {activeModeChips}
                       <label
-                        title="完全权限：可改工作流/控制屏幕；只读：只允许看画面和读取"
+                        title="完全权限：自动允许操作确认，可改工作流/控制屏幕；只读：只允许看画面和读取"
                         className="flex shrink-0 items-center gap-1 rounded-full border border-line px-1.5 py-0.5 text-[10px] text-dim"
                       >
                         <ShieldCheck className="size-3 shrink-0" />

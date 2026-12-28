@@ -143,11 +143,14 @@ describe('AI 工作流 steps 清洗', () => {
     expect(toolControlsDevice('configure_keyboard_mapping')).toBe(false);
     for (const args of ['null', '[]', '1', '{']) {
       await expect(
-        executeToolCall({
-          id: 'invalid',
-          type: 'function',
-          function: { name: 'configure_keyboard_mapping', arguments: args },
-        }),
+        executeToolCall(
+          {
+            id: 'invalid',
+            type: 'function',
+            function: { name: 'configure_keyboard_mapping', arguments: args },
+          },
+          'full',
+        ),
       ).rejects.toThrow(/JSON/);
     }
   });

@@ -51,7 +51,7 @@ import type { ToolCall, ToolOutcome } from './agent-tool-defs';
 import { angleVector, directionVector } from './agent-tool-motion';
 import { balanceBlockStructure, sanitizeAiSteps, validateRecognizerRefs } from './agent-tool-steps';
 import { asNumber, asText, sleep } from './agent-tool-utils';
-import { CONTROL_TOOLS, WORKFLOW_TOOLS, type AgentToolPermission } from './agent-tool-permissions';
+import { toolPermissionError, type AgentToolPermission } from './agent-tool-permissions';
 import {
   ANDROID_KEY_LABELS,
   IOS_KEY_LABELS,
@@ -229,21 +229,15 @@ async function executeCreateTemplate(args: Record<string, unknown>): Promise<Too
 
 export async function executeToolCall(
   call: ToolCall,
-  permission: AgentToolPermission = 'full',
+  permission: AgentToolPermission,
   signal?: AbortSignal,
   context: { readonly deviceInputOwner?: string; readonly delegated?: boolean; readonly pluginPanel?: PluginPanelContext } = {},
 ): Promise<ToolOutcome> {
   if (signal?.aborted) throw new Error('工具已取消');
   const name = call.function.name;
   const inputOwner = context.deviceInputOwner;
-  if (permission === 'readonly' && (CONTROL_TOOLS.has(name) || WORKFLOW_TOOLS.has(name))) {
-    throw new Error(
-      `当前是「只读」权限：${name} 会操作设备、修改工作流或安装/执行插件，已拒绝。切到「控制」或「完全权限」再试。`,
-    );
-  }
-  if (permission === 'control' && WORKFLOW_TOOLS.has(name)) {
-    throw new Error(`当前是「控制」权限：${name} 会修改工作流/模板或安装/执行插件，已拒绝。切到「完全权限」再试。`);
-  }
+  const permissionError = toolPermissionError(permission, name);
+  if (permissionError) throw new Error(permissionError);
   let args: Record<string, unknown>;
   if (name === 'configure_keyboard_mapping' || name === 'keyboard_control' || name === 'open_plugin' || name === 'test_plugin') {
     const subject = name === 'open_plugin' || name === 'test_plugin' ? '插件工具' : '键盘工具';

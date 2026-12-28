@@ -51,7 +51,7 @@ describe('Windows 桌面 AI 工具', () => {
       elements: [{ role: 'button', name: '发送', id: 'send', ...control }],
     });
 
-    const result = await executeToolCall(call('analyze_screen'));
+    const result = await executeToolCall(call('analyze_screen'), 'readonly');
     const body = JSON.parse(result.content) as {
       windowsUi: { elements: Array<{ name: string; x: number; y: number }> };
     };
@@ -67,7 +67,7 @@ describe('Windows 桌面 AI 工具', () => {
       .mockResolvedValueOnce('data:image/jpeg;base64,AAAA')
       .mockResolvedValueOnce('data:image/jpeg;base64,BBBB');
 
-    const result = await executeToolCall(call('tap_and_verify', { x: 0.5, y: 0.5, waitMs: 200 }));
+    const result = await executeToolCall(call('tap_and_verify', { x: 0.5, y: 0.5, waitMs: 200 }), 'control');
     const body = JSON.parse(result.content) as {
       changed: boolean;
       frameChanged: boolean;

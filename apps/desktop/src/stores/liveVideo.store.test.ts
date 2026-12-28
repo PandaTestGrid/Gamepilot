@@ -37,6 +37,7 @@ const mocks = vi.hoisted(() => ({
   startApp: vi.fn(),
   listApps: vi.fn(),
   onChunk: null as ((audioBase64: string) => void) | null,
+  egress: vi.fn(() => Promise.resolve(true)),
 }));
 
 vi.mock('@/lib/rpc', async (importOriginal) => ({
@@ -75,6 +76,10 @@ vi.mock('@/lib/rpc/android', async (importOriginal) => ({
 vi.mock('@/lib/rpc/device-apps', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   listDeviceApps: mocks.listApps,
+}));
+vi.mock('@/lib/ai/egress-consent', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  ensureEgressConsent: mocks.egress,
 }));
 vi.mock('@/lib/voice/live-audio-media', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -123,6 +128,7 @@ beforeEach(async () => {
   mocks.swipe.mockResolvedValue({ ok: true });
   mocks.scroll.mockResolvedValue({ ok: true });
   mocks.startApp.mockResolvedValue({ ok: true });
+  mocks.egress.mockResolvedValue(true);
   mocks.listApps.mockResolvedValue({
     apps: [
       { packageName: 'com.tencent.mm', name: '微信' },
@@ -169,6 +175,24 @@ async function callLiveTool(name: string, args: object): Promise<Record<string, 
 }
 
 describe('MiniCPM-o 音视频双工 store', () => {
+  it('未允许外发语音或画面时不启动双工会话', async () => {
+    useChatStore.setState({ permission: 'control' });
+    mocks.egress.mockResolvedValueOnce(false);
+    await useLiveVideoStore.getState().start();
+    expect(mocks.egress).toHaveBeenCalledWith('https://api.modelbest.cn', 'audio', 'control');
+    expect(mocks.start).not.toHaveBeenCalled();
+    expect(useLiveVideoStore.getState().active).toBe(false);
+    expect(useLiveVideoStore.getState().error).toContain('未允许把语音发送');
+
+    mocks.egress.mockReset();
+    mocks.egress.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await useLiveVideoStore.getState().start();
+    expect(mocks.egress).toHaveBeenNthCalledWith(1, 'https://api.modelbest.cn', 'audio', 'control');
+    expect(mocks.egress).toHaveBeenNthCalledWith(2, 'https://api.modelbest.cn', 'screen', 'control');
+    expect(mocks.start).not.toHaveBeenCalled();
+    expect(useLiveVideoStore.getState().error).toContain('未允许把画面发送');
+  });
+
   it('Android 返回、滑动、启动应用由双工直接执行，不委派 Agent', async () => {
     useDeviceStore.setState({
       activeId: 'android:1',

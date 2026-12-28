@@ -1,6 +1,7 @@
 /** AI 外发同意：第一次把画面（截图）或语音发给某个服务前确认，并记住该服务。 */
 
 import { confirmAction } from '@/stores/confirm.store';
+import { permissionAutoConfirms, type AgentToolPermission } from './agent-tool-permissions';
 
 export type EgressKind = 'screen' | 'audio';
 
@@ -50,13 +51,17 @@ export function grantEgressConsent(baseUrl: string, kind: EgressKind): void {
   save(map);
 }
 
-/** 返回 true 表示允许发送；拒绝或超时返回 false。 */
+/** 返回 true 表示允许发送；完全权限自动放行，拒绝或超时返回 false。 */
 export async function ensureEgressConsent(
   baseUrl: string,
   kind: EgressKind,
+  permission: AgentToolPermission,
   signal?: AbortSignal,
 ): Promise<boolean> {
   if (hasEgressConsent(baseUrl, kind)) {
+    return true;
+  }
+  if (permissionAutoConfirms(permission)) {
     return true;
   }
   const host = egressHost(baseUrl);

@@ -5,6 +5,7 @@ import { runKeyboardControl } from './keyboard-control';
 import { useDeviceStore } from '@/stores/device.store';
 import { useGameProfileStore } from '@/stores/gameProfile.store';
 import { useActionModelStore } from '@/stores/actionModel.store';
+import { useChatStore } from '@/stores/chat.store';
 
 vi.mock('@/lib/rpc', () => ({ fetchFrame: vi.fn(), predictAction: vi.fn(), releaseAllInput: vi.fn() }));
 vi.mock('./action-frame', () => ({
@@ -61,6 +62,24 @@ beforeEach(async () => {
 afterEach(async () => {
   stopActionModel();
   await flush();
+});
+
+it('只读权限不能启动操作模型，运行中切到只读会停止', async () => {
+  vi.mocked(predictAction).mockReturnValue(new Promise(() => undefined));
+  useChatStore.setState({ permission: 'readonly' });
+  startActionModel();
+  expect(useActionModelStore.getState().running).toBe(false);
+  expect(useActionModelStore.getState().error).toContain('只读');
+
+  useChatStore.setState({ permission: 'full' });
+  startActionModel();
+  await flush();
+  expect(useActionModelStore.getState().running).toBe(true);
+  useChatStore.setState({ permission: 'readonly' });
+  await flush();
+  expect(useActionModelStore.getState().running).toBe(false);
+  expect(useActionModelStore.getState().error).toContain('只读');
+  useChatStore.setState({ permission: 'full' });
 });
 
 it('repeated start clicks create exactly one run loop', async () => {

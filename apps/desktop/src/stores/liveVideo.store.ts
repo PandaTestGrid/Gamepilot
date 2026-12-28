@@ -18,6 +18,7 @@ import { LiveTaskRunner, taskCommand, type LiveTaskOutcome } from '@/lib/ai/live
 import { ensureAutomationConsent } from '@/lib/ai/automation-consent';
 import { RealtimeSession } from '@/lib/ai/realtime-session';
 import type { AgentTaskMode } from '@/lib/ai/agent-task-scheduler';
+import { ensureEgressConsent } from '@/lib/ai/egress-consent';
 import { redactSecrets } from '@/lib/ai/redact';
 import {
   appendAssistantCaption,
@@ -679,6 +680,15 @@ export const useLiveVideoStore = create<LiveVideoState>()((set, get) => ({
         if (listen && !await ensureAutomationConsent(state.baseUrl, 'audio', permission, consent.signal)) throw new Error('未允许把语音发送到这个双工服务');
         if (run !== runGeneration || !get().active) return;
         if (!await ensureAutomationConsent(state.baseUrl, 'screen', permission, consent.signal)) throw new Error('未允许把画面发送到这个双工服务');
+      } else {
+        const audioAllowed = await ensureEgressConsent(state.baseUrl, 'audio', permission);
+        if (run !== runGeneration || !get().active) return;
+        if (useChatStore.getState().permission !== permission) throw new Error('权限已切换，请重新发起');
+        if (!audioAllowed) throw new Error('未允许把语音发送到这个双工服务');
+        const screenAllowed = await ensureEgressConsent(state.baseUrl, 'screen', permission);
+        if (run !== runGeneration || !get().active) return;
+        if (useChatStore.getState().permission !== permission) throw new Error('权限已切换，请重新发起');
+        if (!screenAllowed) throw new Error('未允许把画面发送到这个双工服务');
       }
       if (run !== runGeneration || !get().active) return;
       await ensureListener();
