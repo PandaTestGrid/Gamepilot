@@ -70,7 +70,14 @@ export function HomeDockWorkspace({ suspendedScreen = false }: { suspendedScreen
     if (managerOpen) useUiStore.getState().setRightPaneOpen(true);
   }, [managerOpen]);
   const panels: DockWorkspacePanel[] = [
-    { id: 'screen', title: '画面', content: suspendedScreen ? null : <ScreenPane />, preserveWidth: true },
+    {
+      id: 'screen',
+      title: '画面',
+      content: suspendedScreen ? null : <ScreenPane />,
+      preserveWidth: true,
+      attachTo: editor ? 'editor' : right ? 'workspace' : undefined,
+      attachDirection: 'left',
+    },
     {
       id: 'editor',
       title: '工作流',
@@ -87,6 +94,8 @@ export function HomeDockWorkspace({ suspendedScreen = false }: { suspendedScreen
       content: <RightColumn />,
       closable: false,
       pinnedWidth: WORKSPACE_DEFAULT_WIDTH,
+      attachTo: editor ? 'editor' : left ? 'screen' : undefined,
+      attachDirection: 'right',
     },
     {
       id: 'runlog',

@@ -1,4 +1,5 @@
 import type { DockviewApi, SerializedDockview } from 'dockview-react';
+import type { PanelPlacement } from './panel-placement';
 export const WORKSPACE_COMPONENT = 'workspace';
 export interface DockPanelDescriptor { id: string; title: string; initialWidth?: number; attachTo?: string; attachDirection?: 'left' | 'right' }
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -50,11 +51,13 @@ export function sanitizeWorkspaceLayout(value: unknown, panels: readonly DockPan
 export function readWorkspaceLayout(storageKey: string, panels: readonly DockPanelDescriptor[]): SerializedDockview | null {
   try { return sanitizeWorkspaceLayout(JSON.parse(localStorage.getItem(storageKey) ?? 'null'), panels); } catch { return null; }
 }
-export function addWorkspacePanel(api: DockviewApi, panel: DockPanelDescriptor): void {
+export function addWorkspacePanel(api: DockviewApi, panel: DockPanelDescriptor, placement?: PanelPlacement): void {
   if (api.getPanel(panel.id)) return;
-  const position = panel.attachTo && api.getPanel(panel.attachTo)
-    ? { referencePanel: panel.attachTo, direction: panel.attachDirection ?? 'right' }
-    : { direction: 'right' as const };
+  const position = placement && api.getPanel(placement.referencePanel)
+    ? { referencePanel: placement.referencePanel, direction: placement.direction }
+    : panel.attachTo && api.getPanel(panel.attachTo)
+      ? { referencePanel: panel.attachTo, direction: panel.attachDirection ?? 'right' }
+      : { direction: 'right' as const };
   api.addPanel({ id: panel.id, title: panel.title, component: WORKSPACE_COMPONENT, renderer: 'onlyWhenVisible', position, ...(panel.initialWidth ? { initialWidth: panel.initialWidth } : {}) });
 }
 export function defaultWorkspaceLayout(api: DockviewApi, panels: readonly DockPanelDescriptor[]): void {

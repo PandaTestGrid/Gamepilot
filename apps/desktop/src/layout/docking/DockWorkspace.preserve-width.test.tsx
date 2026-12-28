@@ -77,3 +77,45 @@ it('打开或关闭 AI 会话时保持画面与工作区宽度，只让工作流
   expect(api.getPanel('chat')).toBeUndefined();
   expect(panelWidths(api, withoutChat)).toEqual(before);
 });
+
+it('隐藏画面栏后再展开：回到最左位置，宽度和邻居一起还原', async () => {
+  mockDockSize(1200, 800);
+  let api!: DockviewApi;
+  const view = render(
+    <DockWorkspace
+      panels={panels}
+      visibleIds={withoutChat}
+      storageKey="restore-screen"
+      defaultLayout={defaultHomeDock}
+      onReady={(value) => { api = value; }}
+    />,
+  );
+  await waitFor(() => expect(api).toBeTruthy());
+  act(() => api.getPanel('workspace')!.api.setSize({ width: 280 }));
+  const before = panelWidths(api, withoutChat);
+  expect(before).toMatchObject({ screen: 384, workspace: 280 });
+
+  view.rerender(
+    <DockWorkspace
+      panels={panels}
+      visibleIds={withoutChat.filter((id) => id !== 'screen')}
+      storageKey="restore-screen"
+      defaultLayout={defaultHomeDock}
+    />,
+  );
+  expect(api.getPanel('screen')).toBeUndefined();
+
+  view.rerender(
+    <DockWorkspace
+      panels={panels}
+      visibleIds={withoutChat}
+      storageKey="restore-screen"
+      defaultLayout={defaultHomeDock}
+    />,
+  );
+  const root = (api.toJSON().grid as {
+    root: { data: Array<{ data: { views: string[] } }> };
+  }).root;
+  expect(root.data.map((node) => node.data.views[0])[0]).toBe('screen');
+  expect(panelWidths(api, withoutChat)).toEqual(before);
+});

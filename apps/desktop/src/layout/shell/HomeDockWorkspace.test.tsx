@@ -96,6 +96,31 @@ it('中间栏（工作流）可以隐藏，不影响编辑区声明', () => {
   expect(dock.current!.visibleIds).toContain('editor');
 });
 
+it('重新显示隐藏面板时按声明回到原位（画面在最左、工作区在右）', () => {
+  render(<HomeDockWorkspace />);
+  expect(dock.current!.panels.find((item) => item.id === 'screen')).toMatchObject({
+    attachTo: 'editor',
+    attachDirection: 'left',
+  });
+  expect(dock.current!.panels.find((item) => item.id === 'editor')).toMatchObject({
+    attachTo: 'screen',
+    attachDirection: 'right',
+  });
+  expect(dock.current!.panels.find((item) => item.id === 'workspace')).toMatchObject({
+    attachTo: 'editor',
+    attachDirection: 'right',
+  });
+  act(() => useUiStore.setState({ leftPaneOpen: false, editorPaneOpen: false }));
+  expect(dock.current!.panels.find((item) => item.id === 'screen')).toMatchObject({
+    attachTo: 'workspace',
+    attachDirection: 'left',
+  });
+  expect(dock.current!.panels.find((item) => item.id === 'editor')).toMatchObject({
+    attachTo: 'workspace',
+    attachDirection: 'left',
+  });
+});
+
 it('declares independent dockable built-ins and keeps the editor nonclosable', () => {
   render(<HomeDockWorkspace />);
   expect(dock.current!.panels.map((item) => item.id)).toEqual([

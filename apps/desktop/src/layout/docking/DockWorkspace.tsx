@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { DockviewReact, type DockviewApi, type IDockviewPanelHeaderProps, type IDockviewHeaderActionsProps } from 'dockview-react';
 import { DockExpandContext, type DockExpandValue } from './dock-expand-context';
 import { addWorkspacePanel, defaultWorkspaceLayout, readWorkspaceLayout, sanitizeWorkspaceLayout } from './workspace-layout';
+import { findPanelPlacement, type PanelPlacement } from './panel-placement';
 import { WorkspacePanelHosts, WorkspaceHostsContext } from './workspace-panel-hosts';
 import { WorkspacePanelSlot, StableWorkspacePanel } from './panel-hosts';
 import 'dockview-react/dist/styles/dockview.css';
@@ -21,6 +22,16 @@ export interface DockWorkspaceProps {
   onLayoutApplied?: (api: DockviewApi) => void;
   resetKey?: string | number;
   className?: string;
+}
+interface SizeSnapshot {
+  readonly id: string;
+  readonly width?: number;
+  readonly height?: number;
+}
+interface HiddenPanelMemory {
+  readonly placement: PanelPlacement;
+  /** preserveWidth 面板隐藏前，其它可见栏的尺寸；重新显示时一起还原，避免邻居被撑开。 */
+  readonly peers?: readonly SizeSnapshot[];
 }
 const HeaderContext = createContext<{ panels: readonly DockWorkspacePanel[]; close?: (id: string) => void }>({ panels: [] });
 function WorkspaceHeaderActions({ activePanel }: IDockviewHeaderActionsProps): ReactNode {
@@ -66,6 +77,8 @@ export function DockWorkspace(props: DockWorkspaceProps): ReactNode {
   const [expandedPanelId, setExpandedPanelId] = useState<string | null>(null);
   const state = useRef<{ key: string; resetKey?: string | number; changing: boolean } | null>(null);
   const locations = useRef(new Map<string, DockWorkspacePanel['location']>());
+  /** 隐藏前的停靠位置，重新显示时用来回到原位（不是持久化布局）。 */
+  const placements = useRef(new Map<string, HiddenPanelMemory>());
   const pinnedWidths = useRef(new Map<string, number>());
   const sashDrag = useRef<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -137,11 +150,43 @@ export function DockWorkspace(props: DockWorkspaceProps): ReactNode {
       if (panel?.restoreWidth && panel.initialWidth && target) target.api.setSize({ width: panel.initialWidth });
     }
   };
+  const applyPlacementSizes = (placed: ReadonlyArray<{ id: string; memory?: HiddenPanelMemory }>): void => {
+    if (!api) return;
+    for (const { id, memory } of placed) {
+      const placement = memory?.placement;
+      const size = placement?.size;
+      const target = api.getPanel(id);
+      if (!placement || !size || !target) continue;
+      if (placement.direction === 'left' || placement.direction === 'right') {
+        if (size.width) target.api.setSize({ width: size.width });
+      } else if (placement.direction === 'above' || placement.direction === 'below') {
+        if (size.height) target.api.setSize({ height: size.height });
+      }
+    }
+  };
+  const restorePeers = (placed: ReadonlyArray<{ id: string; memory?: HiddenPanelMemory }>): void => {
+    if (!api) return;
+    const current = latest.current;
+    const added = new Set(placed.map(({ id }) => id));
+    for (const { memory } of placed) {
+      for (const peer of memory?.peers ?? []) {
+        if (!current.visibleIds.includes(peer.id)) continue;
+        const panel = current.panels.find(item => item.id === peer.id);
+        const target = api.getPanel(peer.id);
+        if (!panel || !target || panel.pinnedWidth) continue;
+        // 同样按初始宽度恢复的面板不被隐藏前的尺寸盖掉。
+        if (added.has(peer.id) && panel.restoreWidth) continue;
+        if (peer.width) target.api.setSize({ width: peer.width });
+        if (peer.height) target.api.setSize({ height: peer.height });
+      }
+    }
+  };
   const rebuild = (restore: boolean): void => {
     if (!api) return;
     const current = latest.current;
     const visible = current.panels.filter(panel => current.visibleIds.includes(panel.id));
     pinnedWidths.current.clear();
+    placements.current.clear();
     if (!restore) for (const panel of current.panels) if (panel.pinnedWidth) clearPinnedWidth(window.localStorage, current.storageKey, panel.id);
     state.current = { key: current.storageKey, resetKey: current.resetKey, changing: true };
     hosts.parkAll();
@@ -169,19 +214,46 @@ export function DockWorkspace(props: DockWorkspaceProps): ReactNode {
     else {
       const pinned = snapshotPinnedWidths();
       state.current.changing = true;
+      const hidden = [...api.panels].filter(panel => !visibleIds.includes(panel.id) && panels.some(item => item.id === panel.id));
+      if (hidden.length > 0) {
+        const layout = api.toJSON();
+        const visible = new Set(visibleIds);
+        for (const panel of hidden) {
+          const placement = findPanelPlacement(layout, panel.id, visible, { width: panel.api.width, height: panel.api.height });
+          if (!placement) {
+            placements.current.delete(panel.id);
+            continue;
+          }
+          const preserve = panels.find(item => item.id === panel.id)?.preserveWidth === true;
+          const peers = preserve
+            ? api.panels
+                .filter(item => item.id !== panel.id && visible.has(item.id))
+                .map(item => ({ id: item.id, width: item.api.width, height: item.api.height }))
+            : undefined;
+          placements.current.set(panel.id, { placement, ...(peers ? { peers } : {}) });
+        }
+      }
       for (const panel of [...api.panels]) if (!visibleIds.includes(panel.id) || !panels.some(item => item.id === panel.id)) { locations.current.delete(panel.id); api.removePanel(panel); }
-      const added: string[] = [];
+      for (const id of [...placements.current.keys()]) if (!panels.some(item => item.id === id)) placements.current.delete(id);
+      const added: Array<{ id: string; memory?: HiddenPanelMemory }> = [];
       for (const panel of panels.filter(item => visibleIds.includes(item.id))) {
         const existed = Boolean(api.getPanel(panel.id));
-        addWorkspacePanel(api, panel);
-        if (!existed) added.push(panel.id);
+        const memory = existed ? undefined : placements.current.get(panel.id);
+        addWorkspacePanel(api, panel, memory?.placement);
+        if (!existed) {
+          added.push({ id: panel.id, memory });
+          placements.current.delete(panel.id);
+        }
         const existing = api.getPanel(panel.id)!;
         if (existing.api.title !== panel.title) existing.api.setTitle(panel.title);
       }
       syncLocations();
       applyConstraints();
       restorePinnedWidths(pinned);
-      applyInitialWidths(added);
+      applyPlacementSizes(added);
+      restorePeers(added);
+      // 声明了 restoreWidth 的面板（例如工作流栏）按初始宽度覆盖。
+      applyInitialWidths(added.map(({ id }) => id));
       state.current.changing = false;
       hosts.hosts.forEach((_, id) => hosts.place(id)); persist();
     }
@@ -196,6 +268,7 @@ export function DockWorkspace(props: DockWorkspaceProps): ReactNode {
       const saved = sanitizeWorkspaceLayout((event as CustomEvent<unknown>).detail, visible);
       if (!saved) return;
       pinnedWidths.current.clear();
+      placements.current.clear();
       state.current = { key: current.storageKey, resetKey: current.resetKey, changing: true };
       hosts.parkAll();
       const added: string[] = [];
