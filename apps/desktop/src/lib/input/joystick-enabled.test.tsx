@@ -5,13 +5,21 @@ import { useDeviceStore } from '@/stores/device.store';
 import { useGameProfileStore, type GameProfile } from '@/stores/gameProfile.store';
 import { useKeyboardMapStore } from '@/stores/keyboardMap.store';
 
-const { touch, send, dispose } = vi.hoisted(() => ({
+const { touch, send, dispose, mapped } = vi.hoisted(() => ({
   touch: vi.fn(() => Promise.resolve()),
   send: vi.fn(() => Promise.resolve(true)),
   dispose: vi.fn(() => Promise.resolve(true)),
+  mapped: {
+    down: vi.fn((_key: string) => Promise.resolve()),
+    up: vi.fn((_key: string) => Promise.resolve()),
+    heartbeat: vi.fn(() => Promise.resolve()),
+    release: vi.fn(() => Promise.resolve()),
+    dispose: vi.fn(() => Promise.resolve()),
+  },
 }));
 vi.mock('@/lib/rpc', () => ({ deviceTouch: touch }));
 vi.mock('@/lib/input/realtime-input', () => ({ createRealtimeInput: () => ({ send, dispose }) }));
+vi.mock('@/lib/input/mapped-actions', () => ({ createMappedActions: () => mapped }));
 const profile: GameProfile = {
   id: 'game', name: 'Game', packageName: '', note: '',
   joystick: { centerX: 0.2, centerY: 0.8, radius: 0.1 },
@@ -34,33 +42,58 @@ beforeEach(() => {
   useGameProfileStore.setState({ profiles: [profile], activeId: profile.id });
   useKeyboardMapStore.setState({ enabled: true, editing: false, center: { x: 0.2, y: 0.8 }, radius: 0.1, vector: { dx: 0, dy: 0 }, pressedKeys: [] });
 });
-describe.each(['ios', 'android'] as const)('joystick lifecycle on %s', (kind) => {
+describe('joystick lifecycle on android (mapped actions)', () => {
   beforeEach(() => {
-    useDeviceStore.setState({ activeId: 'device', devices: [{ id: 'device', name: 'Device', uri: 'device', kind, status: 'connected', resolution: [720, 1280], fps: 30 }] });
+    useDeviceStore.setState({ activeId: 'device', devices: [{ id: 'device', name: 'Device', uri: 'device', kind: 'android', status: 'connected', resolution: [720, 1280], fps: 30 }] });
   });
   it('releases a legacy-enabled hold, blocks WASD/arrows while deleted, preserves buttons, and re-adds', async () => {
     const hook = renderHook(() => useKeyboardJoystick());
     key('keydown', 'w');
-    await waitFor(() => expect(kind === 'android' ? send : touch).toHaveBeenCalled());
+    await waitFor(() => expect(mapped.down).toHaveBeenCalledWith('w'));
     enabled(false);
-    await waitFor(() => {
-      if (kind === 'android') expect(dispose).toHaveBeenCalled();
-      else expect(touch).toHaveBeenCalledWith('device', 'up', 0.2, 0.8);
-    });
+    await waitFor(() => expect(mapped.dispose).toHaveBeenCalled());
     expect(useKeyboardMapStore.getState().vector).toEqual({ dx: 0, dy: 0 });
-    send.mockClear(); touch.mockClear();
+    mapped.down.mockClear(); mapped.up.mockClear();
     for (const value of ['w', 'a', 's', 'd', 'ArrowUp']) {
       expect(key('keydown', value).defaultPrevented).toBe(false);
       key('keyup', value);
     }
-    expect(send).not.toHaveBeenCalled(); expect(touch).not.toHaveBeenCalled();
+    expect(mapped.down).not.toHaveBeenCalled(); expect(touch).not.toHaveBeenCalled();
     key('keydown', 'j');
-    await waitFor(() => expect(kind === 'android' ? send : touch).toHaveBeenCalled());
+    await waitFor(() => expect(mapped.down).toHaveBeenCalledWith('j'));
     key('keyup', 'j');
     enabled(true);
-    send.mockClear(); touch.mockClear();
+    mapped.down.mockClear();
     key('keydown', 'w');
-    await waitFor(() => expect(kind === 'android' ? send : touch).toHaveBeenCalled());
+    await waitFor(() => expect(mapped.down).toHaveBeenCalledWith('w'));
+    hook.unmount();
+  });
+});
+
+describe('joystick lifecycle on ios (direct touch)', () => {
+  beforeEach(() => {
+    useDeviceStore.setState({ activeId: 'device', devices: [{ id: 'device', name: 'Device', uri: 'device', kind: 'ios', status: 'connected', resolution: [720, 1280], fps: 30 }] });
+  });
+  it('releases a legacy-enabled hold, blocks WASD/arrows while deleted, preserves buttons, and re-adds', async () => {
+    const hook = renderHook(() => useKeyboardJoystick());
+    key('keydown', 'w');
+    await waitFor(() => expect(touch).toHaveBeenCalled());
+    enabled(false);
+    await waitFor(() => expect(touch).toHaveBeenCalledWith('device', 'up', 0.2, 0.8));
+    expect(useKeyboardMapStore.getState().vector).toEqual({ dx: 0, dy: 0 });
+    touch.mockClear();
+    for (const value of ['w', 'a', 's', 'd', 'ArrowUp']) {
+      expect(key('keydown', value).defaultPrevented).toBe(false);
+      key('keyup', value);
+    }
+    expect(touch).not.toHaveBeenCalled();
+    key('keydown', 'j');
+    await waitFor(() => expect(touch).toHaveBeenCalled());
+    key('keyup', 'j');
+    enabled(true);
+    touch.mockClear();
+    key('keydown', 'w');
+    await waitFor(() => expect(touch).toHaveBeenCalled());
     hook.unmount();
   });
 });

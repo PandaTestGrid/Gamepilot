@@ -342,12 +342,16 @@ export const useDeviceStore = create<DeviceState>()((set, get) => ({
         status: 'failed',
         fps: 0,
         error,
-        suggestedFix:
-          state.devices.find((device) => device.id === id)?.kind === 'ios'
-            ? '按上述错误提示处理后，点「重试」重新连接'
-            : state.devices.find((device) => device.id === id)?.kind === 'emulator'
-              ? '点「重试」重新连接；如果模拟器窗口已关闭，先刷新屏幕列表'
-              : '检查设备连接后重试',
+        suggestedFix: (() => {
+          const device = state.devices.find((item) => item.id === id);
+          if (device?.kind === 'ios') {
+            return /no such service|universalhidservice|instruments|developer mode|开发者模式|ddi/i.test(error)
+              ? '确认 iPhone 已解锁、信任本机并开启开发者模式后，点「重试」重新连接'
+              : '按上述错误提示处理后，点「重试」重新连接';
+          }
+          if (device?.kind === 'emulator') return '点「重试」重新连接；如果模拟器窗口已关闭，先刷新屏幕列表';
+          return '检查设备连接后重试';
+        })(),
       }),
     })),
 
