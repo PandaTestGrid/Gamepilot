@@ -308,7 +308,10 @@ pub async fn open_workflow_window(
         "index.html?pane=workflow&workflow={}",
         percent_encode_component(&workflow_root)
     );
-    if let Some(device) = device_id.as_deref().filter(|value| !value.trim().is_empty()) {
+    if let Some(device) = device_id
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
         url.push_str(&format!("&device={}", percent_encode_component(device)));
     }
     let window_title = title
@@ -339,19 +342,13 @@ pub async fn open_workflow_window(
 
 /// 把独立窗口里的文档收回主窗口：通知主窗口重新打开标签并切到它，然后关掉本窗口。
 #[tauri::command]
-pub async fn redock_workflow_window(
-    app: AppHandle,
-    workflow_root: String,
-) -> Result<(), String> {
+pub async fn redock_workflow_window(app: AppHandle, workflow_root: String) -> Result<(), String> {
     let _ = app.emit("workflow-window-redock", &workflow_root);
     Ok(())
 }
 
 #[tauri::command]
-pub async fn close_workflow_window(
-    app: AppHandle,
-    workflow_root: String,
-) -> Result<(), String> {
+pub async fn close_workflow_window(app: AppHandle, workflow_root: String) -> Result<(), String> {
     if let Some(window) = app.get_webview_window(&workflow_window_label(&workflow_root)) {
         window
             .close()
